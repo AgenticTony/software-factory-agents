@@ -71,6 +71,25 @@ jobs:
       # every PR).
       - run: pytest -q -n auto -m "not live_network" --splits 3 --group ${{ matrix.group }}
 
+  attribution-ubuntu-2404:
+    name: attribution (ubuntu-24.04)
+    # Every commit is the owner's: fails on a Claude author, committer or
+    # trailer (CLAUDE.md, Git rule). Checks the PR's own head commits, not
+    # the merge commit GitHub makes for the checkout; on a push to main,
+    # the commits that push added. Full history, so the range is complete.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"; else base="$BEFORE_SHA"; fi
+          python3 scripts/check_commit_attribution.py "$base..$HEAD_SHA"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
   live-network-ubuntu-2404:
     name: live-network (ubuntu-24.04)
     # F-51 (m-20): the tests that need the PUBLIC INTERNET (api.z.ai
