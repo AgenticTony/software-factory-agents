@@ -31,7 +31,16 @@ agents do the volume. Architecture and reasoning: `DESIGN-LOCAL-FACTORY.md`.
 - **Git:** never commit to `main`. One branch + PR per work order
   (`feat/fNN-<slug>`). Conventional commits (`feat:` / `fix:` / `chore:` / `docs:`),
   with the WO id in the subject, e.g. `feat: contract loading (F-02)`. **Never add
-  `Co-Authored-By` or any AI attribution trailer.**
+  `Co-Authored-By` or any AI attribution trailer.** The author **and** committer of
+  every commit must be the owner, never `Claude` or `noreply@anthropic.com` (GitHub
+  lists a commit's author as a PR participant even without a trailer). Cloud
+  sessions may start with Claude as the git identity, so check
+  `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` before the first
+  commit. If either names Claude, unset any `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
+  variables and set `user.name` to `AgenticTony` and `user.email` to
+  `214885287+AgenticTony@users.noreply.github.com` in the clone (`git config`).
+  CI's `attribution` job (`scripts/check_commit_attribution.py`) fails a PR that
+  breaks this.
 
 ## Working here
 
