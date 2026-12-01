@@ -1978,25 +1978,15 @@ The goal (BUILD-ORDER F-57): importing a real repo whose planning docs are PROSE
 
 **Round 3 (2026-11-08, caught ON THE REAL PR — neither local tests nor either reviewer saw it): GitHub REJECTED ci.yml; zero jobs ran on 0eb733c.** The run's name was the bare file path (GitHub could not read the workflow); only GitGuardian reported — and it PASSED, so AC-G's proof landed anyway. CAUSE: the AC-3 job ids contained dots (`test-ubuntu-24.04`…); GitHub job ids must match `[A-Za-z_][A-Za-z0-9_-]*`. The YAML parses locally, so every shape test — mine and the reviewer's — passed: the file was checked against OUR rules, never against GitHub's ACCEPTANCE rules. FIX (follow-up commit on the branch, no amend/force-push): ids dot-free (`test-ubuntu-2404`, `live-network-ubuntu-2404`, `typecheck-ubuntu-2404`, `wheel-ubuntu-2404`), each job carrying a display `name:` with the exact host (`test (ubuntu-24.04)` — matrix legs report as `test (ubuntu-24.04) (3.11)`); AC-3 now asserts the DISPLAY name contains the runs-on host; test_f51 re-seated (six refs; f24 was already content-based); README/CLAUDE.md reference the display name. NEW test (would have caught this): test_r3_github_accepts_the_workflow — every job id fully matches `[A-Za-z_][A-Za-z0-9_-]*`, every job has runs-on, steps a non-empty list, each step EXACTLY one of run/uses (the offline-checkable GitHub rules). RED first (the dotted ids failed it); MUTATIONS: a dot back in one id → RED; a display name dropped → AC-3 RED; a step with both run and uses → RED. LESSON (the third of the WO, each costlier than the last): a workflow edit needs a GitHub-ACCEPTANCE check, not only shape tests — the same class as R1-1 (canned shapes vs recorded reality): our validators judge what WE wrote down, and GitHub is the only oracle for its own rules. SCOPE (4) PROPOSAL, not built here: run actionlint in CI (pinned) so every future workflow edit is checked against the real workflow grammar at review time, before a push can kill every job.
 
-**Proposed contract amendment (drafted 2026-12-01, for the owner to apply to `.factory/tasks.json`; it writes down the 2026-11-08 rescope and changes no code):**
+**Contract amendment (applied 2026-12-01, owner-approved on the decision card in the project thread; it writes down the 2026-11-08 rescope and changes no code):** AC-1, AC-2 and AC-7 moved to the proposed F-61 (carried in full above) and were removed from F-58; AC-3 and AC-6 now state the amended scope as built; AC-4 and AC-5 are unchanged; AC-G (owner-added) joins the contract as AC-8, because the schema numbers acceptance ids (`^AC-[0-9]+$`); its test keeps the name `test_ac_g`.
 
-- AC-1, AC-2 and AC-7 move to the proposed F-61 (Linux sandbox host on Ubuntu 26.04 + Linux nesting detection, carried in full above). They are removed from F-58.
-- AC-3 becomes: *"CI names its host: every job carries the host it runs on in its display name (`test (ubuntu-24.04)` and siblings), `runs-on: ubuntu-24.04` stays explicit with the PR #97 reason stated in the workflow (ubuntu-26.04 is known-broken and deferred to F-61), no floating runner alias is used, and every job id is one GitHub accepts."* Check: `tests/test_f58.py::test_ac_3`.
-- AC-4 and AC-5 stay as written.
-- AC-6 becomes: *"README's host table and CLAUDE.md's hosts list name exactly the verified hosts: macOS (the owner's local gate; CI has no macOS job) and every Ubuntu version CI runs on; Ubuntu 26.04 is listed as not supported with a pointer to F-61. A test asserts both directions for both documents."* Check: `tests/test_f58.py::test_ac_6`.
-- AC-G is added: *"GitGuardian passes without hiding real secrets: test sources hold no credential-shaped or high-entropy literals (fakes are generated at runtime by a shared helper), a lint over every tests/**/*.py enforces it, and no .gitguardian.yaml exists."* Check: `tests/test_f58.py::test_ac_g`.
+**Reconcile markers (merged #113 (0f08664); evidence: tests/test_f58.py green on main 67d23a3):**
 
-Once the contract carries that text, the markers below become: AC-3, AC-4, AC-5, AC-6 and AC-G proven by `tests/test_f58.py` (green on main 67d23a3), and F-58 leaves `OWNER_PENDING` in `tests/test_reconcile_ledger.py`.
-
-**Reconcile markers (added 2026-11-10; merged #113 (0f08664)). NOT reconcilable yet — the contract needs the owner's amendment first:**
-
-- **AC-1** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-2** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-3** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-4** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-5** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-6** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-7** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
+- **AC-3** proven: `tests/test_f58.py::test_ac_3`
+- **AC-4** proven: `tests/test_f58.py::test_ac_4`
+- **AC-5** proven: `tests/test_f58.py::test_ac_5`
+- **AC-6** proven: `tests/test_f58.py::test_ac_6`
+- **AC-8** proven: `tests/test_f58.py::test_ac_g`
 
 **Status to set at reconcile:** `done`
 
