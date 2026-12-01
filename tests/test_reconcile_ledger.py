@@ -152,14 +152,12 @@ def test_scoped_reconcile_to_runnable_passes(tmp_path: Path):
 # owner — named here so they can never be forgotten silently. Remove an
 # id once its owner step lands (the test then demands it reconciles).
 OWNER_PENDING = {
-    "F-48": "AC-5 is manual: the F-16 seeded eval re-run and new baseline",
-    "F-57": "AC-4 is manual: one real (paid) `factory eval --importer` run",
     "F-58": "the stored AC text predates the 2026-11-08 rescope (26.04 "
             "deferred to F-61); the owner amends the contract first",
     "F-59": "AC-7 is manual: one real (paid) bedrock session on the "
             "rehearsal fixture (BOOTSTRAP §F-59 runbook)",
     "F-67": "its own ACs are proven, but reconcile walks the dep chain: "
-            "F-57 AC-4 and F-59 AC-7 (the owner's paid runs) land first",
+            "F-59 AC-7 (the owner's paid bedrock run) lands first",
     "F-66": "its own ACs are proven, but reconcile walks the dep chain: "
             "F-59 AC-7 (the owner's paid bedrock run) lands first — the "
             "F-67 precedent",
@@ -190,7 +188,7 @@ def test_owner_held_failure_is_narrow():
     # a task that is NOT owner-pending is a ledger ordering failure.
     assert _owner_held("a criterion marked pending (or not proven) …")
     assert _owner_held(
-        "dependency not met (F-57, F-59); reconcile entries in "
+        "dependency not met (F-58, F-59); reconcile entries in "
         "dependency order")
     assert not _owner_held(
         "dependency not met (F-04); reconcile entries in dependency order")
