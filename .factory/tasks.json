@@ -4708,24 +4708,8 @@
       },
       "acceptance": [
         {
-          "id": "AC-1",
-          "text": "The 26.04 failure is reproduced and its cause named (AppArmor userns profile, kernel capability rule, or bubblewrap/srt version), with a minimal repro recorded in the WO's ledger entry.",
-          "check": {
-            "type": "test",
-            "ref": "tests/test_f58.py::test_ac_1"
-          }
-        },
-        {
-          "id": "AC-2",
-          "text": "The sandbox runs on ubuntu-26.04 without weakening it: an srt upgrade or a documented host setting (sysctl or an AppArmor profile for bubblewrap). The `tests/test_f05.py` attack tests pass unchanged on 26.04.",
-          "check": {
-            "type": "test",
-            "ref": "tests/test_f58.py::test_ac_2"
-          }
-        },
-        {
           "id": "AC-3",
-          "text": "CI runs the sandbox suite on both `ubuntu-24.04` and `ubuntu-26.04`, as separately named jobs, so a runner image change fails one named job instead of every test; the 24.04-only pin from PR #97 is removed or kept with a stated reason in the workflow.",
+          "text": "CI names its host: every job carries the host it runs on in its display name (`test (ubuntu-24.04)` and siblings), `runs-on: ubuntu-24.04` stays explicit with the PR #97 reason stated in the workflow (ubuntu-26.04 is known-broken and deferred to F-61), no floating runner alias is used, and every job id is one GitHub accepts. Amended by the owner's 2026-11-08 rescope: per-host naming on 24.04 only, no 26.04 job.",
           "check": {
             "type": "test",
             "ref": "tests/test_f58.py::test_ac_3"
@@ -4749,18 +4733,18 @@
         },
         {
           "id": "AC-6",
-          "text": "README's and CLAUDE.md's host table lists exactly the hosts CI verifies; a test asserts every Ubuntu version in that table appears as a CI job.",
+          "text": "README's host table and CLAUDE.md's hosts list name exactly the verified hosts: macOS (the owner's local gate; CI has no macOS job) and every Ubuntu version CI runs on; Ubuntu 26.04 is listed as not supported with a pointer to F-61. A test asserts both directions for both documents: every supported Ubuntu version has a CI job on that host and every CI host is documented as supported. Amended by the owner's 2026-11-08 rescope.",
           "check": {
             "type": "test",
             "ref": "tests/test_f58.py::test_ac_6"
           }
         },
         {
-          "id": "AC-7",
-          "text": "Nesting is detected on Linux too: a suite run inside the srt sandbox on Linux skips its sandbox-spawning tests through the INC-007 guard instead of failing. The macOS-only skip PR #97 put on `test_nested_suite_skips_instead_of_failing` is removed, and that test passes on ubuntu-24.04, ubuntu-26.04 and macOS.",
+          "id": "AC-8",
+          "text": "GitGuardian passes without hiding real secrets: test sources hold no credential-shaped or high-entropy literals (fakes are generated at runtime by a shared helper), a lint over every tests/**/*.py enforces it, and no .gitguardian.yaml ignore file exists. Owner-added 2026-11-08 as AC-G (its test keeps the name test_ac_g); numbered AC-8 because acceptance ids are numeric.",
           "check": {
             "type": "test",
-            "ref": "tests/test_f58.py::test_ac_7"
+            "ref": "tests/test_f58.py::test_ac_g"
           }
         }
       ],

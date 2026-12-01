@@ -1067,7 +1067,7 @@ The owner re-ran every round-2/3 repro at `fb66730` — all seven round-3 findin
 
 **Hostile pass (what it tried, what it found):** delete a live run dir outside the lease — all `create_run`/`cleanup_run` sites audited, only leased callers; the one apparent escape (`session.py` probe) is temp-dir-local. Wedge the queue via any single sweep/finish step — full injection matrices above; `_close_merged_tasks`/recovery appends are best-effort, their transitions land first, no path leaves a half-written queue (`save()` is validate→lock→re-read→rename). Hang publish via git or gh — credential prompt (env asserted), auth prompt (gh's own switch + fast-fail verified), server-never-answers (real, tested); a hung credential HELPER is covered by the timeout backstop, the documented argument. Crash mergeorder with gh JSON — all shapes covered in both parsers; deep-nesting JSON raising `RecursionError` instead of `JSONDecodeError` is unreachable through real gh (gh's own Go parser rejects it first) — noted, not handled. Lose a rename across a crash — dir-fsync is the POSIX-correct measure; a real power-loss simulation was not performed. Name a dead/garbage holder — covered matrix.
 
-**Findings classified (scope rule):** (1) *fixed here* — the four f26 review pins' observation seam (moved with the refactor, assertions unchanged). (2) *amended ACs* — **AC-5 amended**: m-14's crash shape also lived in `classify_protection` (`gh api`, mergeorder.py:103) — the same guard now covers both gh parsers; recorded here for F-04 reconcile. **AC-2 amended** (review round 2): the AC's text names only `_sweep_escalation`, but the shipped behaviour makes every orchestrator progress-log append best-effort — all seven sites. Amended text for reconcile: *"every orchestrator progress-log append is best-effort telemetry: a failing append — OSError or ProgressLogError — never leaves a task in `in_review` or crashes a transition; the failure is reported on stderr."* Evidence: `test_ac_2` (the sweep's four injection legs), `test_ac_4` legs A/B (`finish()`'s own append). (3) *owned elsewhere* — none of the F-46/F-47/F-53 ACs cover the mergeorder timeout gap. (4) *proposed WO* — **F-61 (proposed): timed, prompt-disabled gh read-path calls** — `gh_branch_protection` (runs pre-lease in `admission`), `gh_pr_state` (runs pre-lease in `_resolve_pr_states`, before the sweep takes the lease) and `factory approve`'s `gh_pr_state` call have no timeout: a hung gh stalls the run/approve pre-lease (Ctrl-C works, no lease held, so M-7's lease-hang does not apply), but they should route through `remote_call`'s `_run` default all the same. Not built here: outside AC-3's "publish-side" text.
+**Findings classified (scope rule):** (1) *fixed here* — the four f26 review pins' observation seam (moved with the refactor, assertions unchanged). (2) *amended ACs* — **AC-5 amended**: m-14's crash shape also lived in `classify_protection` (`gh api`, mergeorder.py:103) — the same guard now covers both gh parsers; recorded here for F-04 reconcile. **AC-2 amended** (review round 2): the AC's text names only `_sweep_escalation`, but the shipped behaviour makes every orchestrator progress-log append best-effort — all seven sites. Amended text for reconcile: *"every orchestrator progress-log append is best-effort telemetry: a failing append — OSError or ProgressLogError — never leaves a task in `in_review` or crashes a transition; the failure is reported on stderr."* Evidence: `test_ac_2` (the sweep's four injection legs), `test_ac_4` legs A/B (`finish()`'s own append). (3) *owned elsewhere* — none of the F-46/F-47/F-53 ACs cover the mergeorder timeout gap. (4) *proposed WO* — **F-117 (proposed; first numbered F-61 here, renumbered 2026-12-01 because §F-58 gave F-61 to the Ubuntu 26.04 host work): timed, prompt-disabled gh read-path calls** — `gh_branch_protection` (runs pre-lease in `admission`), `gh_pr_state` (runs pre-lease in `_resolve_pr_states`, before the sweep takes the lease) and `factory approve`'s `gh_pr_state` call have no timeout: a hung gh stalls the run/approve pre-lease (Ctrl-C works, no lease held, so M-7's lease-hang does not apply), but they should route through `remote_call`'s `_run` default all the same. Not built here: outside AC-3's "publish-side" text.
 
 **Not verified:** no power-loss simulation (AC-6 argued + call-order asserted); gh prompt behaviour verified for the unauthenticated shape and via gh's documented env var, not for an authenticated interactive TTY; the race proven in-process (two threads, separate fds — same kernel flock path), not as two OS processes; the 300s default timeout not exercised at full length (tests shrink it); no real model sessions (per WO); CI on the head SHA pending below.
 
@@ -1085,7 +1085,7 @@ The owner re-ran every round-2/3 repro at `fb66730` — all seven round-3 findin
 - **AC-6** proven: `tests/test_f45.py::test_ac_6`
 - **AC-7** proven: `tests/test_f45.py::test_ac_7`
 
-**Status to set at reconcile:** `done` — F-45 → `done` (owner, after merge), with the AC-5 amendment and the F-61 proposal recorded above.
+**Status to set at reconcile:** `done` — F-45 → `done` (owner, after merge), with the AC-5 amendment and the F-117 proposal (first numbered F-61) recorded above.
 
 ## F-46 — Gate evasion hardening (L0/L1)
 
@@ -1331,9 +1331,9 @@ The reviewer verified the tree independently (gate 1087 on macOS; production sit
 - **AC-2** proven: `tests/test_f48.py::test_ac_2`
 - **AC-3** proven: `tests/test_f48.py::test_ac_3`
 - **AC-4** proven: `tests/test_f48.py::test_ac_4`
-- **AC-5** pending: owner step, the F-16 seeded eval re-run on the fixed pipeline and the new baseline recorded (manual AC)
+- **AC-5** proven: the owner's paid `factory eval --repeats 3` on the fixed pipeline, run 2026-11-24 on main d8f3b7c (the F-103 before-run, which is the first full 3-repeat run with convergence): 8 of 8 seeds caught on every repeat; catch rate L0 50%, L1 12%, L2 100% (stdev 0 at every layer); false fails on clean diffs 0 of 9 at L0, L1 and L2; L2 quota-voided 0 of 33. This is the new baseline. Report: `~/factory/eval/f103-before.json` (+ `.md`), outside the repo; read 2026-12-01.
 
-**Status to set at reconcile:** `done` — after the owner closes the pending manual criterion above
+**Status to set at reconcile:** `done` (AC-1..AC-4 proven by tests/test_f48.py; AC-5 proven by the owner's 2026-11-24 baseline run; the owner ticks the manual step with that report as evidence)
 
 ## F-49 — Contract and importer hardening
 
@@ -1871,9 +1871,9 @@ The goal (BUILD-ORDER F-57): importing a real repo whose planning docs are PROSE
 - **AC-1** proven: `tests/test_f57.py::test_ac_1`
 - **AC-2** proven: `tests/test_f57.py::test_ac_2`
 - **AC-3** proven: `tests/test_f57.py::test_ac_3`
-- **AC-4** pending: owner step, one real (paid) `factory eval --importer` run against the prose fixture (manual AC)
+- **AC-4** proven: the owner's paid `factory eval --importer` run, 2026-11-08: schema_valid true; 11 tasks; the oversized `docs/offline-mode.md` split into 8; produced by `propose_task` (12 calls, 11 accepted). Report: `~/factory/eval/importer-eval-20261108T104244Z-e0b6fc.json` (+ `.md`), outside the repo; already recorded in §F-58 as the owner's evidence, re-read 2026-12-01.
 
-**Status to set at reconcile:** `done` — after the owner closes the pending manual criterion above
+**Status to set at reconcile:** `done` (AC-1..AC-3 proven by tests/test_f57.py; AC-4 proven by the owner's 2026-11-08 paid run; the owner ticks the manual step with that report as evidence)
 
 ## F-58 — Host preflight, red-CI guard, host-named CI, host table, GitGuardian green
 
@@ -1978,15 +1978,15 @@ The goal (BUILD-ORDER F-57): importing a real repo whose planning docs are PROSE
 
 **Round 3 (2026-11-08, caught ON THE REAL PR — neither local tests nor either reviewer saw it): GitHub REJECTED ci.yml; zero jobs ran on 0eb733c.** The run's name was the bare file path (GitHub could not read the workflow); only GitGuardian reported — and it PASSED, so AC-G's proof landed anyway. CAUSE: the AC-3 job ids contained dots (`test-ubuntu-24.04`…); GitHub job ids must match `[A-Za-z_][A-Za-z0-9_-]*`. The YAML parses locally, so every shape test — mine and the reviewer's — passed: the file was checked against OUR rules, never against GitHub's ACCEPTANCE rules. FIX (follow-up commit on the branch, no amend/force-push): ids dot-free (`test-ubuntu-2404`, `live-network-ubuntu-2404`, `typecheck-ubuntu-2404`, `wheel-ubuntu-2404`), each job carrying a display `name:` with the exact host (`test (ubuntu-24.04)` — matrix legs report as `test (ubuntu-24.04) (3.11)`); AC-3 now asserts the DISPLAY name contains the runs-on host; test_f51 re-seated (six refs; f24 was already content-based); README/CLAUDE.md reference the display name. NEW test (would have caught this): test_r3_github_accepts_the_workflow — every job id fully matches `[A-Za-z_][A-Za-z0-9_-]*`, every job has runs-on, steps a non-empty list, each step EXACTLY one of run/uses (the offline-checkable GitHub rules). RED first (the dotted ids failed it); MUTATIONS: a dot back in one id → RED; a display name dropped → AC-3 RED; a step with both run and uses → RED. LESSON (the third of the WO, each costlier than the last): a workflow edit needs a GitHub-ACCEPTANCE check, not only shape tests — the same class as R1-1 (canned shapes vs recorded reality): our validators judge what WE wrote down, and GitHub is the only oracle for its own rules. SCOPE (4) PROPOSAL, not built here: run actionlint in CI (pinned) so every future workflow edit is checked against the real workflow grammar at review time, before a push can kill every job.
 
-**Reconcile markers (added 2026-11-10; merged #113 (0f08664)). NOT reconcilable yet — the contract needs the owner's amendment first:**
+**Contract amendment (applied 2026-12-01, owner-approved on the decision card in the project thread; it writes down the 2026-11-08 rescope and changes no code):** AC-1, AC-2 and AC-7 moved to the proposed F-61 (carried in full above) and were removed from F-58; AC-3 and AC-6 now state the amended scope as built; AC-4 and AC-5 are unchanged; AC-G (owner-added) joins the contract as AC-8, because the schema numbers acceptance ids (`^AC-[0-9]+$`); its test keeps the name `test_ac_g`.
 
-- **AC-1** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-2** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-3** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-4** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-5** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-6** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
-- **AC-7** pending: the stored AC text predates the owner's 2026-11-08 rescope (Ubuntu 26.04 deferred to F-61); what was built is proven by tests/test_f58.py, but the contract text must be amended by the owner before reconcile
+**Reconcile markers (merged #113 (0f08664); evidence: tests/test_f58.py green on main 67d23a3):**
+
+- **AC-3** proven: `tests/test_f58.py::test_ac_3`
+- **AC-4** proven: `tests/test_f58.py::test_ac_4`
+- **AC-5** proven: `tests/test_f58.py::test_ac_5`
+- **AC-6** proven: `tests/test_f58.py::test_ac_6`
+- **AC-8** proven: `tests/test_f58.py::test_ac_g`
 
 **Status to set at reconcile:** `done`
 
