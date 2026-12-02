@@ -165,3 +165,46 @@ function main() {
 }
 
 main();
+
+// The project board (F-68): the running task's card follows its run
+// live over the same SSE transport the run page uses (the
+// project-scoped events URL of that project's run). A published
+// run_end moves the card from Running to the PR column without a
+// reload; any other end state is marked on the card where it sits.
+// No second transport, no framework.
+function boardMain() {
+  const card = document.querySelector(
+    ".task-card[data-board-project][data-run-id]");
+  if (!card || typeof EventSource === "undefined") return;
+  const project = card.dataset.boardProject;
+  const source = new EventSource(
+    "/projects/" + encodeURIComponent(project)
+    + "/runs/" + encodeURIComponent(card.dataset.runId)
+    + "/events?after=0");
+  source.onmessage = message => {
+    try {
+      const event = JSON.parse(message.data);
+      if (event.type === "run_end") {
+        source.close();
+        if (event.outcome === "published") {
+          const pr = document.getElementById("column-pr");
+          if (pr) {
+            const list = pr.querySelector("ul") || pr;
+            list.append(card);
+            card.append(el("span", "chip", "PR"));
+          }
+        } else {
+          card.append(el("span", "chip", "ended: " + (event.outcome || "?")));
+        }
+      }
+    } catch (err) { /* a malformed frame: keep the board we have */ }
+  };
+  // A dropped or missing stream is not a reason to reload the board:
+  // mark nothing and stop. The run page polls its own full re-render;
+  // a board reload would lose the owner's place for nothing.
+  source.onerror = () => {
+    source.close();
+  };
+}
+
+boardMain();

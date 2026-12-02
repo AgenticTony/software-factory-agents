@@ -41,6 +41,28 @@ trace --follow`` (:func:`factory.trace.read_trace` with the same stop
 conditions — ``run_end``, a run that is no longer live, a pruned
 trace). The page's JavaScript falls back to polling if the stream
 drops.
+
+F-68 extends the same posture to every project at once. ``/projects``
+enumerates each repo the approval ledger records (through the ONE
+shared ledger read, :func:`factory.approvals.recorded_repos`, which
+``factory doctor`` also uses) plus the project of the ``--queue`` the
+dashboard serves, and serves each project's page, kanban and task
+drawer from that project's own ``.factory/`` pair. Project ids in URLs
+are matched against the enumerated set, never joined into a path. A
+recorded repo is read only after :func:`factory.lifecycle.accept_repo`
+accepts the recorded path itself — no symlink, no ``..``, no absolute
+container, no second project's repo — a stricter rule than doctor's on
+purpose: this server may sit open next to a prompt for hours, and a
+read outside the factory root and the recorded repos is a security
+regression, not a display bug. No subprocess and no network during a
+request: PR and CI state come from what the queue records, and a state
+the records do not hold renders ``not recorded``, never a guess. The
+live parts reuse the same SSE transport (``/projects/<project-id>/
+runs/<run-id>/events``); there is no second one. Every string that came
+from a session, queue, ledger, trace or PR body goes through
+:func:`factory.egress.escape_approval_text` and then HTML escaping, in
+that order — task titles and project names included, which a client
+repo controls.
 """
 
 from __future__ import annotations
@@ -56,10 +78,23 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from factory.contract import ContractError, load_profile, load_tasks
-from factory.runs import FACTORY_ROOT_DEFAULT, RUN_ID_RE, project_component
+from factory import lifecycle
+from factory.contract import ContractError, load_tasks
+from factory.egress import escape_approval_text
+from factory.runs import (
+    FACTORY_ROOT_DEFAULT,
+    RUN_ID_RE,
+    ProjectSlugError,
+    project_component,
+)
 from factory.state import run_lease_held
-from factory.status import needs_human_tasks, render_status
+from factory.status import (
+    _tokens,
+    compute_metrics,
+    is_merged,
+    needs_human_tasks,
+    render_status,
+)
 from factory.trace import TraceError, read_trace, trace_path
 
 __all__ = ["DEFAULT_PORT", "GET_ROUTES", "Dashboard", "make_server"]
@@ -68,7 +103,10 @@ DEFAULT_PORT = 7788
 
 # The route table (AC-2's sweep surface; F-34 extends the *POST* set in
 # its own code, this GET set stays the dashboard's). Placeholders are
-# what a test fills in to sweep every route.
+# what a test fills in to sweep every route. F-68 adds the project
+# routes: <project-id> segments are enumerated project names, matched
+# against the ledger and the --queue's own project — never joined into
+# a filesystem path.
 GET_ROUTES = (
     "/",
     "/healthz",
@@ -77,6 +115,11 @@ GET_ROUTES = (
     "/tasks/<task-id>",
     "/runs/<run-id>",
     "/runs/<run-id>/events",
+    "/projects",
+    "/projects/<project-id>",
+    "/projects/<project-id>/tasks/<task-id>",
+    "/projects/<project-id>/runs/<run-id>",
+    "/projects/<project-id>/runs/<run-id>/events",
     "/static/<name>",
 )
 
@@ -129,6 +172,30 @@ def _esc(text: Any) -> str:
     return html.escape(str(text), quote=True)
 
 
+_PR_PREFIX = "https://github.com/"
+
+
+def _x(text: Any) -> str:
+    """Session/queue/ledger/trace/PR text on an HTML page (F-68's pinned
+    rule): :func:`factory.egress.escape_approval_text` FIRST — every
+    control character becomes a visible ``\\xNN``/``\\uNNNN`` escape, so
+    a bidi override or a terminal escape sequence reads as the bytes it
+    is and can never re-lay the page — and HTML escaping second, so no
+    tag, attribute or link from a client repo's text ever lives. Both,
+    in that order, for task titles, project names, findings, notes and
+    PR text alike."""
+    return html.escape(escape_approval_text(str(text)), quote=True)
+
+
+def _pr_link(url: str) -> str:
+    """A PR URL as HTML: a link ONLY for an ``https://github.com/`` URL —
+    anything else (a javascript: scheme, a session-forged URL) renders
+    as inert text."""
+    if url.startswith(_PR_PREFIX):
+        return f'<a href="{_x(url)}" rel="noreferrer">{_x(url)}</a>'
+    return _x(url)
+
+
 def _page(title: str, body: str) -> Response:
     """One full HTML page, head to foot."""
     doc = f"""<!DOCTYPE html>
@@ -141,8 +208,8 @@ def _page(title: str, body: str) -> Response:
 </head>
 <body>
 <header><h1>factory dashboard</h1>
-<nav><a href="/">overview</a> <a href="/queue">queue</a>
-<a href="/metrics">metrics</a></nav></header>
+<nav><a href="/">overview</a> <a href="/projects">projects</a>
+<a href="/queue">queue</a> <a href="/metrics">metrics</a></nav></header>
 <main>
 {body}
 </main>
@@ -209,6 +276,28 @@ class Dashboard:
             return self.queue_page()
         if path == "/metrics":
             return self.metrics_page()
+        if path == "/projects":
+            return self.projects_page()
+
+        match = re.fullmatch(
+            rf"/projects/({_ID_SEGMENT.pattern})"
+            rf"/tasks/({_ID_SEGMENT.pattern})", path)
+        if match:
+            return self.project_task_page(match.group(1), match.group(2))
+        match = re.fullmatch(
+            rf"/projects/({_ID_SEGMENT.pattern})"
+            rf"/runs/({RUN_ID_RE.pattern})/events", path)
+        if match:
+            return self.project_events_route(
+                match.group(1), match.group(2), _after_seq(query))
+        match = re.fullmatch(
+            rf"/projects/({_ID_SEGMENT.pattern})"
+            rf"/runs/({RUN_ID_RE.pattern})", path)
+        if match:
+            return self.project_run_page(match.group(1), match.group(2))
+        match = re.fullmatch(rf"/projects/({_ID_SEGMENT.pattern})", path)
+        if match:
+            return self.project_page(match.group(1))
 
         match = re.fullmatch(rf"/static/({_ID_SEGMENT.pattern})", path)
         if match:
@@ -229,23 +318,22 @@ class Dashboard:
     def project(self) -> str:
         """The project name, from the validated profile (the same file
         ``factory trace`` reads it from)."""
-        return load_profile(self.queue_path.parent / "project.yaml")["name"]
+        # F-68 round 1 (A1b): the own profile's YAML errors render
+        # without their source snippet, like every recorded project's.
+        return lifecycle.load_profile_safely(
+            self.queue_path.parent / "project.yaml")["name"]
 
     def _queue(self) -> dict:
         """The queue, after schema validation (F-02) and the profile
         pair check (F-62 AC-3): a queue whose ``project`` disagrees with
         the profile this dashboard serves refuses — invalid or
         mismatched state raises :class:`ContractError`, which every
-        page renders as an error page, never partial data."""
+        page renders as an error page, never partial data. F-68: the
+        pair check itself is :func:`factory.lifecycle.require_queue_pair`,
+        the ONE implementation every project's load goes through."""
         queue = load_tasks(self.queue_path)
         profile_name = self.project()
-        if queue.get("project") != profile_name:
-            raise ContractError(
-                f"the queue at {self.queue_path} names project "
-                f"{queue.get('project')!r} but the profile names "
-                f"{profile_name!r}: a queue and profile that disagree "
-                "cannot name one project's namespace"
-            )
+        lifecycle.require_queue_pair(queue, profile_name, self.queue_path)
         return queue
 
     def _contract_error(self, exc: ContractError) -> Response:
@@ -397,7 +485,8 @@ class Dashboard:
         try:
             queue = self._queue()
             project = self.project()
-            profile = load_profile(self.queue_path.parent / "project.yaml")
+            profile = lifecycle.load_profile_safely(
+                self.queue_path.parent / "project.yaml")
         except ContractError as exc:
             return self._contract_error(exc)
         # The F-11 render, verbatim — the numbers ARE `factory status`
@@ -418,6 +507,130 @@ class Dashboard:
         # __package__ is str | None to the checker)
         resource = importlib.resources.files("factory") / "dashboard_static" / name
         return Response(200, resource.read_bytes(), content_type)
+
+    # -------------------------------------------------- projects (F-68)
+
+    def _project_source(
+        self, project_id: str,
+    ) -> "lifecycle.ProjectSource | Response":
+        """The enumerated project behind a URL id — matched against the
+        set the ledger and the --queue name, never a path. A Response
+        means: render that instead (404 for an unlisted id, a slug that
+        cannot name a trace dir, or a missing project)."""
+        try:
+            project_component(project_id)
+        except ProjectSlugError:
+            return _error(404, "Not found")
+        index = lifecycle.project_index(self.factory_root, self.queue_path)
+        source = index.get(project_id)
+        if source is None:
+            return _error(404, "Not found")
+        return source
+
+    def projects_page(self) -> Response:
+        """The home page of project cards (AC-1): every project the
+        factory knows, one card each, with the needs-you strip above."""
+        config = lifecycle.load_config_for(self.factory_root)
+        index = lifecycle.project_index(self.factory_root, self.queue_path)
+        cards: list[str] = []
+        acts: list["lifecycle.Act"] = []
+        for project, source in index.items():
+            summary = lifecycle.project_summary(
+                self.factory_root, source, config=config)
+            cards.append(_render_card(summary))
+            acts.extend(summary.pending)
+        return _page("projects", _render_strip(acts) + "\n" + "\n".join(cards))
+
+    def project_page(self, project_id: str) -> Response:
+        """One project's kanban (AC-2)."""
+        found = self._project_source(project_id)
+        if isinstance(found, Response):
+            return found
+        source = found
+        # the index's invariant: a project with no refusal always has a
+        # queue path (the repo's own, or the --queue)
+        if source.repo_error is not None or source.queue is None:
+            return _page(project_id,
+                         _refused_section(project_id, source.repo_error))
+        try:
+            queue, _profile = lifecycle.load_project(
+                source.queue, repo_root=source.repo)
+        except (ContractError, OSError) as exc:
+            return _page(project_id,
+                         f'<section id="project-error">'
+                         f'<h2>{_x(project_id)}</h2>'
+                         f'<p class="card-error">the factory state is not '
+                         f'readable: {_x(str(exc))}</p></section>')
+        config = lifecycle.load_config_for(self.factory_root)
+        summary = lifecycle.project_summary(
+            self.factory_root, source, config=config, queue=queue)
+        header = _project_header(summary, queue)
+        return _page(project_id,
+                     header + "\n" + _render_board(
+                         project_id, self.factory_root, queue))
+
+    def project_task_page(self, project_id: str, task_id: str) -> Response:
+        """One task's drawer (AC-3): the contract, every attempt with
+        its verdicts and findings, the trace, the PR, the cost."""
+        found = self._project_source(project_id)
+        if isinstance(found, Response):
+            return found
+        source = found
+        # the index's invariant again: no refusal means a queue path
+        if source.repo_error is not None or source.queue is None:
+            return _page(project_id,
+                         _refused_section(project_id, source.repo_error))
+        try:
+            queue, _profile = lifecycle.load_project(
+                source.queue, repo_root=source.repo)
+        except (ContractError, OSError) as exc:
+            return _page(project_id,
+                         f'<section id="project-error">'
+                         f'<h2>{_x(project_id)}</h2>'
+                         f'<p class="card-error">the factory state is not '
+                         f'readable: {_x(str(exc))}</p></section>')
+        task = next(
+            (t for t in queue.get("tasks") or [] if t.get("id") == task_id),
+            None)
+        if task is None:
+            return _error(404, "Not found")
+        return _page(f"task {task_id}", _render_drawer(
+            self.factory_root, project_id, task_id, task))
+
+    def project_run_page(
+        self, project_id: str, run_id: str,
+    ) -> "Response | EventsRoute":
+        """One run of one project — the F-31 run view over that
+        project's own trace."""
+        found = self._project_source(project_id)
+        if isinstance(found, Response):
+            return found
+        source = found
+        if source.repo_error is not None:
+            return _page(project_id,
+                         _refused_section(project_id, source.repo_error))
+        path = trace_path(self.factory_root, project_id, run_id)
+        if not path.is_file():
+            return _error(404, "Not found")
+        return self._render_run(path, run_id)
+
+    def project_events_route(
+        self, project_id: str, run_id: str, after: int = 0,
+    ) -> "Response | EventsRoute":
+        """The live events of one project's run — the SAME SSE transport
+        and follower as ``/runs/<id>/events``, scoped to the project the
+        URL names (AC-2: no second live transport)."""
+        found = self._project_source(project_id)
+        if isinstance(found, Response):
+            return found
+        source = found
+        if source.repo_error is not None:
+            # A refused repo has no trace to stream: 404, never an open.
+            return _error(404, "Not found")
+        path = trace_path(self.factory_root, project_id, run_id)
+        if not path.is_file():
+            return _error(404, "Not found")
+        return EventsRoute(run_id, project_id, path, after)
 
     # -------------------------------------------------------------- runs
 
@@ -443,6 +656,12 @@ class Dashboard:
         if isinstance(found, Response):
             return found
         _, path = found
+        return self._render_run(path, run_id)
+
+    def _render_run(self, path: Path, run_id: str) -> Response:
+        """One run's page, from its trace path — the body both the
+        F-31 run route (the --queue's own project) and F-68's
+        project-scoped route render."""
         lines: list[str] = []
         read_trace(path, follow=False, out=lines.append)
         events = []
@@ -567,6 +786,381 @@ def _noscript_lanes(events: list[dict]) -> str:
             + (f"<ul>{''.join(rows)}</ul>" if rows else "<p>no activity</p>")
             + "</div>")
     return "\n".join(sections) or "<p>no phases recorded</p>"
+
+
+# ------------------------------------------------- project renders (F-68)
+
+# The kanban columns (AC-2), in lifecycle order.
+_COLUMNS = ("onboard", "draft", "approved", "running", "pr", "merged")
+
+
+def _chips_html(pairs: "list[tuple[str, str]]") -> str:
+    return "".join(
+        f'<span class="chip" data-layer="{_esc(layer)}">'
+        f"{_esc(layer)} {_esc(verdict)}</span>"
+        for layer, verdict in pairs)
+
+
+def _refused_section(project_id: str, error: "str | None") -> str:
+    """A project whose recorded repo is refused: the refusal on the
+    page, never a partial render, never an open."""
+    return (
+        f'<section id="project-refused"><h2>{_x(project_id)}</h2>'
+        f'<p class="card-error">the recorded repo is refused: '
+        f"{_x(error or 'no readable state recorded')}</p></section>")
+
+
+def _render_card(summary: "lifecycle.ProjectSummary") -> str:
+    """One project card (AC-1): name, stage, counts, week tokens and
+    cost, open PRs, escalations, the run state — or its refusal."""
+    name = summary.project if summary.project \
+        else "(the --queue's project)"
+    ordered = [value for value in _STATUS_ORDER if value in summary.counts]
+    ordered += sorted(set(summary.counts) - set(_STATUS_ORDER))
+    broken = bool(summary.repo_error or summary.load_error)
+    if broken:
+        counts_html = "<li>counts not readable (the state did not load)</li>"
+        week_html = "<p class=\"week\">week tokens and cost: not readable</p>"
+    elif not summary.counts:
+        counts_html = "<li>no tasks recorded</li>"
+        week_html = f'<p class="week">{summary.week_tokens:,} tokens this ' \
+                    f"week · est. cost {_esc(summary.week_cost)}</p>"
+    else:
+        counts_html = "".join(
+            f"<li>{_esc(value)}: {summary.counts[value]}</li>"
+            for value in ordered)
+        week_html = f'<p class="week">{summary.week_tokens:,} tokens this ' \
+                    f"week · est. cost {_esc(summary.week_cost)}</p>"
+    prs = "".join(
+        f"<li>{_pr_link(entry['url'])}"
+        + (" (escalation draft)" if entry["escalation_pr"] else "")
+        + f" — {_x(entry['task'])}</li>"
+        for entry in summary.open_prs)
+    escalations = "".join(
+        f"<li>{_x(row.get('id', '?'))}: "
+        f"{_x(row.get('escalation') or 'no escalation recorded')}"
+        + (f" — {_x(row['note'])}" if row.get("note") else "")
+        + "</li>"
+        for row in summary.escalations)
+    if summary.newest_run_id:
+        runs = (f'<a href="/projects/{_esc(summary.project)}/runs/'
+                f'{_esc(summary.newest_run_id)}">'
+                f"{_esc(summary.newest_run_id)}</a>")
+    else:
+        runs = "none recorded"
+    if summary.project:
+        heading = (f'<h2><a href="/projects/{_esc(summary.project)}">'
+                   f"{_x(name)}</a></h2>")
+    else:
+        heading = f"<h2>{_x(name)}</h2>"
+    error = ""
+    if summary.repo_error or summary.load_error:
+        error = (f'<p class="card-error">'
+                 f"{_x(summary.repo_error or summary.load_error)}</p>")
+    return (
+        f'<section class="project-card" '
+        f'data-project="{_esc(summary.project)}" '
+        f'data-stage="{_esc(summary.stage)}" '
+        f'data-own="{str(summary.own).lower()}">\n'
+        f"{heading}\n"
+        f'<p class="stage">stage: {_esc(summary.stage)}</p>\n'
+        f'<ul class="counts">{counts_html}</ul>\n'
+        f"{week_html}\n"
+        + (f'<ul class="open-prs">{prs}</ul>\n' if prs else "")
+        + (f'<ul class="escalations">{escalations}</ul>\n'
+           if escalations else "")
+        + '<p class="runs">run lease '
+        + ("held" if summary.running else "not held")
+        + f" · newest run: {runs}</p>\n"
+        + error
+        + "</section>")
+
+
+def _render_strip(acts: "list[lifecycle.Act]") -> str:
+    """The needs-you strip (AC-1): every pending owner act across
+    projects, one line each, linking to where it is decided."""
+    if not acts:
+        return ('<section id="needs-you"><h2>needs you</h2>'
+                "<p>nothing waits on you</p></section>")
+    rows = []
+    for act in acts:
+        if act.kind == "merge":
+            detail = _pr_link(act.detail)
+        else:
+            detail = _x(act.detail)
+        target = (f"/projects/{_esc(act.project)}/tasks/{_esc(act.task)}"
+                  if act.task else f"/projects/{_esc(act.project)}")
+        task_attr = f' data-task="{_esc(act.task)}"' if act.task else ""
+        rows.append(
+            f'<li data-act="{_esc(act.kind)}" '
+            f'data-project="{_esc(act.project)}"{task_attr}>'
+            f"{_esc(act.kind)} · {_x(act.project)}"
+            + (f" · {_x(act.task)}" if act.task else "")
+            + f": {detail} "
+            + f'<a href="{target}">open</a></li>')
+    return ('<section id="needs-you"><h2>needs you</h2>'
+            f'<ul class="acts">{"".join(rows)}</ul></section>')
+
+
+def _project_header(
+    summary: "lifecycle.ProjectSummary", queue: dict,
+) -> str:
+    """The project page's header (AC-2): the lifecycle checklist — what
+    is on record for each stage of the project — plus the week's
+    numbers and the first-pass outcome measures, the same
+    :func:`factory.status.compute_metrics` numbers ``factory status``
+    renders (no git history read: no subprocess during a request)."""
+    tasks = queue.get("tasks") or []
+    metrics = compute_metrics(queue)
+    merged = sum(1 for task in tasks if is_merged(task))
+    repo_line = ("the --queue's own project (serving its queue directly)"
+                 if summary.own
+                 else "recorded in the approval ledger")
+    if summary.imports_refused is not None:
+        kept = _x(summary.imports_refused.get("proposal_file")
+                  or "not recorded")
+        import_line = ("import review: read the refused import "
+                       f"(kept output: {kept})")
+    else:
+        import_line = "no import recorded"
+    checks = [
+        ("repo", f"repo: {repo_line}"),
+        ("import", f"import: {import_line}"),
+        ("queue", f"queue: loads ({len(tasks)} tasks)"),
+        ("running", "run lease: "
+         + ("held — a run is live" if summary.running else "not held")),
+        ("pr", f"open PR(s): {len(summary.open_prs)}"),
+        ("merged", f"merged PR(s): {merged}"),
+    ]
+    checklist = "".join(
+        f'<li data-check="{_esc(key)}">{_esc(line)}</li>'
+        for key, line in checks)
+    interventions = metrics["interventions_per_task"]
+    rounds = metrics["review_rounds_per_attempt"]
+    per_pr = metrics["tokens_per_merged_pr"]
+    numbers = " · ".join((
+        "interventions per task: "
+        + (f"{interventions:.2f}" if interventions is not None
+           else "no attempts yet"),
+        "review rounds per attempt: "
+        + (f"{rounds:.2f}" if rounds is not None else "no attempts yet"),
+        "tokens per merged PR: "
+        + (f"{per_pr:,}" if per_pr is not None else "no merged PRs yet"),
+    ))
+    return (
+        f'<section id="project-header">\n'
+        f"<h2>project {_x(summary.project)}</h2>\n"
+        f'<ul id="lifecycle-checklist">{checklist}</ul>\n'
+        f'<p class="week">{summary.week_tokens:,} tokens this week · '
+        f"est. cost {_esc(summary.week_cost)}</p>\n"
+        f'<p class="metrics">{numbers}</p>\n'
+        f"</section>")
+
+
+def _render_task_card(
+    project_id: str, root: Path, task: dict, *, offer_live: bool,
+) -> str:
+    """One kanban card (AC-2): id, size, risk flags, the L0–L4 chips,
+    PR link and CI state when it has one, the latest attempt's tokens
+    and minutes — and, for the one live task, the attributes the page's
+    script wires its event stream to."""
+    tid = str(task.get("id", "?"))
+    budget = task.get("budget") or {}
+    size = str(budget.get("size") or "?")
+    risk = task.get("risk") or []
+    attempts = task.get("attempts") or []
+    latest = attempts[-1] if attempts and isinstance(
+        attempts[-1], dict) else None
+    links = task.get("links") or {}
+    pr_html = ""
+    if links.get("pr"):
+        pr_html = f'<span class="pr">{_pr_link(str(links["pr"]))}'
+        ci = lifecycle.ci_state(task)
+        if ci:
+            pr_html += f' · <span class="ci">{_esc(ci)}</span>'
+        pr_html += "</span>"
+    spend = ""
+    if latest is not None:
+        spend = (f'<span class="spend">{_tokens([latest]):,} tokens'
+                 f" · {lifecycle.attempt_minutes(latest)}</span>")
+    live = ""
+    if offer_live and task.get("status") == "in_progress" \
+            and latest is not None and isinstance(latest.get("run_id"), str):
+        live = (f' data-board-project="{_esc(project_id)}"'
+                f' data-run-id="{_esc(latest["run_id"])}"')
+    risk_html = (f'<span class="risk">{_x(", ".join(risk))}</span>'
+                 if risk else "")
+    return (
+        f'<li class="task-card" data-task="{_esc(tid)}"'
+        + (' data-escalated="true"'
+           if task.get("status") == "needs_human" else "")
+        + live
+        + f' data-size="{_esc(size)}">\n'
+        f'<span class="task-id">{_esc(tid)}</span> {_x(task.get("title", ""))}'
+        f'<a class="drawer-link" '
+        f'href="/projects/{_esc(project_id)}/tasks/{_esc(tid)}">detail</a>'
+        f"\n{risk_html}\n"
+        f'<span class="chips">'
+        f"{_chips_html(lifecycle.task_chips(root, project_id, task))}</span>\n"
+        + pr_html + "\n"
+        + spend + "\n"
+        + "</li>")
+
+
+def _render_board(project_id: str, root: Path, queue: dict) -> str:
+    """The kanban (AC-2): one column per lifecycle position, every task
+    in place (an escalation flagged), a trailing group for statuses the
+    dashboard has not caught up with — grouped, never dropped."""
+    tasks = queue.get("tasks") or []
+    buckets: dict[str, list[dict]] = {column: []
+                                      for column in _COLUMNS}
+    other: list[dict] = []
+    for task in tasks:
+        column = lifecycle.column_of(task)
+        if column is None:
+            other.append(task)
+        else:
+            buckets[column].append(task)
+    sections: list[str] = []
+    live_given = False
+    for column in _COLUMNS:
+        cards = []
+        for task in buckets[column]:
+            cards.append(_render_task_card(
+                project_id, root, task,
+                offer_live=column == "running" and not live_given))
+            if column == "running" and task.get("status") == "in_progress":
+                live_given = True
+        sections.append(
+            f'<section class="column" id="column-{_esc(column)}" '
+            f'data-column="{_esc(column)}"><h2>{_esc(column)} '
+            f'({len(buckets[column])})</h2>'
+            + (f'<ul class="tasks">{"".join(cards)}</ul>' if cards
+               else "<p>empty</p>")
+            + "</section>")
+    if other:
+        items = "".join(
+            f"<li>{_x(task.get('id', '?'))} "
+            f"({_esc(task.get('status', '?'))})</li>"
+            for task in other)
+        sections.append(
+            f'<section class="column" id="column-other"><h2>other '
+            f'({len(other)})</h2><ul>{items}</ul></section>')
+    return "\n".join(sections)
+
+
+def _render_attempt(
+    root: Path, project_id: str, number: int, attempt: dict,
+) -> str:
+    """One attempt in the drawer (AC-3): the one-line summary first,
+    the verdict chips, the findings from the records, and the trace for
+    its run below."""
+    summary = lifecycle.attempt_summary(number, attempt)
+    verdicts = lifecycle.layer_verdicts(root, project_id, attempt)
+    chips = _chips_html([
+        (layer, verdicts.get(layer) or "not recorded")
+        for layer in ("L0", "L1", "L2")
+    ])
+    rows = []
+    for source_name, finding in lifecycle.attempt_findings(
+            root, project_id, attempt):
+        parts = []
+        if finding.get("id"):
+            parts.append(f'<span class="id">{_x(finding["id"])}</span>')
+        if finding.get("severity"):
+            parts.append(
+                f'<span class="severity">{_x(finding["severity"])}</span>')
+        if finding.get("escalation"):
+            parts.append(
+                f'<span class="severity">{_x(finding["escalation"])}</span>')
+        text_value = (finding.get("text")
+                      if finding.get("text") is not None
+                      else finding.get("note"))
+        rows.append(
+            f'<p class="finding" data-source="{_esc(source_name)}">'
+            f'<span class="source">{_esc(source_name)}</span> '
+            + " ".join(parts)
+            + f" {_x(text_value or '')}</p>")
+    repair = ""
+    if isinstance(attempt.get("lint_repair"), dict):
+        repair_data = attempt["lint_repair"]
+        repair = (
+            '<p class="repair">lint repair ('
+            + _x(", ".join(str(command)
+                           for command in repair_data.get("commands") or []))
+            + f", {repair_data.get('turns', '?')} turns, "
+            + f"{_x(repair_data.get('outcome', '?'))})</p>")
+    return (
+        f'<section class="attempt" data-attempt="{number}">\n'
+        f'<p class="attempt-summary">{_x(summary)}</p>\n'
+        f'<p class="chips">{chips}</p>\n'
+        + repair + "\n"
+        + ("\n".join(rows) + "\n" if rows else "")
+        + _attempt_trace(root, project_id, attempt)
+        + "\n</section>")
+
+
+def _attempt_trace(root: Path, project_id: str, attempt: dict) -> str:
+    """The attempt's run trace, embedded as the run page renders it,
+    with the link to that run's own page; honest wording when the
+    records hold none."""
+    run_id = attempt.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return '<p class="trace">no run recorded for this attempt</p>'
+    if not RUN_ID_RE.fullmatch(run_id):
+        return (f'<p class="trace">run {_x(run_id)} (its id does not '
+                f"name a trace)</p>")
+    path = trace_path(root, project_id, run_id)
+    if not path.is_file():
+        return (f'<p class="trace">no trace recorded for run '
+                f"{_x(run_id)}</p>")
+    lines: list[str] = []
+    try:
+        read_trace(path, follow=False, out=lines.append)
+    except (OSError, TraceError):
+        return (f'<p class="trace">the trace for run {_x(run_id)} is '
+                f"unreadable</p>")
+    events = []
+    for line in lines:
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            events.append({"type": "trace_corrupt", "raw": line})
+    link = (f'/projects/{_esc(project_id)}/runs/{_esc(run_id)}')
+    return (f'<div class="trace"><p>trace: '
+            f'<a href="{link}">{_esc(run_id)}</a></p>\n'
+            + _noscript_lanes(events) + "</div>")
+
+
+def _render_drawer(
+    root: Path, project_id: str, task_id: str, task: dict,
+) -> str:
+    """The task drawer (AC-3): the contract exactly as
+    :func:`factory.approve.render_contract` shows it, then every attempt
+    with its summary, verdicts, findings and trace; the PR when the
+    records hold one. All session text through :func:`_x`."""
+    from factory.approve import render_contract
+
+    links = task.get("links") or {}
+    pr_html = ""
+    if links.get("pr"):
+        pr_html = f'<p class="pr">PR: {_pr_link(str(links["pr"]))}</p>'
+    contract = (
+        f'<pre class="contract">{_x(render_contract(task))}</pre>')
+    attempts = task.get("attempts") or []
+    rows = "\n".join(
+        _render_attempt(root, project_id, number, attempt)
+        for number, attempt in enumerate(attempts, start=1))
+    chips = _chips_html(lifecycle.task_chips(root, project_id, task))
+    return (
+        f'<section id="task-drawer" data-project="{_esc(project_id)}" '
+        f'data-task="{_esc(task_id)}">\n'
+        f"<h2>{_x(task_id)}</h2>\n"
+        f'<p class="chips">{chips}</p>\n'
+        + pr_html + "\n"
+        + contract + "\n"
+        + (rows if rows else "<p>no attempts recorded</p>")
+        + "\n</section>")
 
 
 # ------------------------------------------------------------ HTTP shell

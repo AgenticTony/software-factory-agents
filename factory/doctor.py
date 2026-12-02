@@ -396,66 +396,66 @@ def factory_report(
     factory_root: Path | str | None, *, extra_repos: list[Path] | None = None,
 ) -> list[Report]:
     """Reports for every repo the approval ledger records, plus any
-    ``extra_repos``. Read-only: nothing is written anywhere."""
-    from factory.approvals import ApprovalLedger, ApprovalLedgerError
+    ``extra_repos``. Read-only: nothing is written anywhere.
+
+    F-68: the ledger-to-repo reading is
+    :func:`factory.approvals.recorded_repos` — the ONE shared read the
+    lifecycle dashboard enumerates projects through too; this function
+    keeps the doctor's own reporting policy (the findings, reading
+    through a symlink with a note, the seen-set dedup)."""
+    from factory import approvals
 
     root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT
     reports: list[Report] = []
     seen: set[Path] = set()
-    ledger_dir = root / "approvals"
-    if ledger_dir.is_dir():
-        for ledger_file in sorted(ledger_dir.glob("*.jsonl")):
-            project = ledger_file.stem
-            report = Report(repo=project)
-            repo_path: str | None = None
-            try:
-                ledger = ApprovalLedger(ledger_file, project)
-                approvals = [entry for entry in ledger.entries()
-                             if entry.get("kind") == "profile"]
-                repo_path = (approvals[-1].get("repo_path")
-                             if approvals else None)
-            except (ApprovalLedgerError, OSError) as exc:
-                report.findings.append(_finding(
-                    project, "ledger-repo-path",
-                    f"{ledger_file}: the approval ledger refused to load — "
-                    f"{exc}", wo="F-66",
-                    fix=f"inspect {ledger_file} (append-only, hash-chained): "
-                        "restore it from a backup, then "
-                        + REAPPROVE_FIX))
-            if repo_path is None:
-                report.findings.append(_finding(
-                    project, "ledger-repo-path",
-                    f"{ledger_file}: no profile approval with a recorded "
-                    "repo path — approvals from before F-66 lack the field; "
-                    "re-approve the profile so doctor can check this "
-                    "project's repo (`factory approve --profile`)",
-                    fatal=False, wo="F-66", fix=REAPPROVE_FIX))
-                reports.append(report)
-                continue
-            resolved = _resolve_repo(repo_path)
-            if resolved is None:
-                report.findings.append(_finding(
-                    project, "ledger-repo-path",
-                    f"{project}: the recorded repo path {repo_path!r} does "
-                    "not exist (moved or cloned elsewhere?) — re-approve "
-                    "the profile from its new location "
-                    "(`factory approve --profile`)",
-                    fatal=False, wo="F-66", fix=REAPPROVE_FIX))
-                reports.append(report)
-                continue
-            if Path(repo_path).is_symlink():
-                report.findings.append(_finding(
-                    project, "ledger-repo-path",
-                    f"{project}: the recorded repo path {repo_path!r} is a "
-                    f"symlink to {str(resolved)!r} — checking the target; "
-                    "record the real path at the next profile approval",
-                    fatal=False, wo="F-66", fix=REAPPROVE_FIX))
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            repo_report = _repo_report(resolved, root)
-            repo_report.findings[0:0] = report.findings
-            reports.append(repo_report)
+    for recorded in approvals.recorded_repos(root):
+        project = recorded.project
+        report = Report(repo=project)
+        repo_path: str | None = None
+        if recorded.error is not None:
+            report.findings.append(_finding(
+                project, "ledger-repo-path",
+                f"{recorded.ledger_file}: the approval ledger refused to "
+                f"load — {recorded.error}", wo="F-66",
+                fix=f"inspect {recorded.ledger_file} (append-only, "
+                    "hash-chained): restore it from a backup, then "
+                    + REAPPROVE_FIX))
+        else:
+            repo_path = recorded.repo_path
+        if repo_path is None:
+            report.findings.append(_finding(
+                project, "ledger-repo-path",
+                f"{recorded.ledger_file}: no profile approval with a recorded "
+                "repo path — approvals from before F-66 lack the field; "
+                "re-approve the profile so doctor can check this "
+                "project's repo (`factory approve --profile`)",
+                fatal=False, wo="F-66", fix=REAPPROVE_FIX))
+            reports.append(report)
+            continue
+        resolved = _resolve_repo(repo_path)
+        if resolved is None:
+            report.findings.append(_finding(
+                project, "ledger-repo-path",
+                f"{project}: the recorded repo path {repo_path!r} does "
+                "not exist (moved or cloned elsewhere?) — re-approve "
+                "the profile from its new location "
+                "(`factory approve --profile`)",
+                fatal=False, wo="F-66", fix=REAPPROVE_FIX))
+            reports.append(report)
+            continue
+        if Path(repo_path).is_symlink():
+            report.findings.append(_finding(
+                project, "ledger-repo-path",
+                f"{project}: the recorded repo path {repo_path!r} is a "
+                f"symlink to {str(resolved)!r} — checking the target; "
+                "record the real path at the next profile approval",
+                fatal=False, wo="F-66", fix=REAPPROVE_FIX))
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        repo_report = _repo_report(resolved, root)
+        repo_report.findings[0:0] = report.findings
+        reports.append(repo_report)
     for raw in extra_repos or []:
         resolved = _resolve_repo(str(raw))
         label = str(raw)

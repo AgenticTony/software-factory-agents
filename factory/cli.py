@@ -295,7 +295,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="factory root (default: ~/factory)")
 
     dashboard = sub.add_parser(
-        "dashboard", help="read-only local dashboard: queue, metrics, runs (F-31)")
+        "dashboard", help="read-only local dashboard: every project's "
+        "lifecycle, queue, metrics and runs (F-31, F-68)")
     dashboard.add_argument(
         "--port", type=int, default=DEFAULT_PORT,
         help="loopback port to serve on (default: %(default)s)")

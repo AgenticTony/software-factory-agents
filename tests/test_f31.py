@@ -438,6 +438,7 @@ def test_ac_2(tmp_path: Path):
         routes = [
             route.replace("<run-id>", RUN_ID)
                  .replace("<task-id>", "T-1")
+                 .replace("<project-id>", PROJECT)
                  .replace("<name>", "app.js")
             for route in GET_ROUTES
         ]

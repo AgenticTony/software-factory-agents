@@ -53,6 +53,11 @@ The `factory` command runs from the main checkout of this repo (the miniconda ed
 This takes about 15 minutes and is not a full review. Its sources:
 - the `factory loop` output;
 - `factory status`;
+- `factory dashboard` (F-68): `/projects` lists every project's stage,
+  counts, week cost and pending owner acts in one page; each project
+  page is a kanban with verdict chips, and each task drawer carries the
+  contract, every attempt's findings and the trace — the same
+  read-only records as `factory status`, browsable instead of grepped;
 - `~/factory/reports/<project>/<task>/`;
 - `~/factory/trace`;
 - the PR, if one opened.
