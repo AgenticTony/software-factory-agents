@@ -2042,7 +2042,18 @@ def _toolchain_allowread(
             else:
                 lib_parent = directory.parent
             entries.add(lib_parent / "lib")
-    return entries
+    # A link node inside a directory this set already re-allows is
+    # covered by that directory's bind. Listing it too breaks Linux:
+    # bwrap mounts the directory, then creates the nested link's mount
+    # point by following the link into a target the sandbox hides
+    # (`~/x/bin/tool -> ~/Documents/tool`: "Can't create file …: No
+    # such file or directory", CI on PR #198). Seatbelt reads the link
+    # through the directory's subpath either way.
+    return {
+        entry for entry in entries
+        if not (entry.is_symlink()
+                and any(parent in entries for parent in entry.parents))
+    }
 
 
 def _endpoint_host(endpoint: str) -> str:
