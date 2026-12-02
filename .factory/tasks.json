@@ -3393,7 +3393,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "`project.yaml` gains an optional `toolchain` list (schema-validated, red-first): each entry is a binary name resolved on PATH, or an absolute or `~/` path to a binary or SDK `bin` directory. Absent, the sandbox's defaults are exactly today's `TOOLCHAIN_BINS`, proven by an unchanged-settings test.",
+          "text": "`project.yaml` gains an optional `sandbox.toolchain` list (schema-validated, red-first; the sandbox group, so a change re-approval-gates the profile): each entry is a binary name resolved on PATH, or an absolute or `~/` path to a binary or SDK `bin` directory. Absent or empty, the settings and the child PATH are byte-identical to today's for the same host, proven on the built settings dict and the PATH from `sandbox_env`.",
           "check": {
             "type": "test",
             "ref": "tests/test_f40.py::test_ac_1"
@@ -3401,7 +3401,7 @@
         },
         {
           "id": "AC-2",
-          "text": "Profile load refuses an entry that is `$HOME` itself, an ancestor of it, or inside a credential location (`~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.gnupg`), naming the entry. A relative path or an entry that resolves to nothing is refused the same way.",
+          "text": "Profile load refuses an entry, naming it: the wrong SHAPE (after resolve, an entry must be an executable regular file SITTING IN a directory named `bin` by its given spelling, or a directory named exactly `bin` — a directory of any other name opens itself wholesale, an executable outside a bin directory opens its whole folder, a non-executable file is not a tool); `$HOME` itself, an ancestor of it; anything inside, equal to, or opening (as an ancestor) a credential location (factory.sandbox.CREDENTIAL_LOCATIONS: ~/.ssh, ~/.aws, ~/.config whole, ~/.config/gh, ~/.gnupg, ~/.docker, ~/.kube, ~/.netrc, ~/.npmrc, ~/.pypirc, ~/.azure, ~/.git-credentials, ~/.claude, ~/Library/Keychains, ~/Library/Application Support, ~/Library/Cookies, ~/Library/Containers, ~/Library/Group Containers) or the factory root (~/factory at load; a configured root re-checked at settings build). The check runs on the RESOLVED path and every symlink on the way (a bin's lib/ sibling included). A relative path or an entry that resolves to nothing is refused the same way; a refusal at load never starts a run.",
           "check": {
             "type": "test",
             "ref": "tests/test_f40.py::test_ac_2"
@@ -3409,7 +3409,7 @@
         },
         {
           "id": "AC-3",
-          "text": "A profile-listed tool under the denied home executes in the gate runner AND every session seat, proven on real srt with a fixture tool under a denied HOME, while a sibling file beside the tool's install stays unreadable: only what `_toolchain_allowread` re-allows becomes readable, never the parent. Nothing is added to `allowWrite`.",
+          "text": "A profile-listed tool under the denied home executes in the gate runner AND every session seat that runs Bash AND the SDK probe's settings shape, proven on real srt with a fixture tool under a denied HOME, reachable by name (its directory survives the PATH filter in the same places), while a sibling file beside the tool's install stays unreadable: only what `_toolchain_allowread` re-allows becomes readable, never the parent. Nothing is added to `allowWrite`.",
           "check": {
             "type": "test",
             "ref": "tests/test_f40.py::test_ac_3"
@@ -3421,6 +3421,22 @@
           "check": {
             "type": "test",
             "ref": "tests/test_f40.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "A toolchain change is an approval change: adding, removing or editing an entry (order, case and ~/ spelling included) changes the profile's `sandbox` group hash; a run on the changed profile refuses until `factory approve --profile`, and the approval screen shows each entry one per line, escaped, as the network allowlist is shown.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f40.py::test_ac_5"
+          }
+        },
+        {
+          "id": "AC-6",
+          "text": "One source for the keep set: the rehearsal's env guard (`factory/rehearsal.py`) and the PATH filter read the same toolchain the settings do — a listed tool is never re-allowed for reading but dropped from PATH, and never kept on PATH but unreadable. `home_path_keep()` with no profile stays today's set, for callers that have none.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f40.py::test_ac_6"
           }
         }
       ],

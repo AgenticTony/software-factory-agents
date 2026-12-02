@@ -51,6 +51,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 
 import yaml
 
@@ -250,7 +251,7 @@ def ambient_path_with_home_entries() -> str:
     )
 
 
-def _env_guard_source() -> str:
+def _env_guard_source(toolchain: "Sequence[Path] | None" = None) -> str:
     """The guard script with this host's home paths baked in (both
     spellings, the same set ``_path_outside_home`` drops).
 
@@ -261,6 +262,12 @@ def _env_guard_source() -> str:
     guard silently matches nothing. The rejection is a plain ValueError:
     it is an invalid fixture-build input, not a run that came back not
     ready, so it must not speak F-28's RehearsalError vocabulary.
+
+    ``toolchain`` (F-40): the fixture profile's resolved
+    ``sandbox.toolchain`` entries — the guard reads the same ONE rule
+    (``sandbox.home_path_keep``) the PATH filter and the settings do,
+    with the profile's entries as the ``extra`` half. None is today's
+    set (the fixture profile declares no toolchain).
     """
     homes = {str(Path.home())}
     homes.add(str(Path.home().resolve()))
@@ -272,7 +279,9 @@ def _env_guard_source() -> str:
     # The sandbox's own keep rule, not a copy of it. A kept dir with a
     # newline cannot be baked; leaving it out only makes the guard refuse
     # it (loud), never accept a leak.
-    keep = sorted(str(path) for path in sandbox.home_path_keep() if "\n" not in str(path))
+    keep_rule = sandbox.home_path_keep
+    keep_set = (keep_rule(extra=toolchain) if toolchain else keep_rule())
+    keep = sorted(str(path) for path in keep_set if "\n" not in str(path))
     return (
         _ENV_GUARD_TEMPLATE.replace("__HOMES__", "\n".join(sorted(homes)))
         .replace("__KEEP__", "\n".join(keep))
@@ -369,6 +378,10 @@ def build_rehearsal_fixture(dest: Path) -> RehearsalFixture:
 
     _write(dest / "impl.py", "def answer():\n    return 0\n")
     _write(dest / "tools" / "run_ref.py", _RUN_REF)
+    # F-40: no toolchain argument — the fixture profile declares no
+    # sandbox.toolchain, so the guard bakes today's keep set; the
+    # parameterized shape (a profile WITH entries) is pinned by
+    # tests/test_f40.py::test_ac_6.
     _write(dest / "tools" / "env-guard.sh", _env_guard_source(), executable=True)
     _write(dest / "tests" / "test_base.py", "def test_base():\n    assert True\n")
     _write(dest / "package.json", '{"name": "rehearsal-fixture", "private": true}\n')

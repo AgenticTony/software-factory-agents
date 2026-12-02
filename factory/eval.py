@@ -2034,7 +2034,8 @@ def run_on_demand_eval(
     if command_runner is None:
         _gate_settings(profile, RunDir(fixture_project, stamp, fixture,
                                        settings_path), factory_root)
-        command_runner = sandboxed_runner(fixture, settings_path)
+        command_runner = sandboxed_runner(fixture, settings_path,
+                                          profile=profile)
     if config is None:
         from factory.config import CONFIG_FILE, load_config
 

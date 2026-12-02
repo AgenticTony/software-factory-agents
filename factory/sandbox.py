@@ -120,7 +120,51 @@ _DRAIN_GRACE_SEC = 10.0
 # Binaries a session may need to exec that can live under $HOME: resolved
 # and re-allowed for reading by build_settings (the home-wide denyRead would
 # otherwise make the session's own toolchain unexecutable — rc=126).
+# F-40: this is the DEFAULT set only; a project extends it through
+# ``sandbox.toolchain`` in its profile (see :func:`profile_toolchain`),
+# which is owner-approved security content, never session-editable.
 TOOLCHAIN_BINS = ("node", "npm", "npx", "claude", "git", "curl")
+
+# Credential locations a sandbox.toolchain entry must never open (F-40
+# AC-2): the entry itself, anything inside it, and anything that would
+# re-allow one of these as an ancestor are all refused at profile load.
+# A missing tool costs a refused setup; a credential opening is the
+# costlier failure, so the fence here is total, not proportional.
+# Round 1 widened the list from the CLI-secret four: whole ~/.config
+# (gcloud, op, azure CLI and friends live beside gh), ~/.claude (Claude
+# Code's own state and credentials), ~/.azure, ~/.git-credentials, and
+# the ~/Library state dirs (Application Support holds every browser
+# profile, cookies and saved logins; Containers and Group Containers
+# hold sandboxed-app data). The deny-list is the BACKSTOP — the shape
+# rule in :func:`toolchain_entry_violations` is the main fence.
+CREDENTIAL_LOCATIONS = (
+    "~/.ssh",
+    "~/.aws",
+    "~/.config",
+    "~/.config/gh",
+    "~/.gnupg",
+    "~/.docker",
+    "~/.kube",
+    "~/.netrc",
+    "~/.npmrc",
+    "~/.pypirc",
+    "~/.azure",
+    "~/.git-credentials",
+    "~/.claude",
+    "~/Library/Keychains",
+    "~/Library/Application Support",
+    "~/Library/Cookies",
+    "~/Library/Containers",
+    "~/Library/Group Containers",
+)
+
+# The factory root as the load-time fence knows it: the default
+# ``~/factory`` (holdouts, approvals, sessions and traces live there —
+# an entry must never re-allow any of it). A run with a CONFIGURED root
+# re-checks against that root in :func:`build_settings`, where it is
+# known; this spelling covers the load-time default.
+FACTORY_ROOT_LOCATION = "~/factory"
+
 
 # Well-known GitHub credential names, always on the settings backstop even
 # when absent from the environment at build time.
@@ -518,6 +562,7 @@ def sandbox_env(
     forbidden: tuple[str, ...] = (),
     venv: Path | None = None,
     scratch: "tuple[Path, Path] | None" = None,
+    toolchain: "Sequence[Path] | None" = None,
 ) -> dict[str, str]:
     """Build the child env: ambient base + allowlisted extras, HOME inside
     the run.
@@ -528,6 +573,11 @@ def sandbox_env(
     — the review fan-out gives each concurrent session its own scratch,
     so no session can read or rewrite another's state. None is the
     single-session shape every other caller uses, unchanged.
+
+    ``toolchain`` (F-40): the profile's resolved ``sandbox.toolchain``
+    entries, so a listed tool's install dir survives the home-entry PATH
+    filter below (the same list the settings re-allow — one source,
+    :func:`home_path_keep`). None or empty filters exactly as before.
 
     Three rules, applied on every path:
 
@@ -604,7 +654,14 @@ def sandbox_env(
                    for prefix in _PROVIDER_ENV_PREFIXES)
     }
     if "PATH" in env:
-        env["PATH"] = _path_outside_home(env["PATH"])
+        if toolchain:
+            env["PATH"] = _path_outside_home(
+                env["PATH"], keep=home_path_keep(extra=toolchain))
+        else:
+            # The pre-F-40 call shape, kept verbatim: no toolchain is
+            # byte-identical by construction (and the tests that stub
+            # this seam keep working).
+            env["PATH"] = _path_outside_home(env["PATH"])
     if extra:
         for key, value in extra.items():
             if key in SESSION_ENV_ALLOWLIST or key.startswith(SESSION_ENV_PREFIXES):
@@ -619,7 +676,8 @@ def sandbox_env(
     return scrub_env(env, forbidden)
 
 
-def _path_outside_home(path: str, keep: "Sequence[Path] | None" = None) -> str:
+def _path_outside_home(
+        path: str, keep: "Sequence[Path] | frozenset[Path] | None" = None) -> str:
     """The inherited PATH minus every entry under the owner's home, except
     the toolchain install dirs the sandbox re-allows.
 
@@ -692,12 +750,19 @@ def _path_without_run_dir(path: str, run_dir: Path) -> str:
     return ":".join(kept)
 
 
-def home_path_keep() -> frozenset[Path]:
+def home_path_keep(extra: "Sequence[Path] | None" = None) -> frozenset[Path]:
     """The one rule for which PATH entries under the owner's home survive
     into a sandboxed child: the (resolved) reads :func:`build_settings`
     re-allows for :func:`default_toolchain`. A home entry is kept iff it
     resolves to one of these — an nvm/fnm/volta ``bin/`` that holds the
     session's node, say.
+
+    ``extra`` (F-40): a project's ``sandbox.toolchain`` entries, resolved
+    by :func:`profile_toolchain` — ONE source for both halves of a listed
+    tool: the PATH filter (:func:`_path_outside_home`) and the settings'
+    reads re-allow, so a listed tool is never kept on PATH but unreadable,
+    and never re-allowed for reading but dropped from PATH. No ``extra``
+    is today's set, byte for byte, for callers that have no profile.
 
     :func:`_path_outside_home` filters by it, and the F-24 rehearsal's
     env-guard bakes it in (``factory.rehearsal._env_guard_source``), so the
@@ -705,17 +770,240 @@ def home_path_keep() -> frozenset[Path]:
     — never the ones it deliberately keeps.
     """
     return _resolved(
-        _toolchain_allowread(Path("~").expanduser(), default_toolchain())
+        _toolchain_allowread(Path("~").expanduser(),
+                             default_toolchain(extra),
+                             strict_entries=extra)
     )
 
 
-def _resolved(paths: "Sequence[Path] | set[Path]") -> frozenset[Path]:
+def _resolved(paths: "Sequence[Path] | set[Path] | frozenset[Path]") -> frozenset[Path]:
     """``paths`` resolved, skipping any that cannot be."""
     found = set()
     for entry in paths:
         with suppress(OSError):
             found.add(Path(entry).resolve())
     return frozenset(found)
+
+
+def _resolution_chain(path: Path) -> list[Path]:
+    """``path`` plus every symlink hop on the way to its resolved target
+    (deduplicated, order kept). The credential fence (F-40 AC-2) runs on
+    EVERY of these, not only the spelling: a symlink in an allowed place
+    pointing into ``~/.ssh`` must be refused on where it resolves."""
+    chain: list[Path] = []
+    link = Path(path)
+    for _ in range(40):  # same hop limit as the kernel's ELOOP
+        if link not in chain:
+            chain.append(link)
+        if not link.is_symlink():
+            break
+        with suppress(OSError):
+            link = link.parent / os.readlink(link)
+    with suppress(OSError):
+        resolved = Path(path).resolve()
+        if resolved not in chain:
+            chain.append(resolved)
+    return chain
+
+
+def _credential_overlap(path: Path) -> "str | None":
+    """Why ``path`` must not be re-allowed, or None when it may be.
+
+    F-40 AC-2, the total fence: the home itself and every ancestor of it
+    (``~``, ``/Users`` — an allowRead there re-opens whole subtrees), and
+    any overlap with a credential location — the root itself, anything
+    inside it, and any ANCESTOR of it (``~/.config`` would re-allow
+    ``~/.config/gh`` with it; ``~/Library`` would re-allow the Keychains)
+    — and the same overlap with the factory root (round 1: holdouts,
+    approvals, sessions and traces are as credential-bearing as ~/.ssh,
+    and an entry under ``~/factory`` would have been carved back out of
+    the root's own deny).
+    """
+    with suppress(OSError):
+        home = Path("~").expanduser()
+        for resident in (path, path.resolve()):
+            if resident == home or resident in home.parents:
+                return (f"is the home directory itself or an ancestor of "
+                        f"it ({resident})")
+            for spelling in (*CREDENTIAL_LOCATIONS, FACTORY_ROOT_LOCATION):
+                root = Path(spelling).expanduser()
+                if (resident == root or root in resident.parents
+                        or resident in root.parents):
+                    return (f"overlaps the credential location {spelling} "
+                            f"({resident})")
+    return None
+
+
+def _root_overlap(path: Path, root: Path) -> bool:
+    """Whether ``path`` is inside, equal to, or an ancestor of ``root``
+    (resolved both sides) — the configured factory root's fence, checked
+    where the root is known (:func:`build_settings`)."""
+    with suppress(OSError):
+        resident = Path(path).resolve()
+        fence = Path(root).resolve()
+        return (resident == fence or fence in resident.parents
+                or resident in fence.parents)
+    return True  # unresolvable: fail closed
+
+
+def _shape_violation(terminal: Path, given: Path) -> "str | None":
+    """Why the entry's shape cannot be a toolchain entry (the round-1
+    main fence, tightened round 2), or None when it may.
+
+    An entry must be, after resolve: an executable regular file (a
+    binary), or a directory named exactly ``bin`` (an SDK bin dir — the
+    spec's "a binary or an SDK bin directory", enforced). And (round 2,
+    A2) a FILE entry must sit in a directory named ``bin`` BY ITS GIVEN
+    SPELLING: an executable written into ``~/Documents``/``~/Downloads``/
+    ``~/Desktop`` re-allowed that whole folder — personal files, not a
+    toolchain. Judged on the given parent so ``~/.local/bin/uv``, an
+    SDK's ``bin/flutter``, a venv's ``bin/python`` and a symlink in a
+    bin dir pointing into a ``versions/`` store all still pass; the
+    RESOLVED target keeps the credential/root checks.
+
+    With these rules the re-allowed set is always a bin dir, an
+    executable's own dir, and a bin's ``lib/`` sibling — never a named
+    data directory.
+    """
+    try:
+        if terminal.is_dir():
+            if terminal.name != "bin":
+                return (f"resolves to the directory {terminal}, which is "
+                        "not an SDK bin directory (not named 'bin') — a "
+                        "toolchain entry is a binary name on PATH, an "
+                        "executable file in a bin directory, or an SDK bin "
+                        "directory")
+            return None
+        if not os.access(terminal, os.X_OK):
+            return (f"resolves to {terminal}, which is not executable — a "
+                    "file entry must be a binary")
+    except OSError:
+        return (f"resolves to {terminal}, whose shape cannot be checked "
+                "(unreadable)")
+    if given.parent.name != "bin":
+        return (f"sits in {given.parent}, which is not an SDK bin "
+                "directory (not named 'bin') — list the tool by its bin "
+                "path (e.g. ~/sdks/x/bin/<tool>)")
+    return None
+
+
+def toolchain_entry_violations(entries: "Sequence[str]") -> list[str]:
+    """Every unsafe ``sandbox.toolchain`` entry's refusal message (F-40
+    AC-2), in declaration order — the load-time half the profile's
+    semantic checks consume.
+
+    Refused, each naming the entry as written:
+
+    * ``$HOME`` itself or any ancestor of it;
+    * anything inside, equal to, or opening (as an ancestor) a location
+      in :data:`CREDENTIAL_LOCATIONS` or the factory root
+      (:data:`FACTORY_ROOT_LOCATION`) — checked on the RESOLVED path and
+      every symlink on the way, and on the ``lib/`` sibling a ``bin/``
+      entry re-allows, so a bin dir whose lib is a symlink into
+      ``~/.ssh`` refuses too;
+    * the wrong SHAPE (round 1's main fence, tightened round 2): after
+      resolve, an entry must be an executable regular file or a
+      directory named exactly ``bin`` — a directory of any other name
+      opens itself wholesale (``~/Library/Application Support`` is every
+      browser profile), and a non-executable file is not a tool; and a
+      FILE entry must sit in a ``bin`` directory by its given spelling
+      (round 2, A2: an executable in ``~/Documents`` re-allowed the
+      whole folder — personal files, not a toolchain);
+    * a relative path, or an entry that resolves to nothing.
+
+    Residual, named here because the fence cannot see it: an entry whose
+    RESOLVED TARGET changes without its spelling (a symlink repointed
+    after approval) does not change the approval hash — but this same
+    check re-runs on every profile load, so the window is the one run
+    already loaded, and only toward another non-credential, right-shaped
+    target.
+    """
+    violations: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry:
+            continue  # the schema describes the shape; never crash on it
+        given: "Path | None" = None
+        if "/" in entry or entry.startswith("~"):
+            given = Path(entry).expanduser()
+            if not given.is_absolute():
+                violations.append(
+                    f"sandbox.toolchain entry {entry!r} is a relative path — "
+                    "use a binary name resolved on PATH, or an absolute or "
+                    "~/ path to a binary or SDK bin directory (F-40 AC-2)")
+                continue
+            if not given.exists():
+                violations.append(
+                    f"sandbox.toolchain entry {entry!r} resolves to nothing "
+                    "(no such path)")
+                continue
+        else:
+            found = shutil.which(entry)
+            if found is None:
+                violations.append(
+                    f"sandbox.toolchain entry {entry!r} resolves to nothing "
+                    "on PATH")
+                continue
+            given = Path(found)
+        chain = _resolution_chain(given)
+        terminal = chain[-1]
+        try:
+            bin_dir = terminal if terminal.is_dir() else terminal.parent
+        except OSError:
+            bin_dir = terminal.parent
+        extra_chains: list[Path] = []
+        if bin_dir.name == "bin":
+            sibling = bin_dir.parent / "lib"
+            if sibling.exists():
+                extra_chains.extend(_resolution_chain(sibling))
+        unsafe = False
+        for path in [*chain, *extra_chains]:
+            reason = _credential_overlap(path)
+            if reason is not None:
+                violations.append(
+                    f"sandbox.toolchain entry {entry!r} {reason} — a "
+                    "toolchain entry must never open a credential (F-40 "
+                    "AC-2)")
+                unsafe = True
+                break
+        if unsafe:
+            continue
+        shape = _shape_violation(terminal, given)
+        if shape is not None:
+            violations.append(
+                f"sandbox.toolchain entry {entry!r} {shape} (F-40 AC-2)")
+    return violations
+
+
+def profile_toolchain(profile: dict) -> list[Path]:
+    """The profile's ``sandbox.toolchain`` entries as resolved Paths (F-40
+    AC-1): a binary name resolved on PATH, or an absolute/``~/`` path to
+    a binary or an SDK ``bin`` directory.
+
+    Validated at load by :func:`toolchain_entry_violations` (through the
+    profile's semantic checks); this re-resolves at settings-build time
+    and SKIPS anything that no longer resolves — a tool deleted between
+    load and run costs a refused setup (rc=127), never a widened sandbox
+    and never a crashed run.
+    """
+    sandbox_section = profile.get("sandbox")
+    entries = ((sandbox_section or {}).get("toolchain")
+               if isinstance(sandbox_section, dict) else None) or []
+    out: list[Path] = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry:
+            continue
+        try:
+            if "/" in entry or entry.startswith("~"):
+                path = Path(entry).expanduser()
+                if path.is_absolute() and path.exists():
+                    out.append(path)
+            else:
+                found = shutil.which(entry)
+                if found:
+                    out.append(Path(found))
+        except OSError:
+            continue
+    return out
 
 
 def default_toolchain(extra: "Sequence[Path] | None" = None) -> list[Path]:
@@ -976,8 +1264,24 @@ def build_settings(
     else:
         factory_root = Path(factory_root).resolve()
     _refuse_unsafe_factory_root(factory_root)
+    # F-40 round 1 (A1b): a profile entry may not overlap the CONFIGURED
+    # factory root either — the load fence checks the default ~/factory,
+    # but a run with an explicit root re-checks here, where it is known
+    # (holdouts, approvals, sessions, traces live under it, and the
+    # toolchain carve-outs below would otherwise cut back into the
+    # root's own deny). Fail closed, the entry named.
+    for entry in profile_toolchain(profile):
+        if _root_overlap(entry, factory_root):
+            raise SandboxError(
+                f"sandbox.toolchain entry {entry} overlaps the factory "
+                f"root {factory_root} — a toolchain entry must never open "
+                "the factory's own state (F-40 AC-2)")
     if toolchain is None:
-        toolchain = default_toolchain()
+        # F-40: the profile's own sandbox.toolchain rides every settings
+        # build — no caller can forget the reads half. Explicit
+        # ``toolchain=`` (the session seats add the bundled CLI) wins.
+        # An absent or empty list keeps the default byte-identical.
+        toolchain = default_toolchain(extra=profile_toolchain(profile))
     # F-59: the resolver's inference host(s) - one endpoint for most
     # kinds, more only where a kind needs them. A bare string (one host)
     # stays the F-05 shape every existing caller and test uses.
@@ -1016,9 +1320,12 @@ def build_settings(
     # F-47 (M-9): the factory root is a denied root like home, so a
     # toolchain installed under it (a repo-local venv when the root
     # contains the checkout) gets the same narrow carve-outs there.
+    strict_profile_entries = tuple(profile_toolchain(profile))
     toolchain_reads = sorted(
-        _toolchain_allowread(home, toolchain)
-        | _toolchain_allowread(factory_root, toolchain),
+        _toolchain_allowread(home, toolchain,
+                             strict_entries=strict_profile_entries)
+        | _toolchain_allowread(factory_root, toolchain,
+                               strict_entries=strict_profile_entries),
         key=str,
     )
     network: dict = {"allowedDomains": allowed_domains, "deniedDomains": []}
@@ -1260,12 +1567,18 @@ def run_sandboxed(
     srt_bin_path: Path | None = None,
     venv: Path | None = None,
     scratch: "tuple[Path, Path] | None" = None,
+    toolchain: "Sequence[Path] | None" = None,
     on_stdout_line=None,
 ) -> subprocess.CompletedProcess:
     """Run ``cmd`` under srt confined to ``run_dir``.
 
     Args:
         cmd: The command (argv list) to run inside the sandbox.
+        toolchain: F-40 — the profile's resolved ``sandbox.toolchain``
+            entries, flowing to :func:`sandbox_env` so a listed tool's
+            dir survives the PATH filter (the settings at
+            ``settings_path`` carry the same list's reads). None is the
+            pre-F-40 shape, byte-identical.
         run_dir: The run dir: the child's cwd, HOME (``.home``) and TMPDIR
             (``.tmp``), and the only path it may write.
         settings_path: srt settings file (from :func:`build_settings` +
@@ -1334,7 +1647,8 @@ def run_sandboxed(
     else:
         tmp = Path(scratch[1])
         tmp.mkdir(parents=True, exist_ok=True)
-    child_env = sandbox_env(run_dir, extra=env, venv=venv, scratch=scratch)
+    child_env = sandbox_env(run_dir, extra=env, venv=venv, scratch=scratch,
+                            toolchain=toolchain)
     # srt's Linux network bridges create unix sockets in node's tmpdir().
     # A TMPDIR deep inside the run dir overflows the kernel's ~108-byte
     # sun_path limit and the bridges silently never come up ("Failed to
@@ -1573,11 +1887,25 @@ def _python_toolchain() -> tuple[Path, ...]:
     return tuple(found)
 
 
-def _toolchain_allowread(home: Path, toolchain: "Sequence[Path]") -> set[Path]:
+def _toolchain_allowread(
+        home: Path, toolchain: "Sequence[Path]",
+        strict_entries: "Sequence[Path] | None" = None) -> set[Path]:
     """Paths below ``home`` that must stay readable so the session's
     toolchain can exec:
 
-    * the resolved binary's own directory;
+    * the resolved binary's own directory — or, when the entry IS a
+      directory (F-40: an SDK ``bin/`` named by ``sandbox.toolchain``),
+      that directory itself;
+    * a STRICT entry (round 3, A3 — a ``sandbox.toolchain`` entry, the
+      untrusted-ish list a profile carries) that resolves OUT of its
+      declared bin never re-allows the resolved folder: a file entry
+      whose resolved parent is not a ``bin/`` re-allows the resolved
+      FILE plus the declared bin dir and the symlinks on the way (exec
+      by name and by path proven on real srt; the personal folder the
+      link escaped to stays denied), and an entry that traversed a
+      symlink takes its ``lib/`` sibling and venv shape from the GIVEN
+      tree, not the resolved one. Default-toolchain entries (factory
+      code, not profile content) keep today's behaviour byte for byte;
     * when that directory is a ``bin/``, its sibling ``lib/`` — where an
       interpreter's stdlib and site-packages live (pyenv's
       ``versions/3.12/lib``, nvm's ``versions/node/v22/lib``). Never the
@@ -1626,33 +1954,94 @@ def _toolchain_allowread(home: Path, toolchain: "Sequence[Path]") -> set[Path]:
             for site in lib.glob("python*/site-packages")
         )
 
+    strict = {Path(item) for item in (strict_entries or ())}
     for raw in toolchain:
         link = Path(raw).expanduser()
         if not link.is_absolute():
             continue
         given = link
+        traversed = False
         for _ in range(40):  # same hop limit as the kernel's ELOOP
             if not link.is_symlink():
                 break
+            traversed = True
             if below_home(link):
                 entries.add(link)
             link = link.parent / os.readlink(link)
+        # F-40: symlink ANCESTOR components get the same link-file
+        # carve-out. An sdkman entry `~/.sdkman/candidates/java/current/
+        # bin` is not itself a symlink — `current` is — and without the
+        # literal link node re-allowed, the entry survives the PATH
+        # filter yet is unsearchable inside the sandbox (the shell
+        # silently falls through to the next PATH dir; found on the real
+        # host 2026-12-02). The link NODE only, never its parent: the
+        # resolved dir below is what opens, this only makes the spelling
+        # traverse it.
+        for ancestor in given.parents:
+            if ancestor in homes:
+                break
+            with suppress(OSError):
+                if ancestor.is_symlink() and below_home(ancestor):
+                    entries.add(ancestor)
         try:
             binary = Path(raw).expanduser().resolve()
         except OSError:
             continue
-        # The venv check runs on BOTH the given path's prefix and the
-        # resolved binary's: a venv python is itself a symlink to the
-        # base install, so only the given spelling names the venv.
-        for prefix in {given.parent.parent, binary.parent.parent}:
+        is_dir_entry = binary.is_dir()
+        is_strict = Path(raw) in strict
+        # Round 3 (A3): a strict FILE entry whose resolved parent is not
+        # a bin dir escaped its declared tree — `~/x/bin/tool ->
+        # ~/Documents/tool` would re-allow all of ~/Documents. Re-allow
+        # the resolved FILE, the declared bin dir (searchable, so PATH
+        # lookup and exec by the given spelling both work — proven on
+        # real srt) and the symlinks on the way (added by the walk
+        # above). NEVER the resolved folder.
+        if (is_strict and not is_dir_entry
+                and given.parent.name == "bin"
+                and binary.parent.name != "bin"):
+            prefix = given.parent.parent
             if below_home(prefix) and (prefix / "pyvenv.cfg").is_file():
                 venv_reads(prefix)
-        directory = binary.parent
+            if below_home(given.parent):
+                entries.add(given.parent)
+            if below_home(binary):
+                entries.add(binary)
+            continue
+        # The venv check runs on BOTH the given path's prefix and the
+        # resolved binary's: a venv python is itself a symlink to the
+        # base install, so only the given spelling names the venv. A
+        # DIRECTORY entry (F-40: an SDK bin dir) names its own parent as
+        # the venv prefix — `~/.venvs/e/bin` IS the venv's bin. A strict
+        # entry that traversed a symlink checks the GIVEN side only
+        # (round 3): the resolved side is wherever the link escaped to.
+        if is_strict and traversed:
+            prefixes = ({given.parent} if is_dir_entry
+                        else {given.parent.parent})
+        else:
+            prefixes = ({given.parent, binary.parent} if is_dir_entry
+                        else {given.parent.parent, binary.parent.parent})
+        for prefix in prefixes:
+            if below_home(prefix) and (prefix / "pyvenv.cfg").is_file():
+                venv_reads(prefix)
+        # A directory entry re-allows ITSELF (an SDK bin dir); a binary
+        # re-allows its directory. Never the parent in either case: for
+        # `~/.local/bin` as a dir entry that would re-open all of
+        # `~/.local` (`~/.local/share` holds uv's credential store).
+        directory = binary if is_dir_entry else binary.parent
         if not below_home(directory):
             continue
         entries.add(directory)
         if directory.name == "bin" and directory.parent not in homes:
-            entries.add(directory.parent / "lib")
+            # The lib/ sibling: from the RESOLVED tree for a direct
+            # entry (pyenv's stdlib lives beside its bin), but from the
+            # GIVEN tree for a strict entry or dir entry that traversed
+            # a symlink (round 3): `~/x/bin -> ~/Documents/bin` must not
+            # re-allow ~/Documents/lib.
+            if traversed and (is_dir_entry or is_strict):
+                lib_parent = given.parent if is_dir_entry else given.parent.parent
+            else:
+                lib_parent = directory.parent
+            entries.add(lib_parent / "lib")
     return entries
 
 

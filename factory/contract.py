@@ -1393,6 +1393,20 @@ def _profile_semantic_violations(data: dict, origin: str, *,
     out.extend(("baseline", message)
                for message in _control_string_violations(
                    data, origin, "profile", free_text_newline=False))
+    # F-40 AC-2: a sandbox.toolchain entry that would open the home or a
+    # credential location refuses the profile at load — the list is
+    # owner-approved security content (the `sandbox` group), so nothing
+    # unsafe may wait for the run to find. The fence itself lives in
+    # factory.sandbox beside the carve-outs it fences (no cycle: that
+    # module imports nothing from this one).
+    from factory.sandbox import toolchain_entry_violations
+
+    sandbox_section = data.get("sandbox")
+    toolchain = ((sandbox_section or {}).get("toolchain")
+                 if isinstance(sandbox_section, dict) else None)
+    if isinstance(toolchain, list):
+        out.extend(("baseline", f"{origin}: {message}")
+                   for message in toolchain_entry_violations(toolchain))
     try:
         toolkit_section = data.get("toolkit")
         if toolkit_section is None or isinstance(toolkit_section, dict):

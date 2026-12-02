@@ -2459,6 +2459,24 @@ def render_profile_security(profile: dict) -> str:
                 f"    - {escape_approval_text(str(entry))}" for entry in value
             ]
             lines += entries or ["    (empty)"]
+        elif isinstance(value, dict):
+            # F-40 AC-5: a group held as a mapping (the `sandbox` group:
+            # allow_local_binding plus the toolchain list) renders one
+            # line per key, and every list inside it one entry per line,
+            # escaped — a toolchain entry reads the way an allowlist
+            # entry does, never as one opaque dict repr.
+            lines.append(f"  {group}:")
+            for key, sub in value.items():
+                if isinstance(sub, list):
+                    lines.append(f"    {key}:")
+                    entries = [
+                        f"      - {escape_approval_text(str(entry))}"
+                        for entry in sub
+                    ]
+                    lines += entries or ["      (empty)"]
+                else:
+                    lines.append(
+                        f"    {key}: {escape_approval_text(str(sub))}")
         elif isinstance(value, str):
             lines.append(
                 f"  {group}: "

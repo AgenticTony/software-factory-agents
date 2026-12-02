@@ -1301,7 +1301,7 @@ def bench_add(factory_root: Path | str | None, project: str, source: str,
                       settings_path=settings_path)
         _gate_settings(profile, gate, bench_dir(factory_root).parent)
         proof_runner = runner or sandboxed_runner(
-            val, settings_path, srt_bin_path=None)
+            val, settings_path, srt_bin_path=None, profile=profile)
         # F-110 AC-5: the BASE's own setup must build. The replay
         # readies its clone at the base commit before any session; a
         # base whose environment cannot install (a dependency only the
@@ -2278,7 +2278,7 @@ def _sandbox_gate_runner(profile: dict, run: RunDir, factory_root: Path,
     the validated slug the settings path already carries."""
     _gate_settings(profile, run, factory_root)
     return sandboxed_runner(run.root, run.settings_path,
-                            srt_bin_path=None)
+                            srt_bin_path=None, profile=profile)
 
 
 def _replay_cost(attempts: list, scratch: Path, project: str) \

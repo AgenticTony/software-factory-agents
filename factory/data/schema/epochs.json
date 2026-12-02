@@ -131,11 +131,25 @@
       "migration": {
         "kind": "none",
         "note": "an addition that tightens nothing; no project needs to act"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-02",
+      "wo": "F-40",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "sandbox.toolchain: a profile may list its own toolchain (binary names, executable files, SDK bin dirs named bin) to run inside the sandbox — additive only; every entry fence-checked at load (the shape rule, home/ancestors, credential locations and the factory root, through symlinks)",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "an optional additive key: profiles without it load under exactly the pre-F-40 rules (settings and PATH proven byte-identical); no project state to move"
       },
       "fingerprint": {
         "schemas": {
           "tasks.schema.json": "e4c1101d8c51b9b9d9e73dddbfb563f25f42b2d64b0c82c8baefeb0fc318dd94",
-          "project.schema.json": "9fdf5d92ec0dcdff03fbf47f0959ce47e598665b311dbf5bebd7b104455a873d"
+          "project.schema.json": "8e9029e5f2c6894625d3ada7fa3be847117c0f92eae9b55aeb8f1e46c7f6844a"
         },
         "functions": {
           "NON_EXECUTABLE_KINDS": "754109e838ef8dde8d170cbb6743eda5288735c39ebc908a134c4f4b93ba5b7d",
