@@ -518,6 +518,14 @@ paths:
     # the pinned-API fixture and scripted seats those verdicts rest on.
     - "tests/test_f110.py"
     - "tests/_support/f110.py"
+    # F-117: the honest-park contract tests judge the fix-round floor,
+    # the accept/reject rule the escalation body offers and the
+    # stored-report list — what the owner decides a park from. The
+    # support module carries the steppable clock, the parked-escalation
+    # fixture and the body-answer extraction those verdicts rest on
+    # (the test_f72/test_f64 precedents).
+    - "tests/test_f117.py"
+    - "tests/_support/f117.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 
