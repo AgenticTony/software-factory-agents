@@ -427,6 +427,37 @@ def parked_note(note: str | None) -> str:
     return shown
 
 
+# F-118 AC-2: what a pre-F-118 attempt's reason renders as — the page
+# never shows a blank where a reason belongs.
+REASON_NOT_RECORDED = "not recorded (before F-118)"
+
+
+def attempt_reason(attempt: dict) -> "str | None":
+    """One attempt's reason for the pages and the CLI lines (F-118
+    AC-2): the recorded ``reason`` for a non-pass attempt, the honest
+    marker for one recorded before the field existed, and ``None`` for
+    a pass attempt (nothing failed, nothing to say)."""
+    if not isinstance(attempt, dict) or attempt.get("outcome") == "pass":
+        return None
+    reason = attempt.get("reason")
+    if isinstance(reason, str) and reason.strip():
+        return reason
+    return REASON_NOT_RECORDED
+
+
+def newest_attempt_reason(task: dict) -> "str | None":
+    """The task's NEWEST attempt's reason (F-118 AC-2, R2-A3): the
+    newest attempt ONLY — a task whose last attempt passed shows no
+    reason (an older failure's reason must never speak for a task that
+    has since passed), and a task whose newest attempt failed shows
+    that attempt's reason. ``None`` when the newest attempt passed or
+    no attempt exists."""
+    attempts = task.get("attempts") or []
+    if not attempts:
+        return None
+    return attempt_reason(attempts[-1])
+
+
 def needs_human_tasks(queue: dict) -> list[dict[str, Any]]:
     """Every ``needs_human`` task with its escalation reason."""
     out: list[dict[str, Any]] = []
@@ -905,6 +936,12 @@ def render_status(
                 escalation, note = _escalation_of(task)
                 reason = escalation or "no escalation recorded"
                 suffix = f": {note}" if note else ""
+                # F-118 AC-2: the newest attempt's reason rides the
+                # parked line — the one-line why, where the owner
+                # already looks.
+                attempt_why = newest_attempt_reason(task)
+                if attempt_why:
+                    suffix = f"{suffix} — {attempt_why}".rstrip()
                 lines.append(f"  - {task.get('id', '?')} — {reason}{suffix}")
         elif status == "awaiting_owner":
             lines.append(f"- awaiting owner ({len(group)}):")
@@ -1152,7 +1189,10 @@ def render_task_status(
         if cost is None or isinstance(cost, bool) \
                 or not isinstance(cost, (int, float)):
             return "unknown"  # recorded unknown, never a partial sum
-        return f"${cost:.2f}"
+        # F-118 AC-4: an estimated part marks the number — the owner
+        # must never read an estimate as a reported cost.
+        suffix = " est." if attempt.get("cost_estimated") else ""
+        return f"${cost:.2f}{suffix}"
 
     attempts = task.get("attempts") or []
     lines += ["", "## Attempts", ""]
@@ -1164,6 +1204,7 @@ def render_task_status(
             "| in | cache read | out | cost |"
         )
         lines.append("|---|---|---|---|---|---|---|---|")
+        row_reasons: list[str] = []  # F-118: reasons under their rows
         for attempt in attempts:
             outcome = str(attempt.get("outcome", "?"))
             if attempt.get("escalation"):
@@ -1189,11 +1230,23 @@ def render_task_status(
                 f"| {usage_cell(attempt.get('token_usage'), 'output')} "
                 f"| {cost_cell(attempt)} |"
             )
+            # F-118 AC-2: each non-pass attempt's reason under its row —
+            # a markdown table cannot hold a second line, so the reason
+            # rides the list directly under the table, keyed by the
+            # run id the row names. A pass attempt has none (its row
+            # says pass); a pre-F-118 attempt renders the marker.
+            row_reason = attempt_reason(attempt)
+            if row_reason is not None:
+                row_reasons.append(
+                    f"- {attempt.get('run_id', '?')}: reason: {row_reason}")
+        if row_reasons:
+            lines += ["", *row_reasons]
 
     # -- Task total (R1-6: unknown poisons, never a partial sum) --------
     columns: dict[str, list] = {name: [] for name in _USAGE_FIELDS}
     costs: list = []
     cost_poisoned = False
+    cost_estimated = False
     for attempt in attempts:
         usage = attempt.get("token_usage")
         if isinstance(usage, dict):
@@ -1206,6 +1259,8 @@ def render_task_status(
                 cost_poisoned = True  # recorded unknown poisons the total
             else:
                 costs.append(cost)
+                if attempt.get("cost_estimated"):
+                    cost_estimated = True  # F-118: an estimated part marks it
     lines += ["", "## Task total", ""]
     if not attempts:
         lines.append("- no attempts recorded")
@@ -1221,7 +1276,9 @@ def render_task_status(
         if cost_poisoned:
             parts.append("cost unknown")
         elif costs:
-            parts.append(f"cost ${sum(costs):.2f}")
+            # F-118 AC-4: an estimated part makes the total estimated.
+            parts.append(f"cost ${sum(costs):.2f}"
+                         + (" (est.)" if cost_estimated else ""))
         else:
             parts.append("cost —")
         lines.append("- " + "; ".join(parts))

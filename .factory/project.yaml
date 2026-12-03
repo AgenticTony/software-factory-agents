@@ -526,6 +526,16 @@ paths:
     # (the test_f72/test_f64 precedents).
     - "tests/test_f117.py"
     - "tests/_support/f117.py"
+    # F-118: the failure-report contract tests judge the attempt reason
+    # (built from the decider's own record, one line, scrubbed), the
+    # run/loop/status/dashboard surfaces it renders on, the stopped
+    # entry an empty stored report owes, the abort record's observed
+    # usage and its priced estimate, and the contract-review failure
+    # record — the rules that make every failure say why. The support
+    # module carries the attempt fixtures, the wall-clock-abort query
+    # fake and the failing contract-review seat those verdicts rest on.
+    - "tests/test_f118.py"
+    - "tests/_support/f118.py"
     # F-40: the toolchain contract tests judge the home fence — which
     # profile entries may open what under $HOME. They are the evidence
     # that a listed tool opens its install and nothing else, so a

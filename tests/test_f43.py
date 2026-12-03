@@ -516,6 +516,11 @@ _EGRESS_MODULES = {
             "_store", "gate_checks", "session_end", "run_end", "phase",
             "_log_vents", "_is_quota", "_tokens", "_turns_spent", "finish",
             "RunResult", "LoopResult", "transition", "render",
+            # F-118: the stopped entry an empty stored report carries —
+            # its reason goes through _reason_flat (the _esc composition:
+            # scrub_session_text then escape_approval_text) before the
+            # same local-disk _store write, the class above.
+            "_stopped_entry",
             # Verdict plumbing (pure merges/parses over finding objects);
             # F-72's parse_arbiter_rulings is the same class (the arbiter
             # verdict's parse — its output reaches egress only through
@@ -1263,8 +1268,10 @@ def test_review9(tmp_path, monkeypatch):
     # publish — each follow-up criterion field), still one call per
     # input: here 1 notes + 1 publish-path finding line + 2 error-path
     # lines. A per-iteration re-scrub would triple the numbered-line
-    # counts (the loop walks three tails).
-    assert counts["text"] == 4, counts
+    # counts (the loop walks three tails). AMENDED BY F-118: +1 — the
+    # escalated attempt's one-line `reason` passes the seam once inside
+    # _reason_flat (the _esc composition).
+    assert counts["text"] == 5, counts
     assert counts["value"] == 3, counts  # L0, L1, L2 — the report keys
 
     # And the publishable path is unchanged: the scrubbed body still

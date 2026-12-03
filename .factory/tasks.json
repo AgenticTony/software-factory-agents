@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-03T12:25:58Z",
+  "updated_at": "2026-12-03T13:00:00Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8027,6 +8027,98 @@
       "acceptance_hash": "07e5520ee8623398edeec00d65c808b9eaf4e0a8906fdb34ea09bed7097c810f",
       "approved_at": "2026-12-03T12:25:57Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-118",
+      "title": "Every failure says why, where the owner looks",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "source": "BUILD-ORDER.md#f-118--every-failure-says-why-where-the-owner-looks",
+      "depends_on": [
+        "F-117"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "Every non-pass attempt carries its reason: one line, at most 300 characters, holding the gate and kind of the finding that decided the outcome, its text, and +N more in the progress log — built from the SAME _numbered_findings lines the progress log gets (one formatter), the decider being the failing gate of the chain (deepest first), else the session that ended (implementer session aborted: wall_clock after 3.3 min), and for an escalation the class plus the note's first line; scrubbed, control-escaped, single-line, the queue reloads clean; schema attempt.reason, old attempts without it still load.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f118.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The owner sees the reason without opening a file: the factory run and factory loop line ends with the newest attempt's reason on anything but a pass or an opened PR; factory status shows each non-pass attempt's reason under its row; the project page and the dashboard show the newest attempt's reason for a parked task; an attempt recorded before this WO renders reason: not recorded (before F-118), never blank.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f118.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "No stored report is empty, and every attempt that started a session links one: _store refuses a report whose layers are all null without a stopped entry saying which seat or step ended the round, its status and reason, and that no gate ran; every caller passes it; the two quota-abort paths store and link their report; F-117's content check still treats a stopped-only report as having no gate result, and its produced-no-report-content line quotes stopped.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f118.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "A cut-off session keeps its turns and an estimated cost: the wall-clock abort record carries the turns the vent collector counted, the usage observed per assistant message on the stream (a present-but-invalid count poisons its column, never a sum) and the model; the attempt prices that usage from the registry's table as cost_usd with cost_estimated true (schema too); a model with no price stays unknown, a completed session's reported cost is never replaced, one unknown keeps the total unknown, an estimated part makes the total estimated and the status page says est.; the same applies to every seat including the contract reviewer.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f118.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "A contract review that fails leaves a record: when review_contract ends without a stored review (abort, failed session, parse failure after the repair turn, or a contract that changed mid-review) it writes <contract-hash>.<run-id>.failed.json beside the review store — a distinct file kind factory approve never mistakes for a review — holding task id, contract hash, status, reason, duration, turns, estimated cost and the last 10 tool calls (tool name and path or command, tapped live, scrubbed); the CLI's refusal names the record's path and quotes turns, minutes and cost; factory approve shows the newest failure record for the current hash when no review exists, never one for an old hash.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f118.py::test_ac_5"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 90,
+        "wall_clock_min": 120
+      },
+      "scope": {
+        "paths": [
+          "factory/orchestrator.py",
+          "factory/session.py",
+          "factory/cli.py",
+          "factory/status.py",
+          "factory/dashboard.py",
+          "factory/contractreview.py",
+          "factory/models.py",
+          "factory/data/schema/tasks.schema.json",
+          "tests/test_f118.py",
+          "tests/_support/f118.py",
+          "tests/test_f80.py",
+          "tests/_support/f80.py",
+          "TASK-CONTRACT.md",
+          "VALIDATOR-SPEC.md",
+          "docs/run-loop.md",
+          "BUILD-ORDER.md",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md"
+        ]
+      }
     }
   ]
 }

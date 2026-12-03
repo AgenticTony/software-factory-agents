@@ -512,6 +512,14 @@ class RunResult:
     # every outcome reached before the sweep (the peak-window return):
     # no sweep ran, nothing was stamped.
     merges_stamped: int = 0
+    # F-118 AC-2 / R2-A2: the reason of the attempt THIS run recorded —
+    # what the run/loop line ends with on anything but a pass or an
+    # opened PR. None for every outcome that recorded no attempt (the
+    # peak-window stops, a concurrency wait): an older run's reason must
+    # never print as this run's — a wrong reason costs more than a
+    # missing one. Stamped by the run's own result builder, never read
+    # back off the queue.
+    reason: "str | None" = None
 
 
 @dataclass
@@ -1141,6 +1149,232 @@ def _attempt_cost(records) -> "float | None":
     if not costs:
         return None
     return round(sum(costs), 6)
+
+
+def _attempt_cost_estimated(records, primary: dict, prices) \
+        -> "tuple[float | None, bool]":
+    """F-118 AC-4: the attempt's cost total, with whether any part of
+    it is an ESTIMATE — ``(cost, estimated)``.
+
+    :func:`_attempt_cost`'s rule stands: one unknown part makes the
+    whole total unknown (``(None, False)``), never a partial sum
+    presented as the whole. The extension: a session that reported no
+    cost but did report a validated usage block under a priced
+    (kind, model) contributes the table's estimate instead — the
+    wall-clock abort's spend becomes visible, marked. A reported cost
+    is never replaced by an estimate; a model the table does not price
+    stays unknown (a cost guessed from the wrong price is worse than
+    none).
+    """
+    from factory.models import price_usage
+
+    total = 0.0
+    estimated = False
+    seen = False
+    for record in records or []:
+        if record is None:
+            continue
+        value = getattr(record, "total_cost_usd", None)
+        reported = (not isinstance(value, bool)
+                    and isinstance(value, (int, float)) and value >= 0)
+        if reported:
+            seen = True
+            total += float(cast(float, value))
+            continue
+        provider = getattr(record, "provider", None)
+        if isinstance(provider, dict) and provider.get("kind"):
+            kind = provider.get("kind")
+            model = provider.get("model") \
+                or getattr(record, "model", None)
+        else:
+            kind = (primary or {}).get("kind")
+            model = (primary or {}).get("model") \
+                or getattr(record, "model", None)
+        estimate = price_usage(kind, model,
+                               getattr(record, "usage", None), prices)
+        if estimate is None:
+            return None, False  # one unknown poisons the whole total
+        seen = True
+        estimated = True
+        total += estimate
+    if not seen:
+        return None, False
+    return round(total, 6), estimated
+
+
+# F-118 AC-1: the attempt reason's one-line cap. The reason is a single
+# line on the queue, the CLI line and the status page — capped whole
+# (suffix included), never cut mid-escape.
+REASON_CAP = 300
+
+
+def _reason_flat(text: Any, secrets: "Sequence[str]" = (),
+                 room: int = REASON_CAP) -> str:
+    """One display-safe line for session-derived reason text: the F-43
+    scrub, every control character made visible (the ``_esc`` class —
+    a newline becomes ``\\x0a``, so the result can never wrap a line),
+    runs of whitespace collapsed, capped to ``room`` with an ellipsis.
+
+    R1-B1: the cap is taken on the ESCAPED text, then any trailing
+    PARTIAL escape (a cut landing inside ``\\x0a`` or ``\\u202e`` — or
+    between the backslash and its ``x``/``u``) is backed off, repeatedly,
+    until the tail is stable — the line ends in a whole escape or none,
+    never ``\\x0…``."""
+    flat = escape_approval_text(
+        scrub_session_text(text if isinstance(text, str) else str(text),
+                           secrets))
+    flat = " ".join(flat.split())
+    if len(flat) > room:
+        cut = flat[:room - 1]
+        while True:
+            trimmed = re.sub(
+                r"(?:\\x[0-9a-fA-F]?|\\u[0-9a-fA-F]{0,3}|\\)$", "", cut)
+            if trimmed == cut:
+                break
+            cut = trimmed
+        flat = cut.rstrip() + "…"
+    return flat
+
+
+def _decider_layer(reports: dict) -> "str | None":
+    """The gate that DECIDED a failed round: the failing layer of the
+    chain, deepest first — at most one layer can hold ``fail`` (a
+    failing L0 stops the chain before L1; a failing L2 means L0 and L1
+    passed, warnings or not), so this names the one that ended it,
+    never an earlier layer's noise."""
+    for layer in ("L2", "L1", "L0"):
+        block = reports.get(layer)
+        if isinstance(block, dict) and block.get("verdict") == "fail":
+            return layer
+    return None
+
+
+def _session_decider_record(records):
+    """The first non-completed session record in seat order — the
+    session that ended and (when no gate ran) decided the outcome — or
+    None when every session completed."""
+    for record in records or []:
+        if record is None:
+            continue
+        if getattr(record, "status", "completed") != "completed":
+            return record
+    return None
+
+
+def _session_decider_line(records) -> "str | None":
+    """The session that ended and decided the outcome: the first
+    non-completed record in seat order — ``<seat> session <status>:
+    <reason> after <N.N> min`` — or None when every session completed."""
+    record = _session_decider_record(records)
+    if record is None:
+        return None
+    seat = getattr(record, "seat", "?")
+    status = getattr(record, "status", "?")
+    reason = getattr(record, "reason", None) or "no reason given"
+    duration = getattr(record, "duration_ms", None)
+    after = ""
+    if isinstance(duration, (int, float)) and not isinstance(
+            duration, bool) and duration > 0:
+        after = f" after {duration / 60_000:.1f} min"
+    return f"{seat} session {status}: {reason}{after}"
+
+
+def _attempt_reason(outcome, escalation, note, records, reports, extra,
+                    secrets: "Sequence[str]" = ()) -> "str | None":
+    """F-118 AC-1: the one-line reason a non-pass attempt carries —
+    built from the record that DECIDED the outcome, because a wrong
+    reason misleads where a missing one only costs a look in the log.
+
+    ``fail``: the failing gate's first finding, as the SAME
+    :func:`_numbered_findings` line the progress log holds (one
+    formatter, no second wording), with ``+N more in the progress
+    log`` counting every other line the round's entry carries. No gate
+    ran or the gate recorded no finding: the session that ended
+    decides (``implementer session aborted: wall_clock after 3.3
+    min``), else an honest unknown.
+
+    ``escalated`` / ``aborted``: the class and the first line of the
+    note — for a park, the class IS the decision and the note its
+    evidence, never the round's findings.
+
+    One line, capped whole at :data:`REASON_CAP`, scrubbed and
+    control-escaped — the queue reloads clean (F-109).
+    """
+    if outcome == "pass":
+        return None
+    # An ESCALATION class decided the attempt — whatever the outcome
+    # label (the setup failure records ``fail`` with a class; the quota
+    # abort records ``aborted`` with one): the class and its note are
+    # the decision, never a gate's findings (which, on the pre-round
+    # sites, would be the PREVIOUS round's — a wrong reason).
+    if escalation:
+        first = next(
+            (line for line in str(note or "").splitlines() if line.strip()),
+            "")
+        if first:
+            return _reason_flat(f"{escalation}: {first}", secrets)
+        line = _session_decider_line(records)
+        if line:
+            return _reason_flat(f"{escalation}: {line}", secrets)
+        return _reason_flat(f"{escalation}: reason not recorded", secrets)
+    if outcome != "fail":
+        label = outcome
+        if note:
+            first = next(
+                (line for line in str(note).splitlines() if line.strip()),
+                "")
+            return _reason_flat(f"{label}: {first}", secrets)
+        line = _session_decider_line(records)
+        if line:
+            return _reason_flat(f"{label}: {line}", secrets)
+        return _reason_flat(f"{label}: reason not recorded", secrets)
+    layer = _decider_layer(reports)
+    if layer is not None:
+        decider_lines = _numbered_findings(
+            {layer: reports.get(layer)}, [], secrets=secrets)
+        if decider_lines:
+            total = len(_numbered_findings(reports, extra,
+                                           secrets=secrets))
+            more = max(0, total - 1)
+            suffix = (f" (+{more} more in the progress log)"
+                      if more else "")
+            room = REASON_CAP - len(suffix)
+            # The line drops its ``N. `` list number: a reason is one
+            # line, not a list item.
+            line = re.sub(r"^\d+\. ", "", decider_lines[0])
+            return _reason_flat(line, secrets, room) + suffix
+        line = _session_decider_line(records)
+        if line:
+            return _reason_flat(f"failed at {layer}; {line}", secrets)
+        return _reason_flat(
+            f"failed at {layer} with no recorded finding", secrets)
+    line = _session_decider_line(records)
+    if line:
+        return _reason_flat(line, secrets)
+    if extra:
+        return _reason_flat(extra[0], secrets)
+    return _reason_flat("failed with no recorded reason", secrets)
+
+
+def _stopped_entry(*, seat: "str | None" = None, status: "str | None" = None,
+                   reason: str, secrets: "Sequence[str]" = (),
+                   step: "str | None" = None) -> dict:
+    """F-118 AC-3: the ``stopped`` entry an all-empty stored report
+    carries — which seat (or parent step) ended the round, its status
+    and reason, and that no gate ran. Written only when nothing else
+    did: a report with gate content never carries one (it would claim
+    a gateless round the gates themselves refute)."""
+    entry: dict = {
+        "reason": _reason_flat(reason, secrets),
+        "gates": "none ran — the round ended before any gate result",
+    }
+    if seat is not None:
+        entry["seat"] = seat
+    if status is not None:
+        entry["status"] = status
+    if step is not None:
+        entry["step"] = step
+    return entry
 
 
 class RetryFit(NamedTuple):
@@ -2905,14 +3139,25 @@ def _escalation_pr_body(task: dict, escalation: str, note: str, *,
     content = [(n, p, d) for n, p, d in stored
                if any(d.get(layer) is not None
                       for layer in ("L0", "L1", "L2"))]
-    empty = [(n, p) for n, p, d in stored
+    empty = [(n, p, d) for n, p, d in stored
              if n not in {c[0] for c in content}]
-    for attempt_no, path in empty:
+    for attempt_no, path, data in empty:
         # F-117 AC-3: an empty report is never linked as "this
         # attempt" — it is named, once, with why it says nothing.
+        # F-118 AC-3: the why quotes the report's own ``stopped``
+        # entry when it has one (the seat or step that ended the
+        # round), never a generic shrug.
+        quote = " — its round ended before any gate result was stored"
+        stopped = data.get("stopped") if isinstance(data, dict) else None
+        if isinstance(stopped, dict):
+            who = stopped.get("seat") or stopped.get("step") or "unknown"
+            state = (f" ({stopped['status']})"
+                     if stopped.get("status") else "")
+            quote = (f" — {who}{state}: {stopped.get('reason', '?')}; "
+                     "no gate ran")
         lines.append(
-            f"- attempt {attempt_no} produced no report content — its "
-            f"round ended before any gate result was stored: `{path}`")
+            f"- attempt {attempt_no} produced no report content{quote}: "
+            f"`{path}`")
     for attempt_no, path, _data in content:
         lines.append(f"- attempt {attempt_no}: `{path}`")
     if not content:
@@ -3813,6 +4058,12 @@ def _sweep_escalation(
         "skills": [],  # no session ran: nothing was loaded
         "escalation": escalation,
         "note": note,
+        # F-118 AC-1: the sweep's hand-built escalation carries its
+        # reason like every attempt_record site (parent-written note,
+        # the class beside it — never rendered as the pre-F-118 gap).
+        "reason": _attempt_reason(
+            "escalated", escalation, note, [],
+            reports or {"L0": None, "L1": None, "L2": None}, [], ()),
     }
     if report_path is not None:
         attempt["validator_report"] = str(report_path)
@@ -3836,10 +4087,11 @@ def _sweep_escalation(
     pr_url = (queue.get(task_id).get("links") or {}).get("pr") or None
     # reports may be None on this escalation path (pre-existing shape;
     # consumers on escalated results treat it as falsy) — the cast
-    # preserves today's exact value (F-51/A-7).
+    # preserves today's exact value (F-51/A-7). F-118 R2-A2: the sweep
+    # park's own attempt — stamped here, never read back off the queue.
     return RunResult(
         "needs_human", task_id, escalation=escalation, pr=pr_url,
-        reports=cast("dict", reports),
+        reports=cast("dict", reports), reason=attempt.get("reason"),
     )
 
 
@@ -4926,6 +5178,18 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
     used = attempt_budget_used(task, slice_id)
     versions = prompt_versions(profile, reviewers=ctx.config.reviewers)
     log = ProgressLog.for_task(ctx.factory_root, project, task_id)
+    # F-118 R2-A2: the reason of the attempt THIS run records — stamped
+    # onto every result the run returns (None until an attempt lands,
+    # and for every outcome that records none: the peak-window stops, a
+    # concurrency wait). An older run's reason must never print as this
+    # run's, so the CLI line reads the RESULT, never the queue.
+    last_reason: dict = {"v": None}
+
+    def _result(outcome: str, tid: "str | None" = None, **kw) -> RunResult:
+        result = RunResult(outcome, tid if tid is not None else task_id,
+                           **kw)
+        result.reason = last_reason["v"]
+        return result
     # F-64 AC-1: a wall budget too small to hold the review reserve plus
     # a minimal implementer window refuses at attempt start, BEFORE any
     # seat starts — a run that could only fund its implementer by
@@ -4954,8 +5218,14 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             "skills": [],  # no session ran: nothing was loaded
             "escalation": "budget_exhausted",
             "note": note,
+            # F-118 AC-1: same rule as every escalation — the class and
+            # the note's first line.
+            "reason": _attempt_reason(
+                "escalated", "budget_exhausted", note, [],
+                {"L0": None, "L1": None, "L2": None}, [], ()),
         }
         queue.append_attempt(task_id, attempt)
+        last_reason["v"] = attempt.get("reason")
         _progress_best_effort(
             log,
             {"run_id": attempt["run_id"], "outcome": "escalated",
@@ -4964,7 +5234,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             task_id,
         )
         queue.transition(task_id, "needs_human")
-        return RunResult("needs_human", task_id, escalation="budget_exhausted")
+        return _result("needs_human", task_id, escalation="budget_exhausted")
     # F-65 AC-1: a task a session would build must declare its file
     # scope BEFORE any seat starts — approval already refuses one, so a
     # scope-less task here is pre-F-65 state (or a hand-minted queue):
@@ -4998,8 +5268,12 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             "skills": [],  # no session ran: nothing was loaded
             "escalation": "scope_missing",
             "note": note,
+            "reason": _attempt_reason(
+                "escalated", "scope_missing", note, [],
+                {"L0": None, "L1": None, "L2": None}, [], ()),
         }
         queue.append_attempt(task_id, attempt)
+        last_reason["v"] = attempt.get("reason")
         _progress_best_effort(
             log,
             {"run_id": attempt["run_id"], "outcome": "escalated",
@@ -5008,7 +5282,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             task_id,
         )
         queue.transition(task_id, "needs_human")
-        return RunResult("needs_human", task_id, escalation="scope_missing")
+        return _result("needs_human", task_id, escalation="scope_missing")
     protected = list((profile.get("paths") or {}).get("protected") or [])
     implementer_system = assemble_implementer_prompt(profile)
     # The arbiter's seat keeps the base reviewer prompt; the reviewer
@@ -5128,6 +5402,12 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
     # a round whose first one landed (one failure = exactly one attempt);
     # the flag resets with every round.
     round_attempt_landed = False
+    # F-118: pre-round shapes for the closures that read them — the
+    # entry refusals below (attempts already spent, no window) record
+    # escalated attempts BEFORE any round ran, and attempt_record's
+    # reason builder closes over these.
+    reports: dict = {"L0": None, "L1": None, "L2": None}
+    extra_findings: list[str] = []
 
     # F-59 → F-100: the attempt's provider record comes from the PARENT's
     # resolver — the implementer seat's spec, resolved through the ONE
@@ -5302,11 +5582,18 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             # implementer's kind+model.
             record["provider_usage"] = _attempt_provider_usage(
                 records, provider_record)
-            # F-83 AC-2: the sessions' cost total — unknown (absent)
-            # when any session reported none, whatever the outcome; a
+            # F-83 AC-2/F-118 AC-4: the sessions' cost total — unknown
+            # (absent) when any session reported none and nothing
+            # estimateable took its place, whatever the outcome; a
             # session-less attempt (records=[]) records no cost at all.
+            # An estimated part (a wall-clock abort's observed usage,
+            # priced from the registry's table) marks the attempt.
             if records:
-                record["cost_usd"] = _attempt_cost(records)
+                cost, estimated = _attempt_cost_estimated(
+                    records, provider_record, ctx.config.prices)
+                record["cost_usd"] = cost
+                if estimated:
+                    record["cost_estimated"] = True
             models = [f"{r.seat}={r.model}" for r in records if r and r.model]
             if models:
                 record["model"] = " ".join(models)
@@ -5320,6 +5607,16 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                 # passed.
                 record["lint_repair"] = round_lint_repair
             record.update({k: v for k, v in extra.items() if v is not None})
+            # F-118 AC-1: every non-pass attempt carries its reason —
+            # one line from the record that decided the outcome (the
+            # failing gate's finding, the session that ended, or the
+            # escalation's class and note), built by the ONE reason
+            # builder off the SAME numbered-finding lines the progress
+            # log's entry holds.
+            if outcome != "pass":
+                record["reason"] = _attempt_reason(
+                    outcome, record.get("escalation"), record.get("note"),
+                    records, reports, extra_findings, egress_secrets)
             # F-92 AC-2: the class the run escalated on, when keeping its
             # work replaced it. Parent state only — _keep_work set it on
             # THIS call's replacement; it is consumed here, once, and only
@@ -5725,14 +6022,33 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             that dies on quota must abort like the fan-out, not void
             the round as invalid_verdict_json and burn an attempt. One
             path for the round review, the final review and their
-            retries."""
+            retries.
+
+            F-118 AC-3: the attempt links a stored report like every
+            other session-bearing attempt — with gate content when the
+            gates ran, else a ``stopped`` entry naming the seat the
+            quota killed."""
+            quota_path: "Path | None" = None
+            with contextlib.suppress(Exception):
+                quota_stopped = None
+                if all(reports.get(_layer) is None
+                       for _layer in ("L0", "L1", "L2")):
+                    quota_stopped = _stopped_entry(
+                        seat=getattr(quota_record, "seat", None),
+                        status=getattr(quota_record, "status", None),
+                        reason=f"quota: {quota_record.reason or ''}",
+                        secrets=egress_secrets)
+                quota_path = _store(
+                    reports_dir, work.run_id, attempt_no, reports,
+                    judged_tree=_judged_tree(work.root, head_sha),
+                    stopped=quota_stopped)
             attempt = attempt_record(
-                attempt_no, started, "aborted", records, None,
+                attempt_no, started, "aborted", records, quota_path,
                 escalation="quota_exhausted", note=quota_record.reason,
             )
             finish(attempt, _abort_requeue_status(queue.get(task_id)),
                    [f"1. quota: {quota_record.reason}"])
-            return RunResult("quota_exhausted", task_id,
+            return _result("quota_exhausted", task_id,
                              escalation="quota_exhausted", reports=reports)
 
         def _collect_verdicts(reviews, prompt, spend, label):
@@ -5954,6 +6270,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                 # next run seeds its carried set from the log.
                 entry["finding_keys"] = finding_keys
             queue.append_attempt(task_id, attempt)
+            last_reason["v"] = attempt.get("reason")
             # F-45 AC-4 (m-13): the attempt is on disk — anything failing
             # after this point must not let the round handler below append
             # a second one for the same failure.
@@ -5983,7 +6300,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                     pr=url,
                 )
                 finish(attempt, "needs_human", ["1. attempt budget already spent"])
-                return RunResult("needs_human", task_id,
+                return _result("needs_human", task_id,
                                  escalation=escalation, pr=url)
             remaining_min = budget["wall_clock_min"] - session_seconds / 60.0
             # F-64 AC-1: the implementer's window is what remains BEYOND
@@ -6014,14 +6331,14 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                        else f"{impl_window:.1f} min cannot fund a fix round "
                             f"(the floor is {FIX_ROUND_MIN_WALL_MIN:g} min)"),
                 ])
-                return RunResult("needs_human", task_id,
+                return _result("needs_human", task_id,
                                  escalation=escalation, pr=url)
             if in_peak_window(ctx.now(), ctx.config.peak_window):
                 # R1-B2: an open-PR fix round waits in in_review (the
                 # sweep re-enters it off-peak), never ready-with-slot.
                 queue.transition(task_id, _abort_requeue_status(queue.get(task_id)))
                 trace.run_end("aborted")  # no attempt recorded: the run stopped
-                return RunResult("peak_window", task_id)
+                return _result("peak_window", task_id)
 
             # F-73 AC-1: ready the clone before any session — the factory
             # identity (re-set every attempt) and the profile's setup. A
@@ -6060,7 +6377,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                     escalation="setup_failed", note=reason)
                 finish(attempt, _abort_requeue_status(queue.get(task_id)),
                        [f"1. [setup_failed] {reason}"])
-                return RunResult("error", task_id, escalation="setup_failed")
+                return _result("error", task_id, escalation="setup_failed")
 
             # This round's state, initialised before anything can raise: the
             # error path below records its attempt from whatever exists.
@@ -6126,12 +6443,26 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                egress_secrets)
                     trace.session_end(impl, "implementer")  # F-30
                     if _is_quota(impl):
-                        attempt = attempt_record(attempt_no, started, "aborted", records, None,
+                        # F-118 AC-3: the implementer died on quota
+                        # before any gate — the attempt still links a
+                        # stored report, its emptiness explained.
+                        impl_path = None
+                        with contextlib.suppress(Exception):
+                            impl_path = _store(
+                                reports_dir, work.run_id, attempt_no,
+                                reports,
+                                judged_tree=_judged_tree(work.root,
+                                                         head_sha),
+                                stopped=_stopped_entry(
+                                    seat="implementer", status=impl.status,
+                                    reason=f"quota: {impl.reason or ''}",
+                                    secrets=egress_secrets))
+                        attempt = attempt_record(attempt_no, started, "aborted", records, impl_path,
                                                  escalation="quota_exhausted", note=impl.reason)
                         finish(attempt,
                                _abort_requeue_status(queue.get(task_id)),
                                [f"1. quota: {impl.reason}"])
-                        return RunResult("quota_exhausted", task_id, escalation="quota_exhausted")
+                        return _result("quota_exhausted", task_id, escalation="quota_exhausted")
 
                     # F-65 AC-3: a valid scope request escalates AT ONCE
                     # — no round is spent reverting anything, no review
@@ -6167,8 +6498,15 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                             "--evidence` (a request never widens anything "
                             "by itself)"
                         )
-                        path = _store(reports_dir, work.run_id, attempt_no, reports,
-                            judged_tree=_judged_tree(work.root, head_sha))
+                        path = _store(
+                            reports_dir, work.run_id, attempt_no, reports,
+                            judged_tree=_judged_tree(work.root, head_sha),
+                            stopped=_stopped_entry(
+                                seat="implementer",
+                                status=impl.status,
+                                reason="requested a wider scope before any "
+                                "gate ran",
+                                secrets=egress_secrets))
                         url, escalation, note = _keep_work(
                             "scope_change_needed", note)
                         attempt = attempt_record(
@@ -6180,7 +6518,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                             "1. [scope] implementer requested a wider scope: "
                             + shown,
                         ])
-                        return RunResult("needs_human", task_id,
+                        return _result("needs_human", task_id,
                                          escalation=escalation,
                                          pr=url, reports=reports)
                     for refusal in request_refusals:
@@ -6470,7 +6808,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                            reports,
                                            [f"[L0 escalation] {escalation}"],
                                            secrets=egress_secrets))
-                                return RunResult("needs_human", task_id,
+                                return _result("needs_human", task_id,
                                                  escalation=escalation, pr=url,
                                                  reports=reports)
                         if l0.verdict == "pass":
@@ -6520,7 +6858,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                         f"passed L0 and L1 and was {fate}"
                                         + ("" if round_wip is not None else " — redo it"),
                                     ])
-                                    return RunResult("peak_window", task_id, reports=reports)
+                                    return _result("peak_window", task_id, reports=reports)
                                 remaining_review = budget["wall_clock_min"] - session_seconds / 60.0
                                 if remaining_review <= 0:
                                     path = _store(reports_dir, work.run_id, attempt_no, reports,
@@ -6536,7 +6874,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                     )
                                     finish(attempt, "needs_human",
                                            ["1. wall-clock budget spent before the L2 review"])
-                                    return RunResult("needs_human", task_id,
+                                    return _result("needs_human", task_id,
                                                      escalation=escalation, pr=url,
                                                      reports=reports)
                                 diff = hardened_git(clean.root, "diff", "--no-color",
@@ -6720,7 +7058,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                             f"1. wall-clock budget spent "
                                             f"{where}",
                                         ])
-                                        return RunResult(
+                                        return _result(
                                             "needs_human", task_id,
                                             escalation=escalation,
                                             pr=url,
@@ -6831,7 +7169,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                         + ("" if round_wip is not None
                                            else " — redo it"),
                                     ])
-                                    return RunResult("peak_window", task_id,
+                                    return _result("peak_window", task_id,
                                                      reports=reports)
                                 remaining_final = (
                                     budget["wall_clock_min"]
@@ -6859,7 +7197,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                         "1. wall-clock budget spent before the "
                                         "final review",
                                     ])
-                                    return RunResult("needs_human", task_id,
+                                    return _result("needs_human", task_id,
                                                      escalation=escalation,
                                                      pr=url,
                                                      reports=reports)
@@ -6999,7 +7337,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                             f"1. wall-clock budget spent "
                                             f"{where}",
                                         ])
-                                        return RunResult(
+                                        return _result(
                                             "needs_human", task_id,
                                             escalation=escalation,
                                             pr=url,
@@ -7197,7 +7535,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                              f"[L2 arbiter] {arb_error}"],
                                    secrets=egress_secrets),
                                finding_keys=round_keys)
-                        return RunResult("needs_human", task_id,
+                        return _result("needs_human", task_id,
                                          escalation=escalation, pr=url,
                                          reports=reports)
                     contract_rulings = [r for r in (arbiter_rulings or [])
@@ -7234,7 +7572,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                              f"{reason}"],
                                    secrets=egress_secrets),
                                finding_keys=round_keys)
-                        return RunResult("needs_human", task_id,
+                        return _result("needs_human", task_id,
                                          escalation=escalation, pr=url,
                                          reports=reports)
                     valid_rulings = [r for r in (arbiter_rulings or [])
@@ -7289,8 +7627,33 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                             final_pending = True
                             final_exhausted = False
 
+                # F-118 AC-3: a round that ended before any gate result
+                # (the implementer session died, nothing was committed)
+                # stores its report with WHY it is empty — never the
+                # audit's silent {"L0": null, "L1": null, "L2": null}.
+                round_stopped = None
+                if all(reports.get(_layer) is None
+                       for _layer in ("L0", "L1", "L2")):
+                    decider = _session_decider_record(records)
+                    if decider is not None:
+                        round_stopped = _stopped_entry(
+                            seat=getattr(decider, "seat", None),
+                            status=getattr(decider, "status", None),
+                            reason=(getattr(decider, "reason", None)
+                                    or "no reason given"),
+                            secrets=egress_secrets)
+                    else:
+                        round_stopped = _stopped_entry(
+                            step="round",
+                            reason=(_session_decider_line(records)
+                                    or (extra_findings[0]
+                                        if extra_findings else
+                                        "the round ended before any gate "
+                                        "result")),
+                            secrets=egress_secrets)
                 path = _store(reports_dir, work.run_id, attempt_no, reports,
-                    judged_tree=_judged_tree(work.root, head_sha))
+                    judged_tree=_judged_tree(work.root, head_sha),
+                    stopped=round_stopped)
                 findings = _numbered_findings(reports, extra_findings,
                                                secrets=egress_secrets)
                 passed = all(x is not None and x.verdict == "pass" for x in (l0, l1, l2))
@@ -7504,6 +7867,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                                      "tree unchanged (F-73)"
                                                  ) if identity_repaired else None)
                         queue.append_attempt(task_id, attempt)
+                        last_reason["v"] = attempt.get("reason")
                         # A passed round's findings were accepted as non-blocking:
                         # recording their keys would poison a later fix round
                         # after a rejected PR (only failed reviews seed).
@@ -7694,7 +8058,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                         pr=url)
                                     finish(attempt, "needs_human", findings,
                                            finding_keys=round_keys)
-                                    return RunResult(
+                                    return _result(
                                         "needs_human", task_id,
                                         escalation="ci_failed", pr=url,
                                         reports=reports,
@@ -7713,7 +8077,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                             ci_fix_findings = None
                             ci_note = settled.note
                     trace.run_end("published")  # after phase_end: the last line
-                    return RunResult("pr_opened", task_id, pr=url,
+                    return _result("pr_opened", task_id, pr=url,
                                      reports=reports, note=ci_note,
                                      followup=followup_out)
 
@@ -7760,7 +8124,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         pr=url,
                     )
                     finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return RunResult("needs_human", task_id,
+                    return _result("needs_human", task_id,
                                      escalation=escalation,
                                      pr=url, reports=reports)
 
@@ -7792,7 +8156,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         pr=url,
                     )
                     finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return RunResult("needs_human", task_id,
+                    return _result("needs_human", task_id,
                                      escalation=escalation, pr=url,
                                      reports=reports)
 
@@ -7821,7 +8185,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         pr=url,
                     )
                     finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return RunResult("needs_human", task_id,
+                    return _result("needs_human", task_id,
                                      escalation=escalation, pr=url,
                                      reports=reports)
 
@@ -7841,7 +8205,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         pr=url,
                     )
                     finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return RunResult("needs_human", task_id,
+                    return _result("needs_human", task_id,
                                      escalation=escalation, pr=url,
                                      reports=reports)
                 attempt = attempt_record(
@@ -7871,8 +8235,19 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                 deterministic = not pushed and isinstance(exc, (PushRefused, PRBodyError))
                 path = None
                 with contextlib.suppress(Exception):
+                    # F-118 AC-3: the crash's own report explains its
+                    # emptiness when no gate had run (best-effort, like
+                    # the store itself).
+                    error_stopped = None
+                    if all(reports.get(_layer) is None
+                           for _layer in ("L0", "L1", "L2")):
+                        error_stopped = _stopped_entry(
+                            step="orchestrator error",
+                            reason=f"{type(exc).__name__}: {exc}",
+                            secrets=egress_secrets)
                     path = _store(reports_dir, work.run_id, attempt_no, reports,
-                        judged_tree=_judged_tree(work.root, head_sha))
+                        judged_tree=_judged_tree(work.root, head_sha),
+                        stopped=error_stopped)
                 note = f"{type(exc).__name__}: {exc}"[:500]
                 # A fence or PR-body refusal can't pass on retry (like L0's
                 # protected-path class): escalate at once instead of
@@ -7896,6 +8271,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         reports, [f"[{escalation}] {note}"],
                         secrets=egress_secrets)
                     queue.append_attempt(task_id, attempt)
+                    last_reason["v"] = attempt.get("reason")
                     _progress_best_effort(
                         log,
                         {"run_id": work.run_id, "attempt": attempt_no,
@@ -7908,7 +8284,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                     task = queue.get(task_id)
                     task["links"] = {**(task.get("links") or {}), "branch": branch}
                     queue.transition(task_id, "needs_human")
-                    return RunResult("needs_human", task_id,
+                    return _result("needs_human", task_id,
                                      escalation="pr_create_failed", reports=reports)
                 if deterministic:
                     # F-79: the push fence or the PR-body gate refused
@@ -7919,13 +8295,13 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                     with contextlib.suppress(Exception):
                         _forget_wip(queue, ctx.factory_root, project, task_id)
                     queue.transition(task_id, "needs_human")
-                    return RunResult("needs_human", task_id,
+                    return _result("needs_human", task_id,
                                      escalation="publish_refused", reports=reports)
                 # R1-B2: a fix round on an already-open PR returns to
                 # in_review (the sweep owns the PR again), never ready.
                 queue.transition(
                     task_id, _abort_requeue_status(queue.get(task_id)))
-                return RunResult("error", task_id,
+                return _result("error", task_id,
                                  escalation="orchestrator_error", reports=reports)
     except BaseException as exc:
         # F-30: a run that ends without a recorded outcome still gets its
@@ -7955,7 +8331,8 @@ def _judged_tree(repo: Path, head_sha: "str | None") -> "str | None":
 
 
 def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
-           *, judged_tree: "str | None" = None) -> Path:
+           *, judged_tree: "str | None" = None,
+           stopped: "dict | None" = None) -> Path:
     """Store a round's gate reports, with the tree they judged.
 
     F-117 AC-3: ``judged_tree`` records which tree the report speaks
@@ -7963,9 +8340,34 @@ def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
     tree being pushed (the push squashes — commits differ, trees are
     the comparison). A sibling key beside L0/L1/L2; readers of the
     layers are unaffected.
+
+    F-118 AC-3: a report whose layers are ALL null is refused unless it
+    carries a ``stopped`` entry (:func:`_stopped_entry`) — which seat or
+    step ended the round, its status and reason, and that no gate ran.
+    The audit's five ``{"L0": null, "L1": null, "L2": null}`` files
+    said nothing and were linked as if they did; an empty report now
+    either explains itself or does not exist. A report with gate
+    content needs no ``stopped`` and drops the key (a gateless claim
+    beside gate results would be a lie).
+
+    Raises:
+        ValueError: Every layer is null and no ``stopped`` entry was
+            given.
     """
+    if all(reports.get(layer) is None
+           for layer in ("L0", "L1", "L2")):
+        if not isinstance(stopped, dict):
+            raise ValueError(
+                "_store refuses an all-empty report (L0, L1 and L2 all "
+                "null) without a `stopped` entry saying which seat or "
+                "step ended the round — store `_stopped_entry(...)` or "
+                "nothing")
+    elif stopped is not None:
+        stopped = None
     path = reports_dir / f"{run_id}-a{attempt_no}.json"
     payload = {**reports, "judged_tree": judged_tree}
+    if stopped is not None:
+        payload["stopped"] = stopped
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return path
 
@@ -8146,12 +8548,21 @@ def _recover_accept_leased(
         def accept_fail(message: str) -> RunError:
             """R1-F9: store the accept round's report, then return the
             RunError naming its path — a failed re-run leaves the owner
-            its findings on disk, exactly as a failed round does."""
+            its findings on disk, exactly as a failed round does.
+            F-118 AC-3: a report with no gate result yet explains its
+            emptiness instead of refusing on the way out."""
             reports_dir = (factory_root / "reports" / project_component(project)
                            / re.sub(r"[^\w.-]", "_", task_id))
             reports_dir.mkdir(parents=True, exist_ok=True)
+            stopped = None
+            if all(accept_reports.get(_layer) is None
+                   for _layer in ("L0", "L1", "L2")):
+                stopped = _stopped_entry(
+                    step="accept round", reason=message,
+                    secrets=run_secrets(profile, config=config))
             report_path = _store(reports_dir, work.run_id, 0, accept_reports,
-                                judged_tree=_judged_tree(work.root, sha))
+                                judged_tree=_judged_tree(work.root, sha),
+                                stopped=stopped)
             return RunError(
                 f"{message}; the task stays needs_human and the PR stays "
                 f"draft — accept round report: {report_path}")

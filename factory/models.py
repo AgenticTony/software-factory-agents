@@ -438,6 +438,38 @@ def prices_from_raw(raw: Any) -> "dict[str, dict[str, dict[str, float]]]":
     return table
 
 
+def price_usage(kind: "str | None", model: "str | None", usage: Any,
+                prices: "Mapping[str, Mapping[str, Mapping[str, float]]]"
+                ) -> "float | None":
+    """F-118 AC-4: price one observed usage block from the registry's
+    table — the estimate a cut-off session's cost is built from.
+
+    Fail-closed on every unknown: a kind or model the table does not
+    price, a usage block that is not a mapping, and any count that is
+    not a validated non-negative int (bool included — the F-64 telemetry
+    rule) each return ``None``, never a partial sum presented as the
+    whole and never 0. A cost guessed from the wrong price is worse
+    than none, so only an exact (kind, model) row prices.
+
+    Telemetry only: nothing gates on this number.
+    """
+    if not isinstance(kind, str) or not isinstance(model, str) or not model:
+        return None
+    if not isinstance(usage, Mapping):
+        return None
+    rates = (prices or {}).get(kind, {}).get(model)
+    if rates is None:
+        return None
+    total = 0.0
+    for name in _PRICE_FIELDS:
+        value = usage.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value < 0:
+            return None
+        total += (value / 1_000_000) * rates[name]
+    return round(total, 6)
+
+
 def _is_literal_model_id(model: str) -> bool:
     """Whether ``model`` reads as a literal model id: a known family
     shape (glm-…/claude-…) that carries a version digit somewhere. The

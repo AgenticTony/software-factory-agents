@@ -132,8 +132,14 @@ class Env80(Env72):
         return self.root / "contract-reviews" / "fixture" / task_id
 
     def stored(self, task_id: str = "T-1") -> list[Path]:
+        """The stored REVIEW files — every ``*.json`` that is not an
+        F-118 failure record (``*.failed.json````, a distinct kind
+        ``factory approve`` never reads as a review)."""
         directory = self.review_dir(task_id)
-        return sorted(directory.glob("*.json")) if directory.is_dir() else []
+        if not directory.is_dir():
+            return []
+        return sorted(path for path in directory.glob("*.json")
+                      if not path.name.endswith(".failed.json"))
 
     def edit_task(self, mutate) -> None:
         """Hand-edit the queue the way an owner's contract PR does (the

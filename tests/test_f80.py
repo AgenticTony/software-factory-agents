@@ -106,7 +106,13 @@ def _review(env: Env80, seat, task_id: str = "T-1", **kwargs):
 
 
 def _refused(env: Env80, seat, match: str, exc=ContractError, **kwargs):
-    """A refusal: raises, stores nothing, leaves the queue untouched."""
+    """A refusal: raises, stores no REVIEW, leaves the queue untouched.
+
+    F-118 AC-5: a refused review that ran a session may leave a
+    ``*.failed.json`` failure record in the same directory — a distinct
+    file kind ``factory approve`` never mistakes for a review — so this
+    pins the REVIEW files (every non-``.failed.json`` ``*.json``)
+    rather than the whole directory."""
     before = env.queue_bytes()
     stored = [(p, p.read_bytes()) for p in env.stored()]
     with pytest.raises(exc, match=match):
