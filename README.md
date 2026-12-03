@@ -41,6 +41,29 @@ the public internet) are deselected by the main CI job and run in the named
 `live-network` job instead. CI (`.github/workflows/ci.yml`) runs the same
 steps plus the `typecheck` (pyright) and `wheel` install jobs.
 
+## Operating: the lifecycle dashboard (F-31, F-68)
+
+`factory dashboard [--port N] [--queue PATH] [--factory-root ROOT]`
+serves one read-only local page on `127.0.0.1` (loopback only, GET only,
+every route Host-checked). `/projects` shows every project the factory
+knows — each repo the approval ledger records, plus the project of the
+`--queue` it serves — one card each: lifecycle stage, task counts, open
+PRs, escalations, the week's tokens and estimated cost, and above them
+a "needs you" strip listing every pending owner act across projects.
+Each project page is a kanban of its tasks (verdict chips, PR and CI
+state from the queue's own records) with a per-task drawer: the
+contract, every attempt with its verdicts and findings, the trace, the
+cost. A running task updates live over the same event stream the run
+view uses.
+
+Nothing on any of those pages writes anything, runs a subprocess or
+touches the network: PR and CI state come from what the queue records,
+and a state the records do not hold shows "not recorded". A recorded
+repo is read only when the ledger's path is itself what the approval
+writer recorded (absolute, no `..`, not a symlink, not a container,
+nobody else's repo) — anything else shows as a refusal on the project's
+card.
+
 ## Operating: doctor every onboarded project (F-66)
 
 `factory doctor [--repo PATH] [--factory-root ROOT]` is a read-only health

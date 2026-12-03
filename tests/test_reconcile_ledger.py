@@ -159,6 +159,9 @@ OWNER_PENDING = {
     "F-66": "its own ACs are proven, but reconcile walks the dep chain: "
             "F-59 AC-7 (the owner's paid bedrock run) lands first — the "
             "F-67 precedent",
+    "F-68": "its own ACs are proven, but reconcile walks the dep chain: "
+            "F-59 AC-7 (the owner's paid bedrock run) lands first — "
+            "its F-59/F-67 dependencies, the F-66 precedent",
 }
 
 

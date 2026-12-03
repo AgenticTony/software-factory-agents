@@ -63,3 +63,64 @@ a { color: var(--accent); text-decoration: none; }
 
 table { border-collapse: collapse; }
 th, td { border: 1px solid var(--line); padding: 0.2rem 0.6rem; text-align: left; }
+
+/* F-68: the projects home, the per-project board and the drawer. */
+#needs-you {
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 0.4rem 0.8rem;
+  margin-bottom: 1rem;
+}
+#needs-you ul { margin: 0.3rem 0; padding-left: 1rem; }
+#needs-you li { margin: 0.2rem 0; }
+
+.project-card {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  margin: 0.6rem 0;
+  padding: 0.4rem 0.8rem;
+}
+.project-card .stage { color: var(--accent); }
+.project-card ul { margin: 0.2rem 0; padding-left: 1.2rem; }
+.project-card .card-error { color: var(--bad); }
+
+.column {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  margin: 0.6rem 0;
+  padding: 0.3rem 0.6rem;
+}
+.task-card { list-style: none; margin: 0.3rem 0; }
+.task-card .task-id { font-weight: 600; }
+.task-card .risk { color: var(--bad); margin-left: 0.4rem; }
+.task-card[data-escalated="true"] { border-left: 3px solid var(--bad); }
+.task-card .spend, .task-card .pr { color: var(--muted); font-size: 0.9em; }
+
+.chip {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  margin-right: 0.3rem;
+  padding: 0 0.3rem;
+  font-size: 0.8em;
+  color: var(--muted);
+}
+
+.attempt {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  margin: 0.6rem 0;
+  padding: 0.4rem 0.8rem;
+}
+.attempt-summary { font-weight: 600; }
+.finding { margin: 0.25rem 0; }
+.finding .source, .finding .severity { color: var(--bad); font-size: 0.85em; }
+.finding .id { color: var(--accent); font-size: 0.85em; }
+pre.contract {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.4rem 0.6rem;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+.task-card .drawer-link { margin-left: 0.6rem; font-size: 0.85em; }

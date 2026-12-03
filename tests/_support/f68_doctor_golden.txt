@@ -1,0 +1,73 @@
+# factory doctor — epoch 5
+
+broken: 2 finding(s)
+  [ledger-repo-path] <ROOT>/approvals/broken.jsonl: the approval ledger refused to load — <ROOT>/approvals/broken.jsonl: line 1 is not JSON: Expecting ',' delimiter: line 1 column 103 (char 102)
+      rule: epoch 4, F-66: epochs themselves: tasks.schema.json's version loosened from const 1 to integer >= 1 (the semantic layer bounds the ceiling at the current epoch); the approval ledger gains the optional repo_path field on profile entries; factory doctor reports every check through all-errors loaders
+      fix: inspect <ROOT>/approvals/broken.jsonl (append-only, hash-chained): restore it from a backup, then `factory approve --profile`, run in the project's repo (records its real path)
+  [ledger-repo-path] <ROOT>/approvals/broken.jsonl: no profile approval with a recorded repo path — approvals from before F-66 lack the field; re-approve the profile so doctor can check this project's repo (`factory approve --profile`)
+      rule: epoch 4, F-66: epochs themselves: tasks.schema.json's version loosened from const 1 to integer >= 1 (the semantic layer bounds the ceiling at the current epoch); the approval ledger gains the optional repo_path field on profile entries; factory doctor reports every check through all-errors loaders
+      fix: `factory approve --profile`, run in the project's repo (records its real path)
+
+<ROOT>/repos/duprepo: 8 finding(s)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at <root>: 'commands' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at <root>: 'paths' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at <root>: 'deploy' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at <root>: 'live_checks' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at <root>: 'docs_allowlist' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at repo: 'default_branch' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/duprepo/.factory/project.yaml: schema violation at repo: 'remote' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [queue-parse] <ROOT>/repos/duprepo/.factory/tasks.json: cannot read file: no queue at this path — a run needs .factory/tasks.json (factory import builds one from the planning docs)
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+
+<ROOT>/repos/healthy: 8 finding(s)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at <root>: 'commands' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at <root>: 'paths' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at <root>: 'deploy' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at <root>: 'live_checks' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at <root>: 'docs_allowlist' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at repo: 'default_branch' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/healthy/.factory/project.yaml: schema violation at repo: 'remote' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [queue-epoch] <ROOT>/repos/healthy/.factory/tasks.json: the queue records contract epoch 1; the current epoch is 5 — the rules it was last written under. The epoch gap alone violates nothing; the next factory write re-stamps it (the registered automatic rewrite)
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+
+moved: 1 finding(s)
+  [ledger-repo-path] moved: the recorded repo path '<ROOT>/repos/gone' does not exist (moved or cloned elsewhere?) — re-approve the profile from its new location (`factory approve --profile`)
+      rule: epoch 4, F-66: epochs themselves: tasks.schema.json's version loosened from const 1 to integer >= 1 (the semantic layer bounds the ceiling at the current epoch); the approval ledger gains the optional repo_path field on profile entries; factory doctor reports every check through all-errors loaders
+      fix: `factory approve --profile`, run in the project's repo (records its real path)
+
+older: 1 finding(s)
+  [ledger-repo-path] <ROOT>/approvals/older.jsonl: no profile approval with a recorded repo path — approvals from before F-66 lack the field; re-approve the profile so doctor can check this project's repo (`factory approve --profile`)
+      rule: epoch 4, F-66: epochs themselves: tasks.schema.json's version loosened from const 1 to integer >= 1 (the semantic layer bounds the ceiling at the current epoch); the approval ledger gains the optional repo_path field on profile entries; factory doctor reports every check through all-errors loaders
+      fix: `factory approve --profile`, run in the project's repo (records its real path)
+
+<ROOT>/repos/onboarding: 8 finding(s)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at <root>: 'commands' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at <root>: 'paths' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at <root>: 'deploy' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at <root>: 'live_checks' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at <root>: 'docs_allowlist' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at repo: 'default_branch' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [profile-schema] <ROOT>/repos/onboarding/.factory/project.yaml: schema violation at repo: 'remote' is a required property
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)
+  [queue-parse] <ROOT>/repos/onboarding/.factory/tasks.json: cannot read file: no queue at this path — a run needs .factory/tasks.json (factory import builds one from the planning docs)
+      rule: epoch 1, F-02: genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)

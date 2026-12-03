@@ -42,6 +42,7 @@ entry, and owner ledgers stay owner-only.
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -386,6 +387,68 @@ def changed_groups(profile: dict, approval: dict) -> "list[str]":
     current = profile_group_hashes(profile)
     approved = approval.get("groups") or {}
     return [group for group in current if approved.get(group) != current[group]]
+
+
+# F-68: the one record of the ledger-to-repo reading (extracted from
+# doctor.factory_report, which keeps its own reporting policy — findings,
+# symlink handling, dedup — and now CONSUMES this instead of reading the
+# ledger itself; the lifecycle dashboard consumes it too, with a stricter
+# acceptance policy of its own). One read, two consumers, no drift.
+@dataclasses.dataclass(frozen=True)
+class LedgerRepo:
+    """One project's ledger-to-repo fact (F-66 AC-2's enumeration).
+
+    ``repo_path`` is the LAST profile approval's recorded path (None
+    when the ledger holds no profile approval, or the approval predates
+    the F-66 field). ``error`` is the ledger's refusal message when the
+    file will not load — a hand-edited, truncated or foreign ledger; in
+    that state ``repo_path`` is None and the error is the fact. Both
+    consumers treat an error as "this project's repo is unknown".
+    """
+
+    project: str
+    ledger_file: Path
+    repo_path: "str | None"
+    error: "str | None"
+
+
+def recorded_repos(factory_root: "Path | str | None") -> "list[LedgerRepo]":
+    """Every repo the approval ledger records, one record per ledger
+    file under ``<factory_root>/approvals/`` in sorted name order.
+
+    The reading only: for each ledger, the last ``profile`` entry's
+    ``repo_path`` (exactly what doctor extracted before F-68). What a
+    consumer DOES with a recorded path is the consumer's policy — doctor
+    reports on the target and reads through symlinks with a finding; the
+    lifecycle dashboard refuses anything the writer would not have
+    written. Read-only: nothing is written, created or locked beyond
+    the loader's shared read lock.
+    """
+    from factory.runs import ProjectSlugError
+
+    root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT
+    out: "list[LedgerRepo]" = []
+    ledger_dir = root / "approvals"
+    if not ledger_dir.is_dir():
+        return out
+    for ledger_file in sorted(ledger_dir.glob("*.jsonl")):
+        project = ledger_file.stem
+        repo_path = None
+        error = None
+        try:
+            ledger = ApprovalLedger(ledger_file, project)
+            approvals = [entry for entry in ledger.entries()
+                         if entry.get("kind") == "profile"]
+            repo_path = (approvals[-1].get("repo_path")
+                         if approvals else None)
+        except (ApprovalLedgerError, ProjectSlugError, OSError) as exc:
+            # ProjectSlugError: a ledger file whose stem is not a project
+            # slug (a hand-dropped file) refused to load like any other
+            # unreadable ledger — doctor used to crash on it; both
+            # consumers now see it as the fact it is.
+            error = str(exc)
+        out.append(LedgerRepo(project, ledger_file, repo_path, error))
+    return out
 
 
 def require_profile_approval(profile: dict, factory_root: Path | str, *,

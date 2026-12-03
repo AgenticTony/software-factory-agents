@@ -531,6 +531,17 @@ paths:
     # that a listed tool opens its install and nothing else, so a
     # session weakening them edits the rule that confines it.
     - "tests/test_f40.py"
+    # F-68: the lifecycle-dashboard contract tests judge the project
+    # enumeration, the stage rules, the repo-path refusals, the
+    # escaping order and the read-only sweep — the rules that keep a
+    # page the owner leaves running from reading or writing outside
+    # the factory root and the recorded repos. The support module
+    # carries the fixture roots and the hand-chained ledgers; the
+    # golden text file is the doctor byte-identity pin (pristine
+    # output captured at 0e4b3ae).
+    - "tests/test_f68.py"
+    - "tests/_support/f68.py"
+    - "tests/_support/f68_doctor_golden.txt"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 
