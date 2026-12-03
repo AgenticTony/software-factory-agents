@@ -157,6 +157,7 @@ from factory.sandbox import (
     build_settings,
     default_toolchain,
     escapee_event,
+    profile_toolchain,
     run_sandboxed,
     write_settings,
 )
@@ -2944,8 +2945,11 @@ def probe_session_interpreter(
             model_endpoint=resolve_provider(profile, None).egress_hosts,
             # _bundled_cli() is a Path here or the probe cannot run at
             # all; the cast keeps the [None] impossible shape typed away.
+            # F-40: the profile's toolchain rides the same list a real
+            # session's settings carry.
             toolchain=default_toolchain(
-                extra=cast("list[Path]", [_bundled_cli()])),
+                extra=[*profile_toolchain(profile),
+                       *cast("list[Path]", [_bundled_cli()])]),
             # F-84: the session shape — the probe replicates what a real
             # session's settings allow, and a session reaches the
             # registries only through a declared-deps contract.
@@ -3886,12 +3890,17 @@ def _run_prepared(
         )
     )
 
+    # F-40: the profile's toolchain beside the bundled CLI — one list
+    # feeds the settings' reads and the child PATH filter below, so a
+    # listed tool is never readable-but-unreachable or vice versa.
+    seat_toolchain = default_toolchain(
+        extra=[cli, *profile_toolchain(profile)])
     settings = build_settings(
         profile,
         run_dir,
         model_endpoint=spec.egress_hosts,
         factory_root=factory_root,
-        toolchain=default_toolchain(extra=[cli]),
+        toolchain=seat_toolchain,
         allow_read=allow_read,
         read_only=read_only,
         writable_roots=writable_roots,
@@ -3914,6 +3923,7 @@ def _run_prepared(
             timeout=timeout_min * 60.0 + teardown_grace_sec,
             srt_bin_path=srt_bin_path,
             scratch=scratch,
+            toolchain=seat_toolchain,
             # F-30: tool_call events stream out as prefixed lines while the
             # session runs. Since F-56 that is ALL stdout carries — the
             # record travels by the file named in the spec, and a stray
