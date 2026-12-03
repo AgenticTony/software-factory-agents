@@ -193,6 +193,7 @@ from factory.siblings import (
     tracked_paths,
 )
 from factory.state import (
+    ACCEPT_RECOVERY_ESCALATIONS,
     ELIGIBLE_KINDS,
     ConcurrentWriteError,
     Pick,
@@ -335,6 +336,16 @@ REVIEW_WALL_RESERVE_MIN = 15.0
 # reserve: a run that cannot grant the implementer one minute refuses at
 # attempt start rather than starting a seat it cannot review.
 _MIN_IMPLEMENTER_WALL_MIN = 1.0
+# F-117 AC-1: the smallest implementer window a FIX round may run in.
+# wo19a's round 2 started with 3.3 minutes and was aborted on wall
+# clock with no turns and no cost — a wasted slot that parks anyway. Of
+# the owner's 45 real implementer sessions that finished or hit their
+# turn cap, the shortest took 4.7 minutes, so 5.0 refuses only windows
+# no real session fits. Deliberately low: refusing a round that could
+# have finished costs a whole park. Round 1 is exempt (F-64's rule) —
+# refusing the FIRST round is the static pre-check's job, not this
+# floor's; a resumed run's first round is still round 1.
+FIX_ROUND_MIN_WALL_MIN = 5.0
 
 assert REVIEWER_TURN_CAP >= _REVIEW_TURN_FLOOR, (
     "a reviewer cap below the turn floor is not a review (F-38 finding 3)")
@@ -345,6 +356,40 @@ assert ARBITER_TURN_CAP >= _REVIEW_TURN_FLOOR, (
 assert CONTRACT_REVIEWER_TURN_CAP >= _REVIEW_TURN_FLOOR, (
     "a contract-reviewer cap below the turn floor is not a review "
     "(F-38 finding 3)")
+assert FIX_ROUND_MIN_WALL_MIN > _MIN_IMPLEMENTER_WALL_MIN, (
+    "a fix-round floor at or below round 1's minimum changes round 1's "
+    "rule (F-117 AC-1)")
+
+
+def _impl_window_refusal(round_no: int, remaining_min: float,
+                         wall_clock_min) -> "str | None":
+    """F-117 AC-1: why this round's implementer window cannot run, as
+    the budget_exhausted note — ``None`` when it may.
+
+    ONE rule shared by the round loop and the CI fix round's wall
+    check: a window this loop would refuse must never be promised
+    there. Round 1 keeps F-64's rule exactly (nothing beyond the review
+    reserve); from the SECOND round of a run on, a window under
+    :data:`FIX_ROUND_MIN_WALL_MIN` is refused too, and the note says
+    which of the two happened.
+    """
+    window = remaining_min - REVIEW_WALL_RESERVE_MIN
+    if window <= 0:
+        return (
+            f"wall-clock budget spent before the implementer round: "
+            f"{remaining_min:.1f} of {wall_clock_min} min remain, of "
+            f"which the {REVIEW_WALL_RESERVE_MIN:g}-min review reserve "
+            "is untouchable"
+        )
+    if round_no >= 2 and window < FIX_ROUND_MIN_WALL_MIN:
+        return (
+            f"wall-clock budget spent before the implementer round: "
+            f"{window:.1f} min remain beyond the "
+            f"{REVIEW_WALL_RESERVE_MIN:g}-min review reserve — under "
+            f"the {FIX_ROUND_MIN_WALL_MIN:g}-min minimum a fix round "
+            f"needs ({remaining_min:.1f} of {wall_clock_min} min remain)"
+        )
+    return None
 
 # F-72 AC-1: the guarded escalation classes that RETRY before they
 # escalate — a fixable slip (one revert) becomes an L0 FAIL finding for
@@ -2739,18 +2784,106 @@ def _close_superseded_escalation(queue: TaskQueue, task_id: str,
         )
 
 
-def _escalation_pr_body(task: dict, escalation: str, note: str,
-                        reports: dict, report_path: Path | None,
-                        *, tail: int = _PR_OUTPUT_TAIL) -> str:
-    """The escalation draft PR's body (F-72 AC-3): the escalation and its
-    note, the stored report paths, the L0/L1 summaries under the existing
-    caps, and the one-command answers. The body passes the SAME fences a
-    validated body does (the caller runs :func:`check_pr_text` before any
-    push; the caller scrubs session text first). R2-F1 part 2: the body
-    states that CI is suppressed on the pushed commit until the owner's
-    accept releases a clean one."""
+def _run_stored_reports(reports_dir: Path,
+                        run_id: str) -> "list[tuple[int, Path, dict]]":
+    """This run's stored gate reports, newest attempt first (F-117 AC-3):
+    ``(attempt_no, path, data)`` for every file named
+    ``<run_id>-aN.json``. Another run's reports never match the name;
+    neither does the CI log store (``-aN-ci.json``). A file that fails
+    to parse is skipped — the body must not crash on a torn write; the
+    gap shows as a missing attempt number.
+    """
+    found: "list[tuple[int, Path, dict]]" = []
+    if reports_dir.is_dir():
+        pattern = re.compile(rf"^{re.escape(run_id)}-a(\d+)\.json$")
+        for entry in sorted(reports_dir.iterdir()):
+            m = pattern.match(entry.name)
+            if not m:
+                continue
+            try:
+                data = json.loads(entry.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            found.append((int(m.group(1)), entry, data))
+    return sorted(found, key=lambda item: item[0], reverse=True)
+
+
+def _tree_label(data: dict, pushed_tree: "str | None") -> str:
+    """Whether a stored report judged the tree being pushed (F-117
+    AC-3). Trees, not commits: the push squashes, so the commit a
+    report saw always differs — the tree is the comparison. A report
+    with no recorded tree (an older writer) says so honestly."""
+    judged = data.get("judged_tree")
+    if not judged or not pushed_tree:
+        return "cannot be known whether it judged the tree being pushed"
+    if judged == pushed_tree:
+        return "judged the tree being pushed"
+    return "did not judge the tree being pushed"
+
+
+def _escalation_pr_body(task: dict, escalation: str, note: str, *,
+                        reports_dir: Path, run_id: str,
+                        pushed_tree: "str | None", secrets: "Sequence[str]" = (),
+                        tail: int = _PR_OUTPUT_TAIL) -> str:
+    """The escalation draft PR's body (F-72 AC-3, rewritten F-117):
+    the escalation and its note, the one-command answers THIS park can
+    actually use, every report this run stored that says something
+    (newest first, labelled by attempt and by whether it judged the
+    pushed tree), and the L0/L1 summaries from the newest report that
+    holds them. The body passes the SAME fences a validated body does
+    (the caller runs :func:`check_pr_text` before any push); summaries
+    rendered from the stored files cross the egress seam here —
+    scrubbed of the run's secrets, compacted and fenced exactly as the
+    in-memory path always did.
+
+    F-117 AC-2: the accept line appears exactly when the park this body
+    belongs to will satisfy ``escalation_accept_eligible`` — the same
+    ``ACCEPT_RECOVERY_ESCALATIONS`` the recover command gates by, never
+    a second list. Every other class gets the reject line and what
+    reject does, and the CI-suppression sentence never promises an
+    accept that would refuse. The answers and the reports list are
+    static lines — they survive every ``tail`` step.
+    """
+    accept_class = escalation in ACCEPT_RECOVERY_ESCALATIONS
+    task_id = task.get("id")
+    # The note is capped for the BODY only (the attempt record keeps it
+    # whole): a pathological note must never push the answers or the
+    # reports list past GitHub's limit, where the caller's final hard
+    # cut would drop them — the owner decides from those lines.
+    if len(note) > _PR_NOTES_CAP:
+        note = note[:_PR_NOTES_CAP] + (
+            "\n\n[… note truncated here; "
+            "the attempt record keeps it whole …]")
+    reject_line = (
+        f"- reject: `factory recover {task_id} --reject` — closes this "
+        "PR, the task returns to draft and needs approval again; the "
+        "branch stays on the remote")
+    if accept_class:
+        answers = [
+            f"- accept: `factory recover {task_id} --accept --evidence "
+            "\"<what you checked>\"` — re-runs the gates on this PR's "
+            f"exact head with the `{escalation}` question waived",
+            reject_line,
+        ]
+        release = (" — until `factory recover --accept`\n"
+                   "re-validates the exact head and releases a clean "
+                   "commit.")
+    else:
+        # A1 (round 2): the rule sentence is built from the SAME list
+        # the recover gate reads — a class added to
+        # ACCEPT_RECOVERY_ESCALATIONS appears here without a second
+        # edit, never a hardcoded second list that silently lies.
+        accepted = " and ".join(
+            f"`{cls}`" for cls in sorted(ACCEPT_RECOVERY_ESCALATIONS))
+        answers = [
+            "- accept does not apply: `--accept` answers only "
+            f"{accepted}; this PR escalated `{escalation}`",
+            reject_line,
+        ]
+        release = (" and stays suppressed: `factory recover --accept`\n"
+                   "does not answer this escalation class.")
     lines = [
-        f"{ESCALATION_TITLE_PREFIX} {task.get('id')}: {task.get('title', '')}",
+        f"{ESCALATION_TITLE_PREFIX} {task_id}: {task.get('title', '')}",
         "",
         f"**Escalation:** `{escalation}`",
         "",
@@ -2760,25 +2893,42 @@ def _escalation_pr_body(task: dict, escalation: str, note: str,
         "a validated factory PR: nothing here passed the gates as a PR,",
         "the sweep will not re-validate it or report it ready, and merging",
         "it by hand is yours alone. **CI is suppressed** — the pushed",
-        "commit carries `[skip ci]` — until `factory recover --accept`",
-        "re-validates the exact head and releases a clean commit.",
+        f"commit carries `[skip ci]`{release}",
         "The one-command answers:",
         "",
-        f"- accept: `factory recover {task.get('id')} --accept --evidence \"<what you checked>\"`",
-        f"- reject: `factory recover {task.get('id')} --reject`",
+        *answers,
         "",
         "## Stored reports",
         "",
     ]
-    if report_path is not None:
-        lines.append(f"- this attempt: `{report_path}`")
-    lines += ["", "## L0 summary", "", "```json",
-              json.dumps(_compact(reports.get("L0"), tail) or {},
-                         indent=2, ensure_ascii=False), "```"]
-    if reports.get("L1") is not None:
-        lines += ["", "## L1 summary", "", "```json",
-                  json.dumps(_compact(reports.get("L1"), tail) or {},
-                             indent=2, ensure_ascii=False), "```"]
+    stored = _run_stored_reports(Path(reports_dir), run_id)
+    content = [(n, p, d) for n, p, d in stored
+               if any(d.get(layer) is not None
+                      for layer in ("L0", "L1", "L2"))]
+    empty = [(n, p) for n, p, d in stored
+             if n not in {c[0] for c in content}]
+    for attempt_no, path in empty:
+        # F-117 AC-3: an empty report is never linked as "this
+        # attempt" — it is named, once, with why it says nothing.
+        lines.append(
+            f"- attempt {attempt_no} produced no report content — its "
+            f"round ended before any gate result was stored: `{path}`")
+    for attempt_no, path, _data in content:
+        lines.append(f"- attempt {attempt_no}: `{path}`")
+    if not content:
+        lines.append("- no report — no attempt of this run stored a "
+                     "gate result")
+    for layer, heading in (("L0", "## L0 summary"), ("L1", "## L1 summary")):
+        source = next((c for c in content if c[2].get(layer) is not None),
+                      None)
+        if source is None:
+            continue
+        attempt_no, _path, data = source
+        lines += ["", f"{heading} (attempt {attempt_no} — "
+                  f"{_tree_label(data, pushed_tree)})", "", "```json",
+                  json.dumps(_compact(scrub_session_value(
+                      data.get(layer), secrets), tail),
+                      indent=2, ensure_ascii=False), "```"]
     return "\n".join(lines) + "\n"
 
 
@@ -5275,10 +5425,18 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                 # commit on the base (tree asserted equal) whose message
                 # carries [skip ci] — no runner sees the content until
                 # the owner's accept releases a clean commit (guard 2).
+                # F-117 AC-2: the message follows the same rule the body
+                # does — "until recover --accept" only for the classes
+                # accept answers; every other class says accept does not
+                # apply, so the commit log never promises a command that
+                # would refuse.
+                accept_class = escalation in ACCEPT_RECOVERY_ESCALATIONS
                 head = _squash_round_history(
                     work, branch, base_sha, head,
                     f"{task_id}: escalation snapshot (CI suppressed "
-                    f"until recover --accept) [skip ci]")
+                    + ("until recover --accept" if accept_class
+                       else "; accept does not apply")
+                    + ") [skip ci]")
                 # R2-1: an escalation PR never carries CI/runner config
                 # — the base scan (guard 1) cannot see workflows the
                 # BRANCH adds or edits, and [skip ci] does not suppress
@@ -5313,13 +5471,15 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         f"R2-F1 guard 1); the original escalation was "
                         f"{escalation}: {note}"
                     )
-                scrubbed = {key: scrub_session_value(value, egress_secrets)
-                            for key, value in reports.items()}
                 pr_title = (f"{ESCALATION_TITLE_PREFIX} {task_id}: "
                             f"{live.get('title', '')}")
+                pushed_tree = _git_out(
+                    work.root, "rev-parse", "--verify", f"{head}^{{tree}}")
                 for tail in (_PR_OUTPUT_TAIL, 200, 0):
-                    body = _escalation_pr_body(live, escalation, note,
-                                               scrubbed, path, tail=tail)
+                    body = _escalation_pr_body(
+                        live, escalation, note, reports_dir=reports_dir,
+                        run_id=work.run_id, pushed_tree=pushed_tree,
+                        secrets=egress_secrets, tail=tail)
                     if len(body) <= _PR_BODY_LIMIT:
                         break
                 else:
@@ -5832,15 +5992,16 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             # and a round whose review the remaining wall cannot fund
             # must not run its implementer: review is never squeezed out
             # (the same rule F-41 AC-4 gives the final review).
+            # F-117 AC-1: from the second round of a run on, a window
+            # under FIX_ROUND_MIN_WALL_MIN parks here too — the round
+            # loop and the CI fix round's promise share the ONE helper,
+            # so nothing is ever promised a window it would refuse.
             impl_window = remaining_min - REVIEW_WALL_RESERVE_MIN
-            if impl_window <= 0:
+            window_refusal = _impl_window_refusal(
+                round_no + 1, remaining_min, budget["wall_clock_min"])
+            if window_refusal is not None:
                 url, escalation, note = _keep_work(
-                    "budget_exhausted",
-                    f"wall-clock budget spent before the implementer round: "
-                    f"{remaining_min:.1f} of {budget['wall_clock_min']} min "
-                    "remain, of which the "
-                    f"{REVIEW_WALL_RESERVE_MIN:g}-min review reserve is "
-                    "untouchable")
+                    "budget_exhausted", window_refusal)
                 attempt = attempt_record(
                     attempt_no, started, "escalated", [], None,
                     escalation=escalation,
@@ -5848,8 +6009,10 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                     pr=url,
                 )
                 finish(attempt, "needs_human", [
-                    "1. wall-clock budget spent: only the review reserve "
-                    "remains",
+                    "1. wall-clock budget spent: "
+                    + ("only the review reserve remains" if impl_window <= 0
+                       else f"{impl_window:.1f} min cannot fund a fix round "
+                            f"(the floor is {FIX_ROUND_MIN_WALL_MIN:g} min)"),
                 ])
                 return RunResult("needs_human", task_id,
                                  escalation=escalation, pr=url)
@@ -6004,7 +6167,8 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                             "--evidence` (a request never widens anything "
                             "by itself)"
                         )
-                        path = _store(reports_dir, work.run_id, attempt_no, reports)
+                        path = _store(reports_dir, work.run_id, attempt_no, reports,
+                            judged_tree=_judged_tree(work.root, head_sha))
                         url, escalation, note = _keep_work(
                             "scope_change_needed", note)
                         attempt = attempt_record(
@@ -6283,7 +6447,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                         | set(l0.risk_flags_added))
                                     task["gates"]["merge"] = "human"
                                 path = _store(reports_dir, work.run_id,
-                                              attempt_no, reports)
+                                              attempt_no, reports,
+                                              judged_tree=_judged_tree(
+                                                  work.root, head_sha))
                                 if escalation in _GUARDED_RETRIES:
                                     # R2-F1 part 1: the guarded classes
                                     # keep no work on GitHub — the note
@@ -6331,7 +6497,8 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                     # are recorded (aborted — the window is nobody's
                                     # fault) and the next session is told the change
                                     # existed and was discarded with the run.
-                                    path = _store(reports_dir, work.run_id, attempt_no, reports)
+                                    path = _store(reports_dir, work.run_id, attempt_no, reports,
+                                        judged_tree=_judged_tree(work.root, head_sha))
                                     # F-79: a fix round's validated change
                                     # is KEPT (round_wip), and the task
                                     # returns to in_review — never ready
@@ -6356,7 +6523,8 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                     return RunResult("peak_window", task_id, reports=reports)
                                 remaining_review = budget["wall_clock_min"] - session_seconds / 60.0
                                 if remaining_review <= 0:
-                                    path = _store(reports_dir, work.run_id, attempt_no, reports)
+                                    path = _store(reports_dir, work.run_id, attempt_no, reports,
+                                        judged_tree=_judged_tree(work.root, head_sha))
                                     url, escalation, note = _keep_work(
                                         "budget_exhausted",
                                         "wall-clock budget spent before the L2 review")
@@ -6535,7 +6703,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                             f"{fanout.starved} could not "
                                             "start)")
                                         path = _store(reports_dir, work.run_id,
-                                                      attempt_no, reports)
+                                                      attempt_no, reports,
+                                                      judged_tree=_judged_tree(
+                                                          work.root, head_sha))
                                         url, escalation, note = _keep_work(
                                             "budget_exhausted",
                                             f"wall-clock budget spent "
@@ -6636,7 +6806,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                     # session is told the change existed and
                                     # was discarded with the run.
                                     path = _store(reports_dir, work.run_id,
-                                                  attempt_no, reports)
+                                                  attempt_no, reports,
+                                                  judged_tree=_judged_tree(
+                                                      work.root, head_sha))
                                     fate = (
                                         "kept for the next fix round on this PR"
                                         if round_wip is not None
@@ -6670,7 +6842,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                     # to publish in time — the budget that
                                     # cannot fit it ends the task instead.
                                     path = _store(reports_dir, work.run_id,
-                                                  attempt_no, reports)
+                                                  attempt_no, reports,
+                                                  judged_tree=_judged_tree(
+                                                      work.root, head_sha))
                                     url, escalation, note = _keep_work(
                                         "budget_exhausted",
                                         "wall-clock budget spent before the "
@@ -6808,7 +6982,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                             f"{fanout.starved} could not "
                                             "start)")
                                         path = _store(reports_dir, work.run_id,
-                                                      attempt_no, reports)
+                                                      attempt_no, reports,
+                                                      judged_tree=_judged_tree(
+                                                          work.root, head_sha))
                                         url, escalation, note = _keep_work(
                                             "budget_exhausted",
                                             f"wall-clock budget spent "
@@ -7000,7 +7176,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                 f"could not settle it — {arb_error}."
                                 f"{rulings_note}")
                         path = _store(reports_dir, work.run_id, attempt_no,
-                                      reports)
+                                      reports,
+                                      judged_tree=_judged_tree(
+                                          work.root, head_sha))
                         url, escalation, note = _keep_work(
                             "review_not_converging", note)
                         attempt = attempt_record(
@@ -7034,7 +7212,9 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                 f"{reason} — the contract, not the code, "
                                 "needs the owner")
                         path = _store(reports_dir, work.run_id, attempt_no,
-                                      reports)
+                                      reports,
+                                      judged_tree=_judged_tree(
+                                          work.root, head_sha))
                         url, escalation, note = _keep_work(
                             "review_not_converging", note)
                         attempt = attempt_record(
@@ -7109,7 +7289,8 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                             final_pending = True
                             final_exhausted = False
 
-                path = _store(reports_dir, work.run_id, attempt_no, reports)
+                path = _store(reports_dir, work.run_id, attempt_no, reports,
+                    judged_tree=_judged_tree(work.root, head_sha))
                 findings = _numbered_findings(reports, extra_findings,
                                                secrets=egress_secrets)
                 passed = all(x is not None and x.verdict == "pass" for x in (l0, l1, l2))
@@ -7465,8 +7646,15 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                                 if attempt_no + 1 > max_attempts:
                                     why = (f"the attempt budget is spent "
                                            f"({attempt_no} of {max_attempts})")
-                                elif remaining_min <= (REVIEW_WALL_RESERVE_MIN
-                                                        + _MIN_IMPLEMENTER_WALL_MIN):
+                                elif _impl_window_refusal(
+                                        round_no + 1, remaining_min,
+                                        budget["wall_clock_min"]) is not None:
+                                    # F-117 AC-1: the SAME rule the round
+                                    # loop refuses by — a window the loop
+                                    # would refuse (nothing beyond the
+                                    # reserve, or — the fix round's case —
+                                    # under the fix-round floor) is never
+                                    # promised here.
                                     why = ("the remaining wall clock cannot "
                                            "fund another round")
                                 elif in_peak_window(ctx.now(),
@@ -7683,7 +7871,8 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                 deterministic = not pushed and isinstance(exc, (PushRefused, PRBodyError))
                 path = None
                 with contextlib.suppress(Exception):
-                    path = _store(reports_dir, work.run_id, attempt_no, reports)
+                    path = _store(reports_dir, work.run_id, attempt_no, reports,
+                        judged_tree=_judged_tree(work.root, head_sha))
                 note = f"{type(exc).__name__}: {exc}"[:500]
                 # A fence or PR-body refusal can't pass on retry (like L0's
                 # protected-path class): escalate at once instead of
@@ -7752,9 +7941,32 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
         cleanup_run(work)
 
 
-def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict) -> Path:
+def _judged_tree(repo: Path, head_sha: "str | None") -> "str | None":
+    """The tree the gates judged (F-117 AC-3): ``head_sha``'s tree, the
+    object L0/L1 checked out and the review diffed — None when no head
+    was committed (the round never reached the gates) or git cannot
+    answer (the label then says it cannot be known)."""
+    if not head_sha:
+        return None
+    try:
+        return _git_out(repo, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
+    except Exception:  # noqa: BLE001 — a missing object is "unknown", never a crash
+        return None
+
+
+def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
+           *, judged_tree: "str | None" = None) -> Path:
+    """Store a round's gate reports, with the tree they judged.
+
+    F-117 AC-3: ``judged_tree`` records which tree the report speaks
+    for, so the escalation PR body can say whether a report judged the
+    tree being pushed (the push squashes — commits differ, trees are
+    the comparison). A sibling key beside L0/L1/L2; readers of the
+    layers are unaffected.
+    """
     path = reports_dir / f"{run_id}-a{attempt_no}.json"
-    path.write_text(json.dumps(reports, indent=2, ensure_ascii=False) + "\n")
+    payload = {**reports, "judged_tree": judged_tree}
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return path
 
 
@@ -7938,7 +8150,8 @@ def _recover_accept_leased(
             reports_dir = (factory_root / "reports" / project_component(project)
                            / re.sub(r"[^\w.-]", "_", task_id))
             reports_dir.mkdir(parents=True, exist_ok=True)
-            report_path = _store(reports_dir, work.run_id, 0, accept_reports)
+            report_path = _store(reports_dir, work.run_id, 0, accept_reports,
+                                judged_tree=_judged_tree(work.root, sha))
             return RunError(
                 f"{message}; the task stays needs_human and the PR stays "
                 f"draft — accept round report: {report_path}")

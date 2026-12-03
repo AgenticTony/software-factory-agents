@@ -7957,6 +7957,58 @@
         ]
       },
       "attempts": []
+    },
+    {
+      "id": "F-117",
+      "title": "A spent run stops early and its PR says what is true",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "source": "BUILD-ORDER.md#f-117--a-spent-run-stops-early-and-its-pr-says-what-is-true",
+      "depends_on": [
+        "F-110"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A fix round needs a usable window: FIX_ROUND_MIN_WALL_MIN is 5.0; from the second round of a run on, an implementer window below it parks budget_exhausted before any session starts, the note saying which of the two happened (nothing beyond the reserve, or N.N minutes under the 5-minute floor); round 1 (including a resumed run's first round) keeps F-64's rule and _MIN_IMPLEMENTER_WALL_MIN keeps its value and pin; the CI fix round's wall check uses the same rule through one helper, so an unfundable round parks ci_failed instead of being promised; the refused round stores nothing and the record reads as today's budget_exhausted park.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f117.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The escalation body offers only commands that work: the accept line appears exactly when the park will satisfy escalation_accept_eligible (ACCEPT_RECOVERY_ESCALATIONS, no second list); every other class says accept does not apply, gives the reject line and what reject does; the until-recover---accept sentence and the squashed commit message follow the same rule with [skip ci] kept for every class; every body's printed commands run against the real factory recover (reject everywhere offered, accept exactly where offered); a replaced class (pr_create_failed/publish_refused, the workflow refusal included) never publishes a body and its exit is --redraft.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f117.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "The body points at reports that say something: every report this run stored with content is listed by attempt number newest first (another run's never listed); an empty stored report is named as empty in one line, never linked as this attempt; the L0/L1 summaries come from the newest report holding that layer, labelled with its attempt number and whether it judged the tree being pushed (trees not commits; differing or unknowable says so in those words); no content at all renders no report, never {}; the answers and reports list survive every tail step and stored-file summaries cross the same scrub, compact and fences as before; stored reports gain a sibling judged_tree key.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f117.py::test_ac_3"
+          }
+        }
+      ],
+      "budget": {
+        "size": "S",
+        "max_attempts": 3,
+        "max_turns": 60,
+        "wall_clock_min": 90
+      },
+      "attempts": []
     }
   ]
 }
