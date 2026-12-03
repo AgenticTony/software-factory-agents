@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-03T13:00:00Z",
+  "updated_at": "2026-12-03T20:38:52Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8033,7 +8033,7 @@
       "title": "Every failure says why, where the owner looks",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "source": "BUILD-ORDER.md#f-118--every-failure-says-why-where-the-owner-looks",
       "depends_on": [
         "F-117"
@@ -8118,7 +8118,10 @@
           ".factory/project.yaml",
           ".factory/BOOTSTRAP.md"
         ]
-      }
+      },
+      "acceptance_hash": "f3af96120397e0964ead846d313fd3668e25a232a0feb8f51c824c295fcec916",
+      "approved_at": "2026-12-03T20:38:52Z",
+      "approved_by": "Anthony"
     }
   ]
 }
