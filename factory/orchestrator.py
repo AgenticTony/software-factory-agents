@@ -167,8 +167,10 @@ from factory.runs import (
 )
 from factory.sandbox import (
     build_settings,
+    default_toolchain,
     escapee_event,
     preflight_host,
+    profile_toolchain,
     run_sandboxed,
     write_settings,
 )
@@ -612,6 +614,7 @@ def _create_gate_venv(run_dir: Path) -> Path:
 def sandboxed_runner(
     run_dir: Path, settings_path: Path, *, srt_bin_path: Path | None = None,
     on_escapee: "Callable[[dict], None] | None" = None,
+    profile: dict | None = None,
 ):
     """A gate command runner that executes every command under srt.
 
@@ -621,6 +624,11 @@ def sandboxed_runner(
     run-local venv (``<run_dir>/.venv``, :func:`_create_gate_venv`) first
     on PATH and ``VIRTUAL_ENV`` set, so the profile's ``pip install``
     lands in the run — never the owner's venv or a host env.
+
+    ``profile`` (F-40): the project profile, so a listed
+    ``sandbox.toolchain`` entry's dir survives the child PATH filter —
+    the same list ``_gate_settings`` put in the settings at
+    ``settings_path`` (one source). None is the pre-F-40 shape.
 
     ``on_escapee`` (F-47, I-9): where a command whose drain force-closed
     pipes (a process escaped the group and outlived the kill) is
@@ -632,6 +640,7 @@ def sandboxed_runner(
     """
     run_dir = Path(run_dir)
     venv = _create_gate_venv(run_dir)
+    toolchain = profile_toolchain(profile) if profile else None
 
     def report(name: str, outcome, timed_out: bool) -> None:
         streams = getattr(outcome, "force_closed_pipes", ()) or ()
@@ -654,6 +663,7 @@ def sandboxed_runner(
             proc = run_sandboxed(
                 ["/bin/sh", "-c", command], run_dir, settings_path,
                 timeout=timeout_sec, srt_bin_path=srt_bin_path, venv=venv,
+                toolchain=toolchain,
             )
         except subprocess.TimeoutExpired as exc:
             report(name, exc, True)
@@ -698,6 +708,10 @@ def _gate_settings(profile: dict, clean: RunDir, factory_root: Path) -> None:
         model_endpoint=resolve_provider(profile, None).egress_hosts,
         factory_root=factory_root,
         local_binding=bool((profile.get("sandbox") or {}).get("allow_local_binding")),
+        # F-40: the profile's own toolchain rides the same settings a
+        # session gets — an empty/absent list keeps the default set
+        # byte-identical (the profile validated the entries at load).
+        toolchain=default_toolchain(extra=profile_toolchain(profile)),
     )
     write_settings(settings, clean.settings_path)
 
@@ -3963,6 +3977,7 @@ def _revalidate_gate_pass(
         runner = sandboxed_runner(
             clean.root, clean.settings_path,
             srt_bin_path=srt_bin_path,
+            profile=profile,
             on_escapee=_sweep_trace_sink(
                 factory_root, project, work.run_id, task_id, profile=profile,
                 config=config),
@@ -5222,7 +5237,8 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             _gate_settings(profile, work, ctx.factory_root)
             setup_runner = sandboxed_runner(
                 work.root, work.settings_path,
-                srt_bin_path=ctx.srt_bin_path, on_escapee=trace.append)
+                srt_bin_path=ctx.srt_bin_path, on_escapee=trace.append,
+                profile=profile)
 
         def attempt_record(attempt_no, started, outcome, records, report_path, **extra):
             # F-83 AC-1: per-seat turns, and ``turns`` is the
@@ -6211,7 +6227,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
                         runner_ = sandboxed_runner(
                             clean_.root, clean_.settings_path,
                             srt_bin_path=ctx.srt_bin_path,
-                            on_escapee=trace.append)
+                            on_escapee=trace.append, profile=profile)
                         with trace.phase("L0"):
                             l0_ = run_l0(profile, clean_.root, base_sha, head,
                                          task=task, runner=runner_,
@@ -8147,7 +8163,8 @@ def _recover_accept_leased(
                 config=config)
             gate_runner = sandboxed_runner(
                 clean.root, clean.settings_path,
-                srt_bin_path=srt_bin_path, on_escapee=escapee_sink)
+                srt_bin_path=srt_bin_path, on_escapee=escapee_sink,
+                profile=profile)
             live = queue.get(task_id)
             l0 = run_l0(profile, clean.root, base, sha, task=live,
                         runner=gate_runner, timeout_sec=gate_timeout_sec)

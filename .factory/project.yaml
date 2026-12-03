@@ -526,6 +526,11 @@ paths:
     # (the test_f72/test_f64 precedents).
     - "tests/test_f117.py"
     - "tests/_support/f117.py"
+    # F-40: the toolchain contract tests judge the home fence — which
+    # profile entries may open what under $HOME. They are the evidence
+    # that a listed tool opens its install and nothing else, so a
+    # session weakening them edits the rule that confines it.
+    - "tests/test_f40.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 
