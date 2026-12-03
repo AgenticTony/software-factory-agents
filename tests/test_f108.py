@@ -247,11 +247,16 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     assert len(seat.calls) == 2
     # Today's message, exactly: the shape the owner saw twice, naming
     # the SECOND reply's parse error (the session's newest state).
+    # AMENDED BY F-118 (AC-5): the tail still says nothing was stored,
+    # but the message no longer ENDS there — the refusal appends the
+    # failure record's path with turns, minutes and cost, so a dead
+    # review's spend is no longer thrown away with its refusal.
     assert message.startswith(
         "contract review failed: the session's output is not a valid "
         "review (")
     assert "not exactly one JSON object" in message
-    assert message.endswith("— nothing was stored")
+    assert "— nothing was stored" in message
+    assert ".failed.json" in message
 
     # (c) a malformed reply from a session with no resumable id gets NO
     # repair: today's single-call refusal.

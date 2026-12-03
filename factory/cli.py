@@ -141,7 +141,10 @@ def build_parser() -> argparse.ArgumentParser:
              "budget, defect_class — F-94) are stored under the factory root, keyed by the "
              "contract hash, and shown by `factory approve`. A malformed "
              "reply gets one same-session repair turn (F-108); the parse "
-             "never loosens. Advice only "
+             "never loosens. A review that fails leaves a failure record "
+             "beside the store — status, reason, turns, minutes, "
+             "estimated cost, the last tool calls (F-118) — quoted by the "
+             "refusal and shown by `factory approve`. Advice only "
              "— it never blocks, edits or approves; drives one model "
              "session, never inside the peak window")
     review.add_argument("task_id", help="task id whose contract to review")
@@ -379,8 +382,12 @@ def build_parser() -> argparse.ArgumentParser:
              "artifact an admission PR carries")
 
     for name, text in (
-        ("run", "pick the next ready task and take it to a PR (F-10)"),
-        ("loop", "run until the queue is empty, quota, peak window or escalation (F-10)"),
+        ("run", "pick the next ready task and take it to a PR (F-10); a "
+                "non-pass line ends with the newest attempt's reason "
+                "(F-118)"),
+        ("loop", "run until the queue is empty, quota, peak window or "
+                 "escalation (F-10); each non-pass line ends with the "
+                 "newest attempt's reason (F-118)"),
     ):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("--queue", default=".factory/tasks.json",
@@ -1136,13 +1143,32 @@ def _run_doctor(args: argparse.Namespace) -> int:
         return 130
 
 
-def _run_extra(result) -> str:
+def _line_reason(result) -> "str | None":
+    """The reason THIS run's own attempt recorded (F-118 AC-2 / R2-A2):
+    carried on the result, never read back off the queue — an older
+    run's reason must not print as this run's, and outcomes that
+    recorded no attempt (the peak-window stops, a concurrency wait)
+    carry none."""
+    reason = getattr(result, "reason", None)
+    return reason if isinstance(reason, str) and reason else None
+
+
+def _run_extra(result, reason: "str | None" = None) -> str:
     """The detail printed after a run's outcome.
 
     F-26 round-4 finding 3: a concurrency_wait names its cause — the PRs
     GitHub reports open, and the links whose state couldn't be resolved
     (which the limit presumes open) — so a scheduled stall never looks
     like a healthy tick.
+
+    F-118 AC-2: on anything but a pass or an opened PR the line ENDS
+    with the reason of the attempt THIS run recorded (R2-A2: carried on
+    the result — the queue's newest attempt is never consulted, so a
+    run that recorded nothing prints nothing). A reason that already
+    starts with the detail replaces it, so the class is never printed
+    twice; anything else is always appended (R2-B2 — a detail that
+    appears INSIDE the reason still gets the whole reason beside it,
+    never silently dropped).
     """
     if result.outcome == "concurrency_wait":
         named = [
@@ -1161,6 +1187,11 @@ def _run_extra(result) -> str:
         detail = f"{result.escalation} — {result.pr}"
     if getattr(result, "note", None):
         detail = f"{detail} — {result.note}".strip(" —")
+    if reason and result.outcome != "pr_opened":
+        if not detail or reason.startswith(detail):
+            detail = reason
+        else:
+            detail = f"{detail} — {reason}"
     return detail
 
 
@@ -1178,7 +1209,12 @@ def _run_orchestrator(args: argparse.Namespace) -> int:
         if args.command == "run":
             result = run_once(Path(args.queue), profile_path=args.profile, **kwargs)
             detail = f" {result.task_id}" if result.task_id else ""
-            print(f"factory run: {result.outcome}{detail} {_run_extra(result)}".rstrip())
+            # F-118 AC-2/R2-A2: a run that did not pass or open a PR
+            # ends its line with the reason of the attempt THIS run
+            # recorded — carried on the result, never the queue.
+            reason = _line_reason(
+                result) if result.outcome != "pr_opened" else None
+            print(f"factory run: {result.outcome}{detail} {_run_extra(result, reason)}".rstrip())
             # F-82 AC-3: one line under the published PR — the follow-up
             # draft this run's publish wrote (or replaced). The PR line
             # above names the round; this names what it left open.
@@ -1202,7 +1238,11 @@ def _run_orchestrator(args: argparse.Namespace) -> int:
             return _EXIT[result.outcome]
         loop = run_loop(Path(args.queue), profile_path=args.profile, **kwargs)
         for result in loop.results:
-            print(f"  {result.task_id or '-'}: {result.outcome} {_run_extra(result)}".rstrip())
+            reason = _line_reason(
+                result) if result.outcome != "pr_opened" else None
+            line = f"  {result.task_id or '-'}: {result.outcome} " \
+                f"{_run_extra(result, reason)}".rstrip()
+            print(line)
             # F-82 AC-3: the same line under each published PR.
             if result.followup:
                 print(f"    follow-up drafted: {result.followup[0]} "

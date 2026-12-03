@@ -145,10 +145,24 @@
       "migration": {
         "kind": "none",
         "note": "an optional additive key: profiles without it load under exactly the pre-F-40 rules (settings and PATH proven byte-identical); no project state to move"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-03",
+      "wo": "F-118",
+      "surfaces": [
+        "queue"
+      ],
+      "change": "$defs/attempt gains two OPTIONAL fields: reason (string, maxLength 300 — one line from the record that decided a non-pass outcome) and cost_estimated (boolean — the total holds an estimate priced from the registry's table). Additive only: every attempt recorded before F-118 loads unchanged, no field became required, no value narrowed",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "two optional additive fields; old attempts simply carry neither and render 'not recorded (before F-118)' where a reason would show"
       },
       "fingerprint": {
         "schemas": {
-          "tasks.schema.json": "e4c1101d8c51b9b9d9e73dddbfb563f25f42b2d64b0c82c8baefeb0fc318dd94",
+          "tasks.schema.json": "e2369abacee53d948fa94ea05220fafeca99c816b13cd2d8788ca79586082865",
           "project.schema.json": "8e9029e5f2c6894625d3ada7fa3be847117c0f92eae9b55aeb8f1e46c7f6844a"
         },
         "functions": {

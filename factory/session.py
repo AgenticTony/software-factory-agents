@@ -2711,6 +2711,25 @@ async def run_session(
     # F-30: tool_use blocks seen in the stream, not yet closed by their
     # tool_result — flushed as open-call events on every exit path below.
     pending_calls: dict[str, dict[str, Any]] = {}
+    # F-118 AC-4: what the stream has OBSERVED so far — the per-assistant-
+    # message usage the SDK exposes (each message carries the API's usage
+    # object for its own response) and the model that produced them.
+    # Nothing but the wall-clock abort reads these: a completed session's
+    # ResultMessage is the record's source, exactly as before.
+    #
+    # R1-A1 (review round 1): the CLI streams ONE API reply as several
+    # AssistantMessages — one per content block — all repeating the same
+    # ``message_id`` and an identical usage dict (verified on a real GLM
+    # transcript: 579 entries, 333 distinct ids, 246 identical repeats),
+    # so usage is keyed BY MESSAGE ID and counted once per id: per key
+    # the MAX across that id's events (repeats are identical; a partial
+    # update can only grow), summed across distinct ids at the abort. A
+    # message with no ``message_id`` counts once as itself. A count an
+    # event reports that is not a validated non-negative int poisons its
+    # key FOR ITS ID, sticky (the F-64 telemetry rule): a forged count
+    # renders unknown, never a sum.
+    stream_usage_ids: "dict[Any, dict[str, Any]]" = {}
+    stream_model: str | None = None
     # One window per process, ever (review round 2): a second session
     # opening while the first's window is live would save the first's
     # STRIPPED environment and restore it last — permanently deleting the
@@ -2757,6 +2776,46 @@ async def run_session(
                         # ids counted, and each vent re-stamped with the
                         # turn of its own tool_use block (VentCollector).
                         vent_collector.observe(message)
+                        # F-118 AC-4: observe the message's usage and
+                        # model — the only source a wall-clock abort has
+                        # (the ResultMessage never arrives). Subagent
+                        # messages count too: their tokens are spend
+                        # whether or not they advance the turn. R1-A1:
+                        # keyed by message id — one API reply arrives as
+                        # several events repeating the id, so only the
+                        # id's own bucket (per key the max of its valid
+                        # values, a poison sticky) is counted, never each
+                        # event. A message with no id counts once as
+                        # itself (a fresh unique key).
+                        observed = getattr(message, "usage", None)
+                        if isinstance(observed, dict):
+                            mid = getattr(message, "message_id", None)
+                            bucket_key = mid if isinstance(mid, str) \
+                                and mid else object()
+                            bucket = stream_usage_ids.setdefault(
+                                bucket_key, {})
+                            for source, name in (
+                                    ("input_tokens", "input"),
+                                    ("cache_read_input_tokens",
+                                     "cache_read"),
+                                    ("cache_creation_input_tokens",
+                                     "cache_write"),
+                                    ("output_tokens", "output")):
+                                if source not in observed:
+                                    continue  # unobserved, not unknown
+                                value = observed.get(source)
+                                if isinstance(value, bool) \
+                                        or not isinstance(value, int) \
+                                        or value < 0:
+                                    bucket[name] = None  # sticky poison
+                                elif name in bucket and bucket[name] \
+                                        is not None:
+                                    bucket[name] = max(bucket[name], value)
+                                elif name not in bucket:
+                                    bucket[name] = value
+                        reported_model = getattr(message, "model", None)
+                        if isinstance(reported_model, str) and reported_model:
+                            stream_model = reported_model
                     if trace_sink is not None:
                         # F-30: the stream is tapped as it flows — a
                         # tool_call event is on the wire before the
@@ -2771,11 +2830,37 @@ async def run_session(
                     if isinstance(message, ResultMessage):
                         result_message = message
             except _WallClock:
+                # F-118 AC-4: the abort record keeps what the stream
+                # observed — the turns the vent collector counted, the
+                # per-message-id usage summed across DISTINCT ids
+                # (R1-A1: one reply's repeated events count once) and
+                # the model — so a cut-off session's spend is estimable
+                # downstream (priced from the registry's table, marked
+                # estimated). A session aborted before any assistant
+                # message keeps today's unknowns: no usage, no model,
+                # no invented zeroes.
+                observed_usage: dict[str, Any] | None = None
+                if stream_usage_ids:
+                    totals: dict[str, Any] = {}
+                    for bucket in stream_usage_ids.values():
+                        for name, value in bucket.items():
+                            if value is None:
+                                totals[name] = None  # one poison, sticky
+                            elif name not in totals:
+                                totals[name] = value
+                            elif totals[name] is not None:
+                                totals[name] += value
+                            # else: already poisoned — stays None
+                    if any(value is not None for value in totals.values()):
+                        observed_usage = totals
                 return _carry(SessionRecord(
                     seat=seat,
                     status="aborted",
                     reason="wall_clock",
                     duration_ms=int((time.monotonic() - started) * 1000),
+                    num_turns=vent_collector.turn,
+                    model=stream_model,
+                    usage=observed_usage,
                 ))
             except ClaudeSDKError as exc:
                 # F-83 AC-2 (F-74 AC-1's usage half, taken over): the

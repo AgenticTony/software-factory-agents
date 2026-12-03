@@ -80,6 +80,8 @@
         "started": { "type": "string", "format": "date-time" },
         "ended": { "type": "string", "format": "date-time" },
         "outcome": { "enum": ["pass", "fail", "escalated", "aborted"] },
+        "reason": { "type": "string", "maxLength": 300, "description": "F-118: one line saying why a non-pass attempt ended as it did — the failing gate's finding (the gate and kind of the finding that decided the outcome, its text, and '+N more in the progress log'), the session that ended ('implementer session aborted: wall_clock after 3.3 min'), or the escalation's class and its note's first line. Scrubbed and control-escaped; absent on pass attempts and on every attempt recorded before F-118." },
+        "cost_estimated": { "type": "boolean", "description": "F-118 AC-4: true when any part of cost_usd is an ESTIMATE — a session that reported no cost priced from the registry's table over its observed usage (a wall-clock abort). A completed session's reported cost never estimates; an unpriced model stays unknown." },
         "rounds": { "type": "integer", "minimum": 0 },
         "turns": { "type": "integer", "minimum": 0, "description": "F-83: the IMPLEMENTER's turns — the number budget.max_turns bounds (records before F-83 summed every seat, which misreported the implementer's spend)." },
         "turns_by_seat": {

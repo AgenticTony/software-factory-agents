@@ -95,6 +95,10 @@ from factory.status import (
     needs_human_tasks,
     render_status,
 )
+
+# F-118: the newest attempt's reason, one shared renderer with the CLI
+# line and the status pages (aliased — the call sites read better).
+from factory.status import newest_attempt_reason as status_newest_reason
 from factory.trace import TraceError, read_trace, trace_path
 
 __all__ = ["DEFAULT_PORT", "GET_ROUTES", "Dashboard", "make_server"]
@@ -411,8 +415,14 @@ class Dashboard:
                     reason = escalations.get(tid) or {}
                     why = reason.get("escalation") or "no escalation recorded"
                     note = reason.get("note")
+                    # F-118 AC-2: the newest attempt's reason rides the
+                    # parked card — the one-line why the run/loop line
+                    # and the status page already carry.
+                    attempt_why = status_newest_reason(task)
                     extra = (f"<p class=\"escalation\">{_esc(why)}"
                              + (f": {_esc(note)}" if note else "")
+                             + (f" — {_esc(attempt_why)}"
+                                if attempt_why else "")
                              + "</p>")
                 elif status == "awaiting_owner":
                     steps = task.get("owner_steps") or []
@@ -477,6 +487,11 @@ class Dashboard:
             rows += (f"<tr><th>escalation</th><td>{_esc(escalation)}"
                      + (f": {_esc(note)}" if note else "")
                      + "</td></tr>")
+        # F-118 AC-2: the newest non-pass attempt's reason, its own row
+        # — the dashboard lists attempts, so the reason lands here too.
+        attempt_why = status_newest_reason(task)
+        if attempt_why:
+            rows += f"<tr><th>reason</th><td>{_esc(attempt_why)}</td></tr>"
         return _page(f"task {task_id}",
                      f"<section id=\"task\"><h2>{_esc(task_id)}</h2>"
                      f"<table>{rows}</table></section>")

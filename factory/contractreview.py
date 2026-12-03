@@ -50,11 +50,13 @@ owner decides.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, NamedTuple
@@ -102,7 +104,9 @@ __all__ = [
     "StoredReview",
     "approval_lines",
     "build_prompt",
+    "failure_path",
     "finding_lines",
+    "load_failed_review",
     "load_stored_review",
     "review_contract",
     "review_dir",
@@ -534,6 +538,149 @@ def _store(path: Path, review: dict) -> None:
     atomic_install(tmp, path)
 
 
+# ------------------------------------------------- F-118 AC-5: failures --
+
+# The failure record's file kind: ``<contract-hash>.<run-id>.failed.json``
+# beside the reviews. The review loader reads only the exact
+# ``<contract-hash>.json`` name, so this suffix can never be mistaken
+# for a review; the run id in the name keeps every failed attempt its
+# own record (run ids start with a UTC timestamp, so "newest" is the
+# lexicographic maximum).
+_FAILURE_KIND = "contract_review_failure"
+_FAILURE_SUFFIX = ".failed.json"
+# How many tool calls a failure record keeps: the tail the owner reads
+# to see what the review was doing when it died.
+_FAILURE_TOOL_CALLS = 10
+
+
+def failure_path(factory_root: Path | str, project: str, task_id: str,
+                 contract_hash_value: str, run_id: str) -> Path:
+    """Where a failed review's record lands:
+    ``<review_dir>/<contract-hash>.<run-id>.failed.json``.
+
+    The task id and hash go through the same component rules
+    :func:`review_path` enforces (refused, never sanitised); the run id
+    must be a safe component itself (letters, digits, ``-``).
+    """
+    if not isinstance(run_id, str) \
+            or not re.fullmatch(r"[A-Za-z0-9][\w.-]*", run_id):
+        raise ContractReviewError(
+            f"the run id {run_id!r:.80} cannot name a failure record "
+            "(letters, digits, '-', '_' and '.' only)")
+    return (review_dir(factory_root, project, task_id)
+            / f"{contract_hash_value}.{run_id}{_FAILURE_SUFFIX}")
+
+
+def _tool_detail(args: Any) -> str:
+    """One tool call's ``path or command``: the first of the argument
+    names that says what the call touched, the tapped args' JSON as a
+    fallback. The tap already scrubbed the seat token; the caller
+    scrubs the run's secrets before anything is written."""
+    parsed = None
+    if isinstance(args, str):
+        with contextlib.suppress(ValueError):
+            parsed = json.loads(args)
+    if not isinstance(parsed, dict):
+        parsed = args if isinstance(args, dict) else None
+    if isinstance(parsed, dict):
+        for key in ("command", "file_path", "path", "notebook_path",
+                    "pattern", "url", "query", "skill"):
+            value = parsed.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return str(args if args is not None else "")
+
+
+def _failure_summary(record: dict) -> str:
+    """The one-line summary the CLI refusal and ``factory approve``
+    quote: status, reason, turns, minutes and cost — cost marked
+    ``est.`` when F-118 AC-4's table priced it."""
+    cost = record.get("cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        cost_text = f"${cost:.2f}" + (
+            " est." if record.get("cost_estimated") else "")
+    else:
+        cost_text = "cost unknown"
+    turns = record.get("turns")
+    turns_text = f"{turns} turns" if isinstance(turns, int) \
+        and not isinstance(turns, bool) else "turns unknown"
+    seconds = record.get("duration_sec")
+    minutes_text = (f"{seconds / 60:.1f} min"
+                    if isinstance(seconds, (int, float))
+                    and not isinstance(seconds, bool) else "minutes unknown")
+    return (f"{record.get('status', '?')}: {record.get('reason', '?')} "
+            f"({turns_text}, {minutes_text}, {cost_text})")
+
+
+def _write_failure_record(
+    path: Path, *, project: str, task_id: str, contract_hash_value: str,
+    run_id: str, status: str, reason: str, seconds: float,
+    turns: "int | None", usage: "dict | None", cost: "float | None",
+    cost_estimated: bool, tool_events: "list[dict]",
+    secrets: "tuple[str, ...]",
+) -> Path:
+    """Build and atomically write one failure record (the same shape
+    and permissions as a stored review). Every session-derived string
+    — the reason and each tool call's detail — crosses the egress seam
+    before it is written."""
+    record = scrub_session_value({
+        "kind": _FAILURE_KIND,
+        "project": project,
+        "task_id": task_id,
+        "contract_hash": contract_hash_value,
+        "run_id": run_id,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+        "reason": reason,
+        "duration_sec": round(seconds, 1) if seconds is not None else None,
+        "turns": turns,
+        "usage": usage,
+        "cost_usd": cost,
+        "cost_estimated": cost_estimated if cost is not None else False,
+        "tool_calls": [
+            {"tool": str(event.get("tool") or "?"),
+             "detail": _tool_detail(event.get("args"))}
+            for event in tool_events[-_FAILURE_TOOL_CALLS:]
+        ],
+    }, secrets)
+    _store(path, record)
+    return path
+
+
+def load_failed_review(factory_root: Path | str, project: str,
+                       task: dict) -> "tuple[Path, dict] | None":
+    """The NEWEST failure record for ``task``'s current contract hash,
+    or None. The file's name is not trusted: its content must carry the
+    kind marker and match the task id and hash, and anything else is
+    skipped, never shown."""
+    try:
+        chash = contract_hash(task)
+        task_id = task.get("id")
+        if not isinstance(task_id, str):
+            return None
+        directory = review_dir(factory_root, project, task_id)
+    except Exception:  # noqa: BLE001 — advice, never a crash
+        return None
+    if not directory.is_dir():
+        return None
+    found: list[tuple[str, Path, dict]] = []
+    for entry in directory.glob(f"{chash}.*{_FAILURE_SUFFIX}"):
+        try:
+            data = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("kind") != _FAILURE_KIND:
+            continue
+        if data.get("task_id") != task_id \
+                or data.get("contract_hash") != chash:
+            continue
+        found.append((str(data.get("run_id") or ""), entry, data))
+    if not found:
+        return None
+    _, path, data = max(found, key=lambda item: item[0])
+    return path, data
+
+
 def _criterion_ids(task: dict) -> list[str]:
     return [item["id"] for item in task.get("acceptance") or []
             if isinstance(item, dict) and isinstance(item.get("id"), str)]
@@ -668,6 +815,8 @@ def approval_lines(factory_root: Path | str, project: str,
     try:
         chash = contract_hash(task)
         stored = load_stored_review(factory_root, project, task)
+        failed = (load_failed_review(factory_root, project, task)
+                  if stored.state != "current" else None)
     except Exception as exc:  # the review never blocks an approval
         return [f"  contract review (F-80): could not be read "
                 f"({_show(exc)[:200]}) — not shown."]
@@ -688,17 +837,32 @@ def approval_lines(factory_root: Path | str, project: str,
             f"yours{repaired}",
             *finding_lines(findings),
         ]
+    # F-118 AC-5: no review for THIS hash — the newest failure record
+    # for it is the owner's evidence of what the last attempt did.
+    failure_line = None
+    if failed is not None:
+        path, data = failed
+        failure_line = (
+            f"  contract review (F-80): the last review of this contract "
+            f"FAILED — {_show(_failure_summary(data))[:300]}; record: "
+            f"{path}. Run {command} again.")
     if stored.state == "stale":
-        return [
+        lines = [
             f"  contract review (F-80): the stored review is stale — it "
             f"covers an earlier contract (hash {_show(stored.detail)[:12]}), "
             f"not this one (hash {short}); not shown. Run {command} to "
             "review this contract."]
+        if failure_line:
+            lines.append(failure_line)
+        return lines
     if stored.state == "none":
-        return [
+        lines = [
             f"  contract review (F-80): no contract review for this "
             f"contract (hash {short}) — run {command} first if you want "
             "one."]
+        if failure_line:
+            lines.append(failure_line)
+        return lines
     return [
         f"  contract review (F-80): what the store holds for this contract "
         f"(hash {short}) is not a valid review "
@@ -866,6 +1030,54 @@ def review_contract(
 
     secrets = run_secrets(profile, config=config)
     repo_cfg = profile["repo"]
+    # F-118 AC-5: the review's tool calls, tapped live (the F-30 sink
+    # seam) and bounded to the last ten — the tail a failure record
+    # keeps, so an owner reading a dead review sees what it was doing.
+    tool_events: "deque[dict]" = deque(maxlen=_FAILURE_TOOL_CALLS)
+
+    def _tap(event: dict) -> None:
+        if isinstance(event, dict) and event.get("type") == "tool_call":
+            tool_events.append(event)
+
+    # One helper builds and writes the failure record, then returns the
+    # refusal: the LEGACY message verbatim (the shape the owner saw
+    # twice — F-108 pins its wording) with the record's path and stats
+    # appended. Every failed exit shares it.
+    def _fail(status: str, reason: str, message: str) -> ContractReviewError:
+        from factory.orchestrator import _attempt_cost_estimated
+
+        turns = _turns(record)
+        usage = _usage(record)
+        if repaired and repair_record is not None:
+            turns = _sum_turns(turns, _turns(repair_record))
+            usage = _sum_usage(usage, _usage(repair_record))
+        cost, estimated = _attempt_cost_estimated(
+            [r for r in (record, repair_record) if r is not None],
+            spec.provider_record(), config.prices)
+        # The session's OWN duration when it reported one (the abort
+        # fired inside it; the parent's measurement is the fallback —
+        # it also spans the prompt build and the parse).
+        duration = seconds
+        reported = getattr(record, "duration_ms", None)
+        if isinstance(reported, (int, float)) and not isinstance(
+                reported, bool) and reported >= 0:
+            duration = reported / 1000.0
+        path = _write_failure_record(
+            failure_path(factory_root, project, task_id, chash,
+                         work.run_id),
+            project=project, task_id=task_id,
+            contract_hash_value=chash, run_id=work.run_id,
+            status=status, reason=reason, seconds=duration,
+            turns=turns, usage=usage, cost=cost, cost_estimated=estimated,
+            tool_events=list(tool_events), secrets=secrets)
+        turns_text = (f"{turns} turns" if isinstance(turns, int)
+                      and not isinstance(turns, bool) else "turns unknown")
+        return ContractReviewError(
+            f"{message}; {turns_text}, {duration / 60:.1f} min, "
+            + (f"${cost:.2f}" + (" est." if estimated else "")
+               if cost is not None else "cost unknown")
+            + f"; failure record: {path}")
+
     # The run lease: the review creates a run dir, which only a lease
     # holder may (a concurrent run's reclaim would delete it mid-session),
     # and one session at a time per queue is the factory's rule.
@@ -901,6 +1113,7 @@ def review_contract(
                 system_prompt=SYSTEM_PROMPT,
                 srt_bin_path=srt_bin_path,
                 run_id=work.run_id, task_id=task_id,
+                trace_sink=_tap,
             )
             # F-108: the parse runs while the run — and the session's
             # scratch HOME, the only place the transcript a repair
@@ -942,6 +1155,7 @@ def review_contract(
                             srt_bin_path=srt_bin_path,
                             run_id=work.run_id, task_id=task_id,
                             resume=record.session_id,
+                            trace_sink=_tap,
                         )
                     except Exception as exc:  # noqa: BLE001 — clean refusal
                         repair_note = (
@@ -979,7 +1193,14 @@ def review_contract(
     if record.status != "completed":
         why = escape_approval_text(scrub_session_text(
             str(record.reason or "no reason given"), secrets))[:500]
-        raise ContractReviewError(
+        # F-118 AC-5: a failed session leaves its record — the wall
+        # clock's abort kept nothing at all before; turns, minutes,
+        # estimated cost and the last tool calls now survive it. The
+        # refusal keeps its F-108-pinned wording, with the record
+        # appended.
+        raise _fail(
+            record.status,
+            f"the session ended {record.status} ({why})",
             f"contract review failed: the session ended {record.status} "
             f"({why}) — nothing was stored")
     if parsed.error is not None:
@@ -988,7 +1209,9 @@ def review_contract(
         why = escape_approval_text(scrub_session_text(
             final_error, secrets))[:500]
         note = f"; {repair_note}" if repair_note is not None else ""
-        raise ContractReviewError(
+        raise _fail(
+            "parse_failure",
+            f"the session's output is not a valid review ({why}){note}",
             f"contract review failed: the session's output is not a valid "
             f"review ({why}){note} — nothing was stored")
     findings = scrub_session_value(parsed.findings, secrets)
@@ -1036,7 +1259,15 @@ def review_contract(
     # matches the stored contract_hash against the task's current hash
     # and calls a mismatch stale, never current.)
     if contract_hash(TaskQueue(queue_path).get(task_id)) != chash:
-        raise ContractReviewError(
+        # F-118 AC-5: the session ran and parsed, but the contract
+        # moved under it — its spend leaves a failure record too (a
+        # valid review is NOT stored for a hash the task no longer
+        # holds; that stays exactly as before).
+        raise _fail(
+            "contract_changed",
+            "the task's contract changed while the review ran (the "
+            "review covers the earlier contract); run it again for the "
+            "new contract",
             "contract review refused: the task's contract changed while "
             "the review ran (the review covers the earlier contract) — "
             "nothing was stored; run it again for the new contract")
