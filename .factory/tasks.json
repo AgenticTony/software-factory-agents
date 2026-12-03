@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-11-25T07:38:14Z",
+  "updated_at": "2026-12-03T12:25:58Z",
   "tasks": [
     {
       "id": "F-00",
@@ -3378,7 +3378,7 @@
       "source": "BUILD-ORDER.md#f-40--profile-declared-toolchain",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-05"
       ],
@@ -3447,7 +3447,10 @@
         "max_attempts": 3,
         "max_turns": 100,
         "wall_clock_min": 60
-      }
+      },
+      "acceptance_hash": "823277faff6b324382b24226d01f68c4e8b55fef56591069f6b78ec112c90436",
+      "approved_at": "2026-12-03T12:25:58Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-41",
@@ -3993,7 +3996,7 @@
       "source": "BUILD-ORDER.md#f-48--eval-parity-and-variance",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-16",
         "F-44"
@@ -4055,7 +4058,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "b562dd3dac6ba98c6161f508cd49c4c290db829aa7dd04fb5e9a5328952a1c18",
+      "approved_at": "2026-12-03T12:25:54Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-49",
@@ -4646,7 +4652,7 @@
       "source": "BUILD-ORDER.md#f-57--importer-robustness-per-task-tool-repair-turn-prose-eval",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-12",
         "F-49",
@@ -4701,7 +4707,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "57b7eaed338a275a5ed965c46a9d350e7fed9c247c18983ec4365ce3dd76736e",
+      "approved_at": "2026-12-03T12:25:54Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-58",
@@ -4709,7 +4718,7 @@
       "source": "BUILD-ORDER.md#f-58--linux-sandbox-host-on-ubuntu-2604-and-red-ci-guard",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-05",
         "F-51"
@@ -4771,7 +4780,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "711cf7357c1d3a610db9ef4d6d758ac6e652070452acb9464edcf5e81e1d388f",
+      "approved_at": "2026-12-03T12:25:55Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-59",
@@ -7874,7 +7886,7 @@
       "title": "The bench measures the implementer, not the bench",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "source": "BUILD-ORDER.md#f-110--the-bench-measures-the-implementer-not-the-bench",
       "depends_on": [
         "F-104"
@@ -7956,14 +7968,17 @@
           ".factory/BOOTSTRAP.md"
         ]
       },
-      "attempts": []
+      "attempts": [],
+      "acceptance_hash": "0838adcaa8b97aa6ff9867b69656b2a7c683132811b0f8197ee1eb5ac3d10b04",
+      "approved_at": "2026-12-03T12:25:56Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-117",
       "title": "A spent run stops early and its PR says what is true",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "source": "BUILD-ORDER.md#f-117--a-spent-run-stops-early-and-its-pr-says-what-is-true",
       "depends_on": [
         "F-110"
@@ -8008,7 +8023,10 @@
         "max_turns": 60,
         "wall_clock_min": 90
       },
-      "attempts": []
+      "attempts": [],
+      "acceptance_hash": "07e5520ee8623398edeec00d65c808b9eaf4e0a8906fdb34ea09bed7097c810f",
+      "approved_at": "2026-12-03T12:25:57Z",
+      "approved_by": "Anthony"
     }
   ]
 }
