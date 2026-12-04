@@ -536,6 +536,12 @@ paths:
     # fake and the failing contract-review seat those verdicts rest on.
     - "tests/test_f118.py"
     - "tests/_support/f118.py"
+    # F-53: the phase-extraction contract tests judge the driver shape
+    # (the five phases over ctx + run state, no nested function, the
+    # 150-line ratchet with the six owner-approved ceilings) and the
+    # no-test-file-changed rule — the guards that keep the extraction
+    # pure. Same precedent, protected from the day they exist.
+    - "tests/test_f53.py"
     # F-40: the toolchain contract tests judge the home fence — which
     # profile entries may open what under $HOME. They are the evidence
     # that a listed tool opens its install and nothing else, so a

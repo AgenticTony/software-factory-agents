@@ -5159,82 +5159,1097 @@ def _build_on_remote_default(work: RunDir, remote: str, default_branch: str) -> 
     hardened_git(work.root, "checkout", "-q", "--detach", "FETCH_HEAD")
 
 
-def _run_task(ctx: _Ctx, slice_: dict | None,
-              ci_fix: CIFixSeed | None = None) -> RunResult:
-    profile, queue, task_id = ctx.profile, ctx.queue, ctx.task_id
-    project = profile["name"]
-    repo_cfg = profile["repo"]
-    default_branch = repo_cfg["default_branch"]
-    source = Path(repo_cfg["path"]).expanduser()
-    task = queue.get(task_id)
-    slice_id = slice_["id"] if slice_ else task_id
-    budget = task["budget"]
-    max_attempts = budget["max_attempts"]
-    # The one budget filter (factory.state.attempt_budget_used): same-slice
-    # attempts, not aborted, not session-less sweep escalations (round-5
-    # finding 1), and only those at or after the latest reset marker — an
-    # owner-granted reset (factory recover --reset-attempts) restores the
-    # budget without deleting any attempt record.
-    used = attempt_budget_used(task, slice_id)
-    versions = prompt_versions(profile, reviewers=ctx.config.reviewers)
-    log = ProgressLog.for_task(ctx.factory_root, project, task_id)
+@dataclass
+class _RunState:
+    """One ``_run_task`` invocation's mutable state (F-53).
+
+    Every value that crosses a phase boundary lives here: the run-scoped
+    convergence/guard/CI state across rounds, and the per-round state
+    the phases hand one another (reset by :func:`_round_reset`). The
+    pre-round shapes ``reports``/``extra_findings`` default to the same
+    empties the entry refusals record against (F-118): a refusal before
+    any round ran must find the same all-``None`` report dict the
+    reason builder reads mid-round.
+    """
+
+    ctx: "_Ctx"
+    slice_: "dict | None" = None
+    ci_fix: "CIFixSeed | None" = None
+    profile: dict = field(default_factory=dict)
+    queue: "Any" = None
+    task_id: str = ""
+
+    # -- derived once, in _phase_prepare -------------------------------
+    project: str = ""
+    repo_cfg: dict = field(default_factory=dict)
+    default_branch: str = ""
+    source: Path = field(default_factory=Path)
+    task: dict = field(default_factory=dict)
+    slice_id: str = ""
+    budget: dict = field(default_factory=dict)
+    max_attempts: int = 0
+    used: int = 0
+    versions: dict = field(default_factory=dict)
+    log: "Any" = None
     # F-118 R2-A2: the reason of the attempt THIS run records — stamped
     # onto every result the run returns (None until an attempt lands,
     # and for every outcome that records none: the peak-window stops, a
     # concurrency wait). An older run's reason must never print as this
     # run's, so the CLI line reads the RESULT, never the queue.
-    last_reason: dict = {"v": None}
+    last_reason: "str | None" = None
+    protected: list = field(default_factory=list)
+    implementer_system: str = ""
+    reviewer_system: str = ""
+    reviewer_systems: list = field(default_factory=list)
+    reviewer_roles: list = field(default_factory=list)
+    verifier_system: str = ""
+    session_seconds: float = 0.0
+    toolkit_implementer: "Any" = None
+    toolkit_reviewer: "Any" = None
+    provider_record: dict = field(default_factory=dict)
 
-    def _result(outcome: str, tid: "str | None" = None, **kw) -> RunResult:
-        result = RunResult(outcome, tid if tid is not None else task_id,
-                           **kw)
-        result.reason = last_reason["v"]
-        return result
+    # -- the run's clone, secrets and trace ----------------------------
+    work: "Any" = None
+    egress_secrets: tuple = ()
+    trace: "Any" = None
+    branch: "Any" = None
+    created: frozenset = frozenset()
+    base_sha: "Any" = None
+    reports_dir: "Any" = None
+    declared_deps: bool = False
+    setup_command: "str | None" = None
+    setup_runner: "Any" = None
+    # F-92 AC-2: _keep_work's replaced class, handed to the attempt
+    # record it returns into (see attempt_record).
+    kept_original: dict = field(default_factory=dict)
+
+    # -- run-scoped state across rounds --------------------------------
+    prior: dict = field(default_factory=dict)
+    raised: list = field(default_factory=list)
+    last_reviewed: "Any" = None
+    last_valid_l2: "dict | None" = None
+    sibling_pool: dict = field(default_factory=dict)
+    prev_findings: "list[str] | None" = None
+    final_repeats_left: int = 0
+    final_pending: bool = False
+    scope_repeats: dict = field(default_factory=dict)
+    guard_strikes: dict = field(default_factory=dict)
+    guard_retried: bool = False
+    guard_pending: bool = False
+    arbiter_used: bool = False
+    arbiter_rulings: "list | None" = None
+    round_no: int = 0
+    ci_pr_url: "Any" = None
+    ci_pushed_sha: "Any" = None
+    ci_rerun_heads: set = field(default_factory=set)
+    ci_fix_findings: "list[str] | None" = None
+    kept: "dict | None" = None
+
+    # -- per-round state (reset by _round_reset) ------------------------
+    impl_window: float = 0.0
+    round_wip: "str | None" = None
+    round_lint_repair: "dict | None" = None
+    round_attempt_landed: bool = False
+    guard_repeated: bool = False
+    arbiter_fix: bool = False
+    attempt_no: int = 0
+    started: str = ""
+    records: list = field(default_factory=list)
+    reports: dict = field(default_factory=lambda: {"L0": None, "L1": None,
+                                                   "L2": None})
+    extra_findings: list = field(default_factory=list)
+    l0: "Any" = None
+    l1: "Any" = None
+    l2: "Any" = None
+    head_sha: "Any" = None
+    changed: list = field(default_factory=list)
+    path: "Path | None" = None
+    pushed: bool = False
+    opened: bool = False
+    round_keys: list = field(default_factory=list)
+    reviewed: bool = False
+    delta: "str | None" = None
+    delta_files: "frozenset | None" = None
+    final_field: "dict | None" = None
+    final_exhausted: bool = False
+    impl: "Any" = None
+    findings: list = field(default_factory=list)
+    passed: bool = False
+    followup_out: "Any" = None
+    # The round's gate clone: created by the driver before _phase_gates
+    # and rebound ONLY after the previous clone was cleaned (the lint
+    # repair's second L0), so the driver's finally always owns the
+    # CURRENT clone — a pass that dies never leaks one.
+    clean: "Any" = None
+    runner: "Any" = None
+
+
+# F-30: the attempt every trace event of this round is stamped with,
+# and the attempt outcome mapped to --follow's terminal marker.
+_RUN_END = {"pass": "published", "fail": "failed",
+            "escalated": "failed", "aborted": "aborted"}
+
+
+def _result(st: _RunState, outcome: str, tid: "str | None" = None,
+            **kw) -> RunResult:
+    result = RunResult(outcome, tid if tid is not None else st.task_id,
+                       **kw)
+    result.reason = st.last_reason
+    return result
+
+
+def attempt_record(ctx: _Ctx, st: _RunState, attempt_no, started, outcome,
+                   records, report_path, **extra):
+    # F-83 AC-1: per-seat turns, and ``turns`` is the
+    # IMPLEMENTER's count — the number budget.max_turns bounds.
+    # The wo21 140cfb pass recorded 92 (60 implementer + 29
+    # reviewers + 3 verifier) against an 80-turn implementer
+    # budget and looked nearly spent; per-seat sums end that.
+    turns_by_seat = _turns_by_seat(records)
+    record = {
+        "run_id": st.work.run_id,
+        "slice_id": st.slice_id,
+        "started": started,
+        "ended": now_iso(),
+        "outcome": outcome,
+        "rounds": attempt_no,
+        # F-64 AC-1: session-REPORTED telemetry, validated the
+        # importer's way (_session_turns: a forged non-int,
+        # negative or bool count renders as nothing, never raw) —
+        # never budget arithmetic; caps are the parent's.
+        # F-83 AC-1: the implementer's alone (see turns_by_seat).
+        "turns": turns_by_seat.get("implementer", 0),
+        "turns_by_seat": turns_by_seat,
+        "input_tokens": sum(_tokens(r, "input_tokens") for r in records),
+        "output_tokens": sum(_tokens(r, "output_tokens") for r in records),
+        "prompt_versions": dict(st.versions),
+        # F-22 AC-8: what the round's sessions actually loaded,
+        # name@content-hash, off the session records themselves.
+        "skills": sorted({
+            skill
+            for record in records if record is not None
+            for skill in (record.skills or [])
+        }),
+        # F-42 AC-5: Bash calls this round's sessions made with
+        # dangerouslyDisableSandbox, denied by the PreToolUse hook
+        # — summed off the session records so repeated bypass
+        # attempts count on the attempt, not only in the trace.
+        "sandbox_bypass_denials": sum(
+            getattr(r, "sandbox_bypass_denials", 0) or 0
+            for r in records if r is not None
+        ),
+        # F-84 AC-3: WebSearch calls and undeclared install
+        # commands this round's sessions had refused by the
+        # egress hooks — the same accounting as the bypass
+        # denials, so a refused install is a visible fact, not a
+        # mysterious network error.
+        "egress_denials": sum(
+            getattr(r, "egress_denials", 0) or 0
+            for r in records if r is not None
+        ),
+        # F-59 AC-4: the attempt's provider record — from the
+        # PARENT's resolver, never a session's claim — and the
+        # summed session-reported usage (validated; unknown
+        # counts stay unknown). Never a credential.
+        "provider": st.provider_record,
+    }
+    usage = _attempt_usage(records)
+    if usage is not None:
+        record["token_usage"] = usage
+    # R1-5: the per-(kind, model) breakdown — a reviewer on
+    # another provider or model is never priced under the
+    # implementer's kind+model.
+    record["provider_usage"] = _attempt_provider_usage(
+        records, st.provider_record)
+    # F-83 AC-2/F-118 AC-4: the sessions' cost total — unknown
+    # (absent) when any session reported none and nothing
+    # estimateable took its place, whatever the outcome; a
+    # session-less attempt (records=[]) records no cost at all.
+    # An estimated part (a wall-clock abort's observed usage,
+    # priced from the registry's table) marks the attempt.
+    if records:
+        cost, estimated = _attempt_cost_estimated(
+            records, st.provider_record, ctx.config.prices)
+        record["cost_usd"] = cost
+        if estimated:
+            record["cost_estimated"] = True
+    models = [f"{r.seat}={r.model}" for r in records if r and r.model]
+    if models:
+        record["model"] = " ".join(models)
+    if report_path:
+        record["validator_report"] = str(report_path)
+    if st.round_lint_repair is not None:
+        # F-86 AC-3: the round's one mechanical-gate repair —
+        # which commands triggered it, the turns it spent
+        # (counted in turns/turns_by_seat above like any
+        # implementer session) and whether the second full L0
+        # passed.
+        record["lint_repair"] = st.round_lint_repair
+    record.update({k: v for k, v in extra.items() if v is not None})
+    # F-118 AC-1: every non-pass attempt carries its reason —
+    # one line from the record that decided the outcome (the
+    # failing gate's finding, the session that ended, or the
+    # escalation's class and note), built by the ONE reason
+    # builder off the SAME numbered-finding lines the progress
+    # log's entry holds.
+    if outcome != "pass":
+        record["reason"] = _attempt_reason(
+            outcome, record.get("escalation"), record.get("note"),
+            records, st.reports, st.extra_findings, st.egress_secrets)
+    # F-92 AC-2: the class the run escalated on, when keeping its
+    # work replaced it. Parent state only — _keep_work set it on
+    # THIS call's replacement; it is consumed here, once, and only
+    # onto the replaced class's attempt (never a session field:
+    # nothing a session writes reaches ``kept_original``).
+    original = st.kept_original.pop("escalation", None)
+    if (original and record.get("escalation") in KEEP_WORK_REPLACED
+            and original != record.get("escalation")):
+        record["original_escalation"] = original
+    return record
+
+
+def _keep_work(ctx: _Ctx, st: _RunState,
+               escalation: str, note: str) -> "tuple[str | None, str, str]":
+    """F-72 AC-3: keep the run's work as an escalation DRAFT PR.
+
+    The existing publish path, never a second one — check_pr_text,
+    check_push_content over the branch's WHOLE history (a seat
+    token in ANY commit refuses the push), push_branch, then the
+    PR seam with draft + the escalation label. Never for the
+    classes in :data:`_ESCALATION_PR_NEVER`, and only when the
+    run branch holds at least one commit beyond the base (a
+    session produced work). The clone outlives this call: the
+    run's own finally cleans it, AFTER the push.
+
+    R1-F2: while the run's net diff still carries a guarded hit
+    that was not adjudicated as a REPEAT (``guard_pending`` and
+    not ``guard_repeated``), NOTHING is pushed under any class —
+    the push would publish exactly the content the guard refused,
+    whether masked behind exhaustion or wearing the guarded class
+    without the strike count ever having spoken. The repeated-
+    strike guarded escalation still keeps its work: the class
+    names the content, and the owner's answer depends on seeing
+    it. R1-F3: a run that converted a guarded strike squashes
+    its history onto the base before pushing, exactly as the
+    validated publish does — a reverted guarded change leaves no
+    trace in ANY pushed history. R1-F4: the moment the PR exists,
+    its links land on disk — a later failure can record the
+    attempt around an already-durable link, never orphan a
+    pushed PR.
+
+    Returns:
+        ``(pr_url | None, escalation, note)`` — the escalation and
+        note REPLACED with ``publish_refused``/``pr_create_failed``
+        (the original in the note) when the fence or gh refused,
+        so the attempt records what actually happened.
+    """
+    st.kept_original.clear()
+    # F-75 / R1-S1: once this run has PUBLISHED a PR, EVERY
+    # later escalation — including the NEVER classes — keeps
+    # THAT PR, converted to a draft: a red-CI PR must never sit
+    # ready-for-review while the task parks, whatever the class.
+    # The NEVER classes still push nothing new; the existing PR
+    # only gets drafted.
+    if st.ci_pr_url is not None:
+        kept_note = (
+            note + f" — the run's PR {st.ci_pr_url} was converted to "
+            "a draft and kept (its CI is red; the last validated "
+            "head stays on the branch)"
+        )
+        try:
+            gh_pr_draft(st.ci_pr_url)
+        except PublishError as exc:
+            kept_note += f" (converting it to a draft failed: {exc})"
+        return st.ci_pr_url, escalation, kept_note
+    if escalation in _ESCALATION_PR_NEVER:
+        return None, escalation, note
+    if st.guard_pending and not st.guard_repeated:
+        return None, escalation, (
+            note + " — nothing was pushed: the run's diff still "
+            "carries a guarded change that was never adjudicated "
+            "as a repeat (F-72 R1-F2)")
+    try:
+        count = int(_git_out(st.work.root, "rev-list", "--count",
+                             f"{st.base_sha}..refs/heads/{st.branch}"))
+    except Exception:  # noqa: BLE001 — no branch/no objects: no work
+        count = 0
+    if count <= 0:
+        return None, escalation, note
+    return _keep_work_pr(ctx, st, escalation, note)
+
+
+def _keep_work_pr(ctx: _Ctx, st: _RunState,
+                  escalation: str, note: str) -> "tuple[str | None, str, str]":
+    """_keep_work's push half: the identity repair, the squashed
+    single-commit snapshot, the fences, the push and the draft PR —
+    the part that can refuse (F-72 R2-1/R2-F1 guards, the fences,
+    gh), each refusal replacing the class as _keep_work documents."""
+    queue, task_id = st.queue, st.task_id
+    live = queue.get(task_id)
+    old_links = dict(live.get("links") or {})
+    pushed_branch: str | None = None
+    try:
+        head = _git_out(st.work.root, "rev-parse", "--verify",
+                        f"refs/heads/{st.branch}")
+        # F-73 AC-2: the same identity rule on the escalation
+        # push. The single-commit snapshot below already
+        # re-attributes the whole range (parent-built under the
+        # factory identity); this names what the round's history
+        # carried, so the attempt record says it.
+        foreign = _foreign_identities(st.work, st.base_sha, head)
+        if foreign:
+            st.trace.append({"type": "identity_repair",
+                             "at": "escalation",
+                             "foreign": [_esc(st, f) for f in foreign]})
+            note = (note + " — foreign identities in the round's "
+                    "history (" + "; ".join(_esc(st, f) for f in foreign)
+                    + ") were re-attributed by the single-commit "
+                    "snapshot (F-73)")
+        # R1-F3 + R2-F1 part 2: the escalation PR pushes ONE
+        # commit on the base (tree asserted equal) whose message
+        # carries [skip ci] — no runner sees the content until
+        # the owner's accept releases a clean commit (guard 2).
+        # F-117 AC-2: the message follows the same rule the body
+        # does — "until recover --accept" only for the classes
+        # accept answers; every other class says accept does not
+        # apply, so the commit log never promises a command that
+        # would refuse.
+        accept_class = escalation in ACCEPT_RECOVERY_ESCALATIONS
+        head = _squash_round_history(
+            st.work, st.branch, st.base_sha, head,
+            f"{task_id}: escalation snapshot (CI suppressed "
+            + ("until recover --accept" if accept_class
+               else "; accept does not apply")
+            + ") [skip ci]")
+        # R2-1: an escalation PR never carries CI/runner config
+        # — the base scan (guard 1) cannot see workflows the
+        # BRANCH adds or edits, and [skip ci] does not suppress
+        # pull_request_review on same-repo PRs (secrets-bearing).
+        # Any diff base..squashed-head touching a path under
+        # .github/ refuses the push, the offending paths named.
+        gh_paths = sorted({
+            path
+            for change in diff_name_status(st.work.root, st.base_sha, head)
+            for path in (change.path, change.old_path)
+            if path and (path == ".github" or path.startswith(".github/"))
+        })
+        if gh_paths:
+            st.kept_original["escalation"] = escalation
+            return None, "publish_refused", (
+                "the escalation PR was refused and nothing was "
+                "pushed — the diff touches CI/runner config "
+                f"({', '.join(gh_paths)}), which an escalation PR "
+                "never carries (F-72 R2-1; [skip ci] does not "
+                "suppress pull_request_review workflows); the "
+                f"original escalation was {escalation}: {note}"
+            )
+        # R2-F1 guard 1: refuse where [skip ci] does not protect.
+        unsafe = _unsafe_workflow_triggers(st.work.root, st.base_sha)
+        if unsafe:
+            st.kept_original["escalation"] = escalation
+            return None, "publish_refused", (
+                "the escalation PR was refused and nothing was "
+                "pushed — the base's workflows trigger "
+                f"{', '.join(unsafe)}, which [skip ci] does not "
+                "suppress and which can run with secrets (F-72 "
+                f"R2-F1 guard 1); the original escalation was "
+                f"{escalation}: {note}"
+            )
+        pr_title = (f"{ESCALATION_TITLE_PREFIX} {task_id}: "
+                    f"{live.get('title', '')}")
+        pushed_tree = _git_out(
+            st.work.root, "rev-parse", "--verify", f"{head}^{{tree}}")
+        for tail in (_PR_OUTPUT_TAIL, 200, 0):
+            body = _escalation_pr_body(
+                live, escalation, note, reports_dir=st.reports_dir,
+                run_id=st.work.run_id, pushed_tree=pushed_tree,
+                secrets=(*st.egress_secrets,), tail=tail)
+            if len(body) <= _PR_BODY_LIMIT:
+                break
+        else:
+            body = body[:_PR_BODY_LIMIT - 200] + (
+                "\n\n[… body truncated at GitHub's limit …]\n")
+        check_pr_text(pr_title, body, secrets=(*st.egress_secrets,))
+        check_push_content(st.work.root, st.base_sha, head,
+                           secrets=(*st.egress_secrets,))
+        push_branch(st.work.root, st.repo_cfg["remote"], st.branch, sha=head,
+                    created=st.created, default_branch=st.default_branch)
+        pushed_branch = st.branch
+        url = ctx.open_pr(PullRequest(
+            remote=st.repo_cfg["remote"], base=st.default_branch,
+            head=st.branch, title=pr_title, body=body, draft=True,
+            label=ESCALATION_PR_LABEL,
+        ))
+        # R1-F4: the links are durable the moment the PR exists —
+        # anything failing after this records around them. A
+        # superseded draft PR from an earlier park is closed
+        # best-effort AFTER the new link lands (R1-F7).
+        live = queue.get(task_id)
+        live["links"] = {**(live.get("links") or {}), "pr": url,
+                         "branch": st.branch, "escalation_pr": True}
+        queue.save()
+        _close_superseded_escalation(
+            queue, task_id, old_links, st.log, run_id=st.work.run_id)
+        return url, escalation, note
+    except (PushRefused, PRBodyError) as exc:
+        st.kept_original["escalation"] = escalation
+        return None, "publish_refused", (
+            f"the escalation PR was refused and nothing was pushed "
+            f"({exc}); the original escalation was {escalation}: "
+            f"{note}"
+        )
+    except PublishError as exc:
+        st.kept_original["escalation"] = escalation
+        if pushed_branch is not None:
+            # F-92 AC-2: the branch IS on the remote — record it,
+            # so the owner (and the redraft echo) can find the
+            # work the failed PR would have carried. No PR link
+            # is invented: the task holds none.
+            live = queue.get(task_id)
+            live["links"] = {**(live.get("links") or {}),
+                             "branch": pushed_branch}
+            queue.save()
+        return None, "pr_create_failed", (
+            f"the escalation PR could not be opened ({exc}); the "
+            f"original escalation was {escalation}: {note}"
+            + (f" — the work is on the pushed branch {pushed_branch}"
+               if pushed_branch is not None else "")
+        )
+
+
+def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
+                        parse_error, spend):
+    """F-85 AC-1: ONE follow-up turn on the SAME session that
+    produced an unparseable verdict — the SDK's resume (same
+    session id, same transcript: the seat keeps its context and
+    re-emits, it does not re-read the diff), carrying the parse
+    error, the verdict schema and "re-emit the verdict only; do
+    not change any finding".
+
+    Only a COMPLETED session with a resumable id qualifies — a
+    dead session has nothing to repair, and the full re-run is
+    the only recovery. The turn runs at the fixed
+    :data:`REPAIR_TURN_CAP` inside the same wall-clock fit a
+    re-run would get (recomputed; a window that cannot fit a
+    repair cannot fit the re-run either, and the re-run names
+    the refusal).
+
+    Returns the repair's record when it is the seat's verdict
+    (parsed and, per AC-2, not a shrink of what the malformed
+    text carried — :func:`_repair_verdict_usable`), OR when it
+    died on quota (the caller aborts on it like any recovery
+    record); ``None`` when no repair ran or it fell back — then
+    today's full re-run decides. A repair turn can never fail
+    the round by itself: a raising runner is traced and treated
+    as a fallback."""
+    if session.status != "completed" or not session.session_id:
+        return None
+    fit = _retry_budget(st.budget, st.session_seconds)
+    if fit.refusal is not None:
+        return None  # no window for any recovery; the re-run names it
+    # The seat's OWN settings: the repair must resume in the HOME
+    # that holds the session's transcript — the fan-out seat's
+    # scratch the orchestrator asked it to keep.
+    seat_settings = fanout_seat_settings(
+        run_settings_base(st.clean.root, ctx.factory_root),
+        "reviewer", seat_no)
+    t0 = time.monotonic()
+    try:
+        record = ctx.session_runner(
+            "reviewer", _repair_reviewer_prompt(parse_error),
+            st.clean.root, st.profile,
+            factory_root=ctx.factory_root,
+            settings_path=seat_settings,
+            resume=session.session_id,
+            max_turns=REPAIR_TURN_CAP, timeout_min=fit.wall,
+            protected=st.protected,
+            # F-94: the seat's own lens; F-100: its own role.
+            system_prompt=st.reviewer_systems[seat_no - 1],
+            role=st.reviewer_roles[seat_no - 1], config=ctx.config,
+            srt_bin_path=ctx.srt_bin_path,
+            run_id=st.work.run_id, task_id=st.task_id,
+            trace_sink=st.trace.append, toolkit=st.toolkit_reviewer,
+            declared_dependencies=st.declared_deps,
+        )
+    except Exception as exc:  # noqa: BLE001 — never fails the round
+        st.trace.append({
+            "type": "reviewer_repair", "seat": "reviewer",
+            "seat_no": seat_no, "status": "error",
+            "reason": f"{type(exc).__name__}: {exc}"[:300],
+            "original_status": session.status,
+            "original_reason": parse_error,
+            "outcome": "fell_back",
+        })
+        return None
+    st.session_seconds += time.monotonic() - t0
+    st.records.append(record)
+    spend.add(record)
+    _log_vents(st.log, record, "reviewer", st.work.run_id, st.task_id,
+               st.egress_secrets)
+    st.trace.session_end(record, "reviewer")
+    if _is_quota(record):
+        st.trace.append({
+            "type": "reviewer_repair", "seat": "reviewer",
+            "seat_no": seat_no, "status": record.status,
+            "reason": record.reason,
+            "original_status": session.status,
+            "original_reason": parse_error, "outcome": "quota",
+        })
+        return record
+    usable, shrunk = False, False
+    if record.status == "completed":
+        report = parse_verdict(record.result)
+        if report.parse_error is None:
+            usable, shrunk = _repair_verdict_usable(
+                session.result or "", report)
+    st.trace.append({
+        "type": "reviewer_repair", "seat": "reviewer",
+        "seat_no": seat_no, "status": record.status,
+        "reason": record.reason,
+        "original_status": session.status,
+        "original_reason": parse_error,
+        "outcome": "used" if usable else "fell_back",
+        "shrunk": shrunk,
+    })
+    return record if usable else None
+
+
+def _rerun_review_seat(ctx: _Ctx, st: _RunState, prompt, spend,
+                       retry_records, outcomes, seat_no, session,
+                       parse_error):
+    """ONE retry of one reviewer seat whose verdict failed to
+    parse (PR #90 round 2): the same prompt through the same
+    fan-out machinery. :func:`factory.l2.parse_reviews_with_retry`
+    drives it and decides whether the retry's verdict is used; a
+    still-invalid retry keeps the fail-closed union FAIL.
+
+    F-85 (2026-11-15, runs 140cfb/f49bb7): a COMPLETED seat gets
+    ONE repair turn on its own session first
+    (:func:`_repair_review_seat`) — a formatting slip costs one
+    turn, not a 13-turn re-run. The repair IS the returned
+    record when usable (or quota-dead: the caller aborts); a
+    repair that falls back changes nothing here — the full
+    re-run below runs exactly as before, counted against the
+    same one-retry-per-seat budget.
+
+    Budget-fitted (round 3; F-64 fixed-cap): the re-run runs at
+    the parent-granted :data:`REVIEWER_TURN_CAP` and is REFUSED
+    — ``None``, counted as no retry — only when the wall clock
+    (:func:`_retry_budget`, recomputed from parent-measured
+    time, and shrunk by any repair that ran) cannot fit one; the
+    refusal's budget is named in ``outcomes`` for the seat's
+    note. A re-run that dies on quota is not a refusal: its
+    record lands in ``retry_records`` (and the caller aborts the
+    attempt exactly like the fan-out's own quota branch — one
+    shared path, :func:`_quota_exhausted` below). The re-run's
+    fan-out runs under its OWN settings base (``-retry<n>``):
+    the seats' originals are kept alive for repairs, and a
+    re-run must never run inside the HOME of the session whose
+    verdict it is re-producing.
+
+    The retry's session is recorded like any reviewer seat —
+    records, spend, vents, trace — plus its own
+    ``reviewer_retry`` trace event naming the role, the 1-based
+    seat number and the original failure (the attempt record is
+    schema-locked, so the trace is the retry's ledger)."""
+    repair = _repair_review_seat(ctx, st, seat_no, session, parse_error,
+                                 spend)
+    if repair is not None:
+        # The repair's verdict is the seat's — or it died on
+        # quota and the caller aborts on this record. Its usage
+        # already rode records/spend (AC-3).
+        retry_records.append(repair)
+        outcomes[seat_no] = {"repair": repair}
+        return repair
+    fit = _retry_budget(st.budget, st.session_seconds)
+    if fit.refusal is not None:
+        outcomes[seat_no] = {"refused": fit.refusal}
+        return None
+    retry_turns, retry_wall = fit.turns, fit.wall
+    base = run_settings_base(st.clean.root, ctx.factory_root)
+    t0 = time.monotonic()
+    record = complete_records(run_sessions_parallel(
+        [("reviewer", prompt)], st.clean.root, st.profile,
+        runner=ctx.session_runner, factory_root=ctx.factory_root,
+        config=ctx.config,
+        settings_path=base.with_name(
+            base.name + f"-retry{seat_no}"),
+        max_turns=retry_turns, timeout_min=retry_wall,
+        protected=st.protected,
+        # F-94: a fresh retry of seat N keeps seat N's lens.
+        system_prompt=st.reviewer_systems[seat_no - 1],
+        # F-100: …and seat N's registry role.
+        seat_roles=[st.reviewer_roles[seat_no - 1]],
+        srt_bin_path=ctx.srt_bin_path,
+        run_id=st.work.run_id, task_id=st.task_id,
+        trace_sink=st.trace.append, toolkit=st.toolkit_reviewer,
+        declared_dependencies=st.declared_deps,
+    ))[0]
+    st.session_seconds += time.monotonic() - t0
+    retry_records.append(record)
+    outcomes[seat_no] = {"retry": record}
+    st.records.append(record)
+    spend.add(record)
+    _log_vents(st.log, record, "reviewer", st.work.run_id, st.task_id,
+               st.egress_secrets)
+    st.trace.session_end(record, "reviewer")
+    st.trace.append({
+        "type": "reviewer_retry",
+        "seat": "reviewer",
+        "seat_no": seat_no,
+        "status": record.status,
+        "reason": record.reason,
+        "original_status": session.status,
+        "original_reason": session.reason or parse_error,
+    })
+    return record
+
+
+def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
+    """The quota abort the fan-out's own sessions take (task
+    back to ready, no attempt burned) — and, since PR #90
+    round 3, the path a QUOTA-HITTING RETRY takes too: a re-run
+    that dies on quota must abort like the fan-out, not void
+    the round as invalid_verdict_json and burn an attempt. One
+    path for the round review, the final review and their
+    retries.
+
+    F-118 AC-3: the attempt links a stored report like every
+    other session-bearing attempt — with gate content when the
+    gates ran, else a ``stopped`` entry naming the seat the
+    quota killed."""
+    quota_path: "Path | None" = None
+    with contextlib.suppress(Exception):
+        quota_stopped = None
+        if all(st.reports.get(_layer) is None
+               for _layer in ("L0", "L1", "L2")):
+            quota_stopped = _stopped_entry(
+                seat=getattr(quota_record, "seat", None),
+                status=getattr(quota_record, "status", None),
+                reason=f"quota: {quota_record.reason or ''}",
+                secrets=(*st.egress_secrets,))
+        quota_path = _store(
+            st.reports_dir, st.work.run_id, st.attempt_no, st.reports,
+            judged_tree=_judged_tree(st.work.root, st.head_sha),
+            stopped=quota_stopped)
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "aborted", st.records,
+        quota_path,
+        escalation="quota_exhausted", note=quota_record.reason,
+    )
+    finish(ctx, st, attempt,
+           _abort_requeue_status(st.queue.get(st.task_id)),
+           [f"1. quota: {quota_record.reason}"])
+    return _result(st, "quota_exhausted", st.task_id,
+                   escalation="quota_exhausted", reports=st.reports)
+
+
+def _collect_verdicts(ctx: _Ctx, st: _RunState, reviews, prompt, spend,
+                      label):
+    """The fan-out collection BOTH reviews run (round 4 finding
+    5: one block, not two copies): parse the seats with one
+    budget-fitted, quota-stopping re-run each; abort the attempt
+    (returning the RunResult) when a re-run hit quota; else
+    return the per-seat verdicts with the notes appended — one
+    note per STILL-INVALID seat, naming the original failure,
+    whether a re-run happened or was refused (and by which
+    budget), and the re-run's outcome."""
+    retry_records: list = []
+    outcomes: dict[int, dict] = {}
+
+    def rerun(seat_no, session, parse_error):
+        return _rerun_review_seat(
+            ctx, st, prompt, spend, retry_records, outcomes,
+            seat_no, session, parse_error)
+
+    verdicts, _ = parse_reviews_with_retry(
+        reviews, rerun, stop=_is_quota)
+    quota = next(
+        (r for r in retry_records if _is_quota(r)), None
+    )
+    if quota is not None:
+        return [], _quota_exhausted(ctx, st, quota)
+    for seat_no, (session, verdict) in enumerate(
+            zip(reviews, verdicts), start=1):
+        if verdict.parse_error is None:
+            continue  # valid, or rescued by its re-run: no note
+        outcome = outcomes.get(seat_no)
+        if session.status == "completed" and not outcome:
+            # Chose: a seat whose session completed (unparseable
+            # output) with no re-run offered stays silent — in
+            # the round every invalid seat IS offered one, so
+            # this arm is the helper-without-a-rerun case.
+            continue
+        original = (
+            f"session {session.status} ({session.reason})"
+            if session.status != "completed"
+            else "unparseable verdict output"
+        )
+        retry = (outcome or {}).get("retry")
+        if retry is not None:
+            reran = (f"re-run ended: session {retry.status} "
+                     f"({retry.reason})")
+        elif outcome and "refused" in outcome:
+            reran = f"re-run refused: {outcome['refused']}"
+        else:
+            reran = "no re-run offered"
+        st.extra_findings.append(
+            f"[L2 {label} seat {seat_no}] {original}; {reran}")
+    return verdicts, None
+
+
+def _collect_vote(ctx: _Ctx, st: _RunState, session, findings, spend,
+                  ordinal=1):
+    """F-85 AC-1 for the verifier seat: parse the vote, and when
+    the session COMPLETED but the vote failed to parse, ONE
+    follow-up turn on the SAME session (the SDK's resume — the
+    verifier keeps the diff it already read) carrying the parse
+    error, the vote schema and "re-emit the vote only; do not
+    change any vote".
+
+    ``ordinal`` is the session's 1-based global fan-out ordinal
+    (F-96 round-2 finding 1): the repair resumes in exactly the
+    ``-vN`` settings whose ``-vN-scratch`` HOME holds this
+    session's transcript — resuming in the base run settings
+    would land in a HOME the session never wrote, and the
+    repair would die under the real runner.
+
+    A repaired vote that parses and changes no ``(id, keep)``
+    mark the malformed text carried (:func:`_repair_vote_usable`)
+    IS the vote; anything else — prose, a dead repair session, a
+    changed vote, no wall clock left, no resumable id — is
+    today's outcome exactly: an invalid vote keeps THIS
+    finding (the other findings' votes stand), and
+    :attr:`L2Report.verifier_error` names the failed sessions.
+    There is no verifier re-run to fall back to (there never
+    was one).
+
+    Returns ``(vote, repair_record)`` — the repair's record only
+    when it died on quota, so the caller aborts the attempt on
+    it exactly like the verifier's own quota branch."""
+    vote = parse_verifier_vote(
+        session.result if session.status == "completed"
+        else None, findings)
+    error = vote.error
+    if (error is None or session.status != "completed"
+            or not session.session_id):
+        return vote, None
+    remaining = st.budget["wall_clock_min"] - st.session_seconds / 60.0
+    if remaining <= 0:
+        return vote, None
+    t0 = time.monotonic()
+    try:
+        record = ctx.session_runner(
+            "verifier", _repair_verifier_prompt(error),
+            st.clean.root, st.profile,
+            factory_root=ctx.factory_root,
+            settings_path=fanout_seat_settings(
+                run_settings_base(st.clean.root, ctx.factory_root),
+                "verifier", ordinal),
+            resume=session.session_id,
+            max_turns=REPAIR_TURN_CAP, timeout_min=remaining,
+            protected=st.protected, system_prompt=st.verifier_system,
+            role="verifier", config=ctx.config,
+            srt_bin_path=ctx.srt_bin_path,
+            run_id=st.work.run_id, task_id=st.task_id,
+            trace_sink=st.trace.append, toolkit=st.toolkit_reviewer,
+            declared_dependencies=st.declared_deps,
+        )
+    except Exception as exc:  # noqa: BLE001 — never fails the round
+        st.trace.append({
+            "type": "reviewer_repair", "seat": "verifier",
+            "seat_no": ordinal, "status": "error",
+            "reason": f"{type(exc).__name__}: {exc}"[:300],
+            "original_status": session.status,
+            "original_reason": error, "outcome": "fell_back",
+        })
+        return vote, None
+    st.session_seconds += time.monotonic() - t0
+    st.records.append(record)
+    spend.add(record)
+    _log_vents(st.log, record, "verifier", st.work.run_id, st.task_id,
+               st.egress_secrets)
+    st.trace.session_end(record, "verifier")
+    if _is_quota(record):
+        st.trace.append({
+            "type": "reviewer_repair", "seat": "verifier",
+            "seat_no": ordinal, "status": record.status,
+            "reason": record.reason,
+            "original_status": session.status,
+            "original_reason": error, "outcome": "quota",
+        })
+        return vote, record
+    usable = False
+    if record.status == "completed":
+        repaired = parse_verifier_vote(record.result, findings)
+        if repaired.error is None:
+            usable = _repair_vote_usable(session.result or "",
+                                         repaired)
+            if usable:
+                vote = repaired
+    st.trace.append({
+        "type": "reviewer_repair", "seat": "verifier",
+        "seat_no": ordinal, "status": record.status,
+        "reason": record.reason,
+        "original_status": session.status,
+        "original_reason": error,
+        "outcome": "used" if usable else "fell_back",
+    })
+    return vote, None
+
+
+def _esc(st: _RunState, text: str) -> str:
+    """R1-F4: one escape for every SESSION-written string that
+    reaches an attempt note, a finding line or the PR body —
+    scrub the run's secrets, then make every control character
+    visible (the scope-request precedent: the queue would refuse
+    the raw byte at its next load, orphaning whatever was already
+    pushed)."""
+    return escape_approval_text(scrub_session_text(text, st.egress_secrets))
+
+
+def _keep_wip(ctx: _Ctx, st: _RunState, head: str) -> None:
+    """F-79 AC-1: this round's change passed L0 and L1 on a task
+    that holds its open PR — keep it LOCALLY before anything
+    else can end the round (a failed review, an escalation, the
+    peak window, quota, a crash). One parent-built commit on the
+    pushed head, bundled under the factory root, then recorded
+    on the task; never pushed. Keeping is best-effort: a failure
+    is traced and the round goes on exactly as before."""
+    live = st.queue.get(st.task_id)
+    if (st.ci_pr_url is None or st.ci_pushed_sha is None
+            or not holds_normal_pr(live)
+            or (live.get("links") or {}).get("pushed_head")
+            != st.ci_pushed_sha):
+        return  # not a fix round on a PR the factory pushed
+    try:
+        sha = wipstore.preserve(
+            st.work.root, factory_root=ctx.factory_root,
+            project=st.project, task_id=st.task_id, run_id=st.work.run_id,
+            head=head, parent=st.ci_pushed_sha, identity=_IDENTITY)
+        st.queue.record_wip(st.task_id, sha=sha, parent=st.ci_pushed_sha,
+                            run_id=st.work.run_id)
+    except Exception as exc:  # noqa: BLE001 — never fails the round
+        st.trace.append({"type": "wip_not_kept",
+                         "reason": f"{type(exc).__name__}: {exc}"[:300]})
+        return
+    st.round_wip = sha
+    st.trace.append({"type": "wip_kept", "sha": sha,
+                     "parent": st.ci_pushed_sha})
+
+
+def finish(ctx: _Ctx, st: _RunState, attempt, status, findings,
+           finding_keys=None, **result):
+    if st.round_wip is not None:
+        # F-79: the round kept its change and is ending without
+        # publishing — its fix list (what the next in-run round
+        # would be handed) rides beside the kept commit for the
+        # round that resumes it.
+        with contextlib.suppress(Exception):
+            wipstore.store_findings(
+                ctx.factory_root, st.project, st.task_id, st.work.run_id,
+                _fix_findings(st.reports, st.extra_findings, st.l2,
+                              st.reviewed, st.last_valid_l2,
+                              secrets=(*st.egress_secrets,)))
+    entry = {
+        "run_id": attempt["run_id"],
+        "attempt": attempt["rounds"],
+        "outcome": attempt["outcome"],
+        "escalation": attempt.get("escalation"),
+        "findings": findings,
+    }
+    if finding_keys:
+        # F-23: the stable keys of this round's L2 findings, so the
+        # next run seeds its carried set from the log.
+        entry["finding_keys"] = finding_keys
+    st.queue.append_attempt(st.task_id, attempt)
+    st.last_reason = attempt.get("reason")
+    # F-45 AC-4 (m-13): the attempt is on disk — anything failing
+    # after this point must not let the round handler below append
+    # a second one for the same failure.
+    st.round_attempt_landed = True
+    _progress_best_effort(st.log, entry, st.task_id)
+    if status is not None:
+        # The run ends here (a ``None`` status is a failed round
+        # that continues into the next attempt): one terminal
+        # marker per run, and it is the run's last event.
+        st.trace.run_end(_RUN_END.get(attempt["outcome"], "failed"),
+                         escalation=attempt.get("escalation"))
+        st.queue.transition(st.task_id, status)
+    return result
+
+
+def _full_l0(ctx: _Ctx, st: _RunState, clean_, head: str):
+    """One FULL L0 pass on the clean clone ``clean_`` (already
+    checked out at ``head``): gate settings, the sandboxed
+    runner, the whole gate (every command, the diff policy, the
+    sentinels), the report, the trace rows and the F-65
+    out-of-scope counting.
+
+    F-86 runs it at most TWICE per round — once for the round,
+    once more after a mechanical repair round commits — so the
+    second pass is this same code, never a fork of it: whatever
+    L0 judges (protected paths, scope, sentinels, dependencies,
+    every command) judges the repair's diff exactly as the
+    round's own.
+
+    The CLONE is the caller's: it is created and bound to
+    ``st.clean`` BEFORE this call, so the round's ``finally``
+    always owns the CURRENT clone — a pass that dies never leaks
+    one, and never leaves the cleanup reading a name that was
+    never bound (review R1's GateError probe).
+    """
+    _gate_settings(st.profile, clean_, ctx.factory_root)
+    runner_ = sandboxed_runner(
+        clean_.root, clean_.settings_path,
+        srt_bin_path=ctx.srt_bin_path,
+        on_escapee=st.trace.append, profile=st.profile)
+    with st.trace.phase("L0"):
+        l0_ = run_l0(st.profile, clean_.root, st.base_sha, head,
+                     task=st.task, runner=runner_,
+                     timeout_sec=ctx.gate_timeout_sec)
+        st.reports["L0"] = l0_.to_dict()
+        st.trace.gate_checks(st.reports["L0"])  # F-30 AC-3
+        # F-65 AC-3: this round's out-of-scope paths, counted from
+        # the parent's own findings.
+        for finding in l0_.findings:
+            if finding.id == "out_of_scope" \
+                    and finding.file:
+                st.scope_repeats[finding.file] = (
+                    st.scope_repeats.get(finding.file, 0) + 1
+                )
+    return runner_, l0_
+
+
+def _refuse_wall_budget(st: _RunState) -> RunResult:
+    """F-64 AC-1: a wall budget too small to hold the review
+    reserve plus a minimal implementer window refuses at attempt
+    start, BEFORE any seat starts — a run that could only fund its
+    implementer by squeezing review out of the budget never begins
+    (the numbers are named so the refusal reads as a budgeting
+    decision, not a crash)."""
+    queue, task_id = st.ctx.queue, st.task_id
+    note = (
+        f"wall_clock_min {st.budget['wall_clock_min']} cannot hold the "
+        f"{REVIEW_WALL_RESERVE_MIN:g}-min review reserve plus a "
+        f"minimal {_MIN_IMPLEMENTER_WALL_MIN:g}-min implementer "
+        "window — refusing before any seat starts; raise the budget "
+        "or slice the task"
+    )
+    attempt = {
+        "run_id": new_run_id(),
+        "slice_id": st.slice_id,
+        "started": now_iso(),
+        "ended": now_iso(),
+        "outcome": "escalated",
+        "rounds": 0,
+        "turns": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "prompt_versions": dict(st.versions),
+        "skills": [],  # no session ran: nothing was loaded
+        "escalation": "budget_exhausted",
+        "note": note,
+        # F-118 AC-1: same rule as every escalation — the class and
+        # the note's first line.
+        "reason": _attempt_reason(
+            "escalated", "budget_exhausted", note, [],
+            {"L0": None, "L1": None, "L2": None}, [], ()),
+    }
+    queue.append_attempt(task_id, attempt)
+    st.last_reason = attempt.get("reason")
+    _progress_best_effort(
+        st.log,
+        {"run_id": attempt["run_id"], "outcome": "escalated",
+         "escalation": "budget_exhausted",
+         "findings": [f"1. {note}"]},
+        task_id,
+    )
+    queue.transition(task_id, "needs_human")
+    return _result(st, "needs_human", task_id,
+                   escalation="budget_exhausted")
+
+
+def _refuse_scope_missing(st: _RunState) -> RunResult:
+    """F-65 AC-1: a task a session would build must declare its
+    file scope BEFORE any seat starts — approval already refuses
+    one, so a scope-less task here is pre-F-65 state (or a
+    hand-minted queue): fail closed with the session-less
+    scope_missing escalation, budget-free."""
+    queue, task_id = st.ctx.queue, st.task_id
+    note = (
+        f"{task_id} declares no file scope — add scope.paths (the "
+        "repo-relative globs this task may change) and approve the "
+        "contract, or (a parked task) record the re-approval with "
+        "`factory approve --adopt` and `factory recover --evidence` "
+        "(F-65 scope_missing)"
+    )
+    attempt = {
+        "run_id": new_run_id(),
+        "slice_id": st.slice_id,
+        "started": now_iso(),
+        "ended": now_iso(),
+        "outcome": "escalated",
+        "rounds": 0,
+        "turns": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "prompt_versions": dict(st.versions),
+        "skills": [],  # no session ran: nothing was loaded
+        "escalation": "scope_missing",
+        "note": note,
+        "reason": _attempt_reason(
+            "escalated", "scope_missing", note, [],
+            {"L0": None, "L1": None, "L2": None}, [], ()),
+    }
+    queue.append_attempt(task_id, attempt)
+    st.last_reason = attempt.get("reason")
+    _progress_best_effort(
+        st.log,
+        {"run_id": attempt["run_id"], "outcome": "escalated",
+         "escalation": "scope_missing",
+         "findings": [f"1. {note}"]},
+        task_id,
+    )
+    queue.transition(task_id, "needs_human")
+    return _result(st, "needs_human", task_id, escalation="scope_missing")
+
+
+def _phase_prepare(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """Unpack the run's inputs, refuse the two entry-level parks (a
+    wall budget too small to fund review, a scope-less build task),
+    resolve the prompts, toolkits and provider record, and seed the
+    cross-round state. Returns a terminal ``RunResult`` for either
+    refusal — both record their escalation attempt before any run dir
+    exists — or ``None`` when the run may open its clone."""
+    profile, queue, task_id = ctx.profile, ctx.queue, ctx.task_id
+    st.profile = profile
+    st.queue = queue
+    st.task_id = task_id
+    st.project = profile["name"]
+    st.repo_cfg = profile["repo"]
+    st.default_branch = st.repo_cfg["default_branch"]
+    st.source = Path(st.repo_cfg["path"]).expanduser()
+    st.task = queue.get(task_id)
+    st.slice_id = st.slice_["id"] if st.slice_ else task_id
+    st.budget = st.task["budget"]
+    st.max_attempts = st.budget["max_attempts"]
+    # The one budget filter (factory.state.attempt_budget_used): same-slice
+    # attempts, not aborted, not session-less sweep escalations (round-5
+    # finding 1), and only those at or after the latest reset marker — an
+    # owner-granted reset (factory recover --reset-attempts) restores the
+    # budget without deleting any attempt record.
+    st.used = attempt_budget_used(st.task, st.slice_id)
+    st.versions = prompt_versions(profile, reviewers=ctx.config.reviewers)
+    st.log = ProgressLog.for_task(ctx.factory_root, st.project, task_id)
     # F-64 AC-1: a wall budget too small to hold the review reserve plus
     # a minimal implementer window refuses at attempt start, BEFORE any
     # seat starts — a run that could only fund its implementer by
     # squeezing review out of the budget never begins (the numbers are
     # named so the refusal reads as a budgeting decision, not a crash).
-    if (budget["wall_clock_min"]
+    if (st.budget["wall_clock_min"]
             < REVIEW_WALL_RESERVE_MIN + _MIN_IMPLEMENTER_WALL_MIN):
-        note = (
-            f"wall_clock_min {budget['wall_clock_min']} cannot hold the "
-            f"{REVIEW_WALL_RESERVE_MIN:g}-min review reserve plus a "
-            f"minimal {_MIN_IMPLEMENTER_WALL_MIN:g}-min implementer "
-            "window — refusing before any seat starts; raise the budget "
-            "or slice the task"
-        )
-        attempt = {
-            "run_id": new_run_id(),
-            "slice_id": slice_id,
-            "started": now_iso(),
-            "ended": now_iso(),
-            "outcome": "escalated",
-            "rounds": 0,
-            "turns": 0,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "prompt_versions": dict(versions),
-            "skills": [],  # no session ran: nothing was loaded
-            "escalation": "budget_exhausted",
-            "note": note,
-            # F-118 AC-1: same rule as every escalation — the class and
-            # the note's first line.
-            "reason": _attempt_reason(
-                "escalated", "budget_exhausted", note, [],
-                {"L0": None, "L1": None, "L2": None}, [], ()),
-        }
-        queue.append_attempt(task_id, attempt)
-        last_reason["v"] = attempt.get("reason")
-        _progress_best_effort(
-            log,
-            {"run_id": attempt["run_id"], "outcome": "escalated",
-             "escalation": "budget_exhausted",
-             "findings": [f"1. {note}"]},
-            task_id,
-        )
-        queue.transition(task_id, "needs_human")
-        return _result("needs_human", task_id, escalation="budget_exhausted")
+        return _refuse_wall_budget(st)
     # F-65 AC-1: a task a session would build must declare its file
     # scope BEFORE any seat starts — approval already refuses one, so a
     # scope-less task here is pre-F-65 state (or a hand-minted queue):
@@ -5243,171 +6258,33 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
     # approval from before F-65 approved no scope). The refusal is
     # budget-free (state.attempt_budget_used skips scope_missing).
     scope_paths = list(
-        ((task.get("scope") or {}).get("paths") or [])
-        if isinstance(task.get("scope") or {}, dict) else []
+        ((st.task.get("scope") or {}).get("paths") or [])
+        if isinstance(st.task.get("scope") or {}, dict) else []
     )
-    if task.get("kind") in ELIGIBLE_KINDS and not scope_paths:
-        note = (
-            f"{task_id} declares no file scope — add scope.paths (the "
-            "repo-relative globs this task may change) and approve the "
-            "contract, or (a parked task) record the re-approval with "
-            "`factory approve --adopt` and `factory recover --evidence` "
-            "(F-65 scope_missing)"
-        )
-        attempt = {
-            "run_id": new_run_id(),
-            "slice_id": slice_id,
-            "started": now_iso(),
-            "ended": now_iso(),
-            "outcome": "escalated",
-            "rounds": 0,
-            "turns": 0,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "prompt_versions": dict(versions),
-            "skills": [],  # no session ran: nothing was loaded
-            "escalation": "scope_missing",
-            "note": note,
-            "reason": _attempt_reason(
-                "escalated", "scope_missing", note, [],
-                {"L0": None, "L1": None, "L2": None}, [], ()),
-        }
-        queue.append_attempt(task_id, attempt)
-        last_reason["v"] = attempt.get("reason")
-        _progress_best_effort(
-            log,
-            {"run_id": attempt["run_id"], "outcome": "escalated",
-             "escalation": "scope_missing",
-             "findings": [f"1. {note}"]},
-            task_id,
-        )
-        queue.transition(task_id, "needs_human")
-        return _result("needs_human", task_id, escalation="scope_missing")
-    protected = list((profile.get("paths") or {}).get("protected") or [])
-    implementer_system = assemble_implementer_prompt(profile)
+    if st.task.get("kind") in ELIGIBLE_KINDS and not scope_paths:
+        return _refuse_scope_missing(st)
+    st.protected = list((profile.get("paths") or {}).get("protected") or [])
+    st.implementer_system = assemble_implementer_prompt(profile)
     # The arbiter's seat keeps the base reviewer prompt; the reviewer
     # fan-out takes each seat's own lens (F-94): seat N of every review
     # here — round, final, and any repair or re-run of seat N — gets
     # reviewer_systems[N - 1].
-    reviewer_system = assemble_reviewer_prompt(profile)
-    reviewer_systems = reviewer_seat_prompts(profile, ctx.config.reviewers)
+    st.reviewer_system = assemble_reviewer_prompt(profile)
+    st.reviewer_systems = reviewer_seat_prompts(profile, ctx.config.reviewers)
     # F-100: each reviewer seat's registry role, seat for seat with the
     # prompts above — seat 1 runs reviewer.conformance, seat 2
     # reviewer.hunt (different models, not just different lenses).
-    reviewer_roles = [reviewer_seat_role(n, ctx.config.reviewers)
-                      for n in range(1, ctx.config.reviewers + 1)]
-    verifier_system = assemble_verifier_prompt(profile)
-    session_seconds = 0.0
+    st.reviewer_roles = [reviewer_seat_role(n, ctx.config.reviewers)
+                         for n in range(1, ctx.config.reviewers + 1)]
+    st.verifier_system = assemble_verifier_prompt(profile)
     # F-22: the project's vetted toolkit, per seat (a seat section in the
     # profile narrows the reviewer to a read-only subset). Resolved once,
     # against the loaded index, before any session starts — an index that
     # drifted since load_profile refuses here, not mid-attempt.
-    toolkit_implementer = resolve_toolkit(profile, "implementer")
-    toolkit_reviewer = resolve_toolkit(profile, "reviewer")
+    st.toolkit_implementer = resolve_toolkit(profile, "implementer")
+    st.toolkit_reviewer = resolve_toolkit(profile, "reviewer")
 
-    # F-23 review-convergence state, living across this run's rounds. The
-    # prior finding keys seed from the task's progress log (an earlier run
-    # or a rejected-PR fix round), so a finding raised there is carried
-    # here; their raise shas are gone with the old clone, hence None.
-    prior: dict[str, str | None] = {}
-    for entry in log.entries():
-        for key in entry.get("finding_keys") or []:
-            prior.setdefault(key, None)
-    raised: list[dict] = []  # this run's findings, for the next round's prompt
-    last_reviewed: str | None = None  # the head sha L2 last saw
-    last_valid_l2: dict | None = None  # the last parseable verdict's report
-    # F-96 round 4: every parent-ruled sibling ANY settled review of
-    # this attempt kept (key -> stored finding dict), deduped by key —
-    # the publish's follow-up carries them all, not only the last
-    # round's (a sibling kept by round 2 and never re-raised must not
-    # vanish with round 3's report).
-    sibling_pool: dict = {}
-    prev_findings: list[str] | None = None  # the failed round's fix list
-    # F-41: the final full review's state. ``final_repeats_left`` bounds
-    # how often a failed final review may send its findings to one more
-    # implementer round and repeat (config, default 1); when it is spent
-    # the task escalates ``review_not_converging`` — nothing publishes
-    # with an unresolved blocking or major finding. ``final_pending``
-    # marks the round that owes the repeat: its review IS the repeat,
-    # over the full diff, not another delta pass.
-    final_repeats_left = ctx.config.final_review_repeats
-    final_pending = False
-    # F-65 AC-3: out-of-scope paths this run's own L0 findings have
-    # flagged, counted from the PARENT's findings — never a session
-    # field. The same path twice means the implementer will not revert
-    # it: escalate scope_change_needed instead of spending the budget
-    # on a third round (before review_not_converging, which needs a
-    # review verdict L0-blocked rounds never produce).
-    scope_repeats: dict[str, int] = {}
-    # F-72 AC-1: this run's guarded-strike counts (class+path / class+
-    # sentinel -> rounds seen). A strike key's count is never RESET by a
-    # round that misses it: a different path in round 2 is a NEW first
-    # strike, not a reset of the original's count (A, B, A escalates on
-    # the third round's second A — the alternation attack). Counts live
-    # per run, exactly like scope_repeats.
-    guard_strikes: dict[str, int] = {}
-    guard_retried = False  # a guarded strike was converted: publish squashed
-    # R1-F2: whether the run's CURRENT net diff still carries a guarded
-    # hit (a converted strike that no later round reverted, or a fresh
-    # one). While it does, _keep_work refuses to push under any MASKED
-    # escalation class (attempts/budget exhaustion, review stops): the
-    # push would publish exactly the content the guard refused, wearing
-    # a class that does not name it. A REPEATED-strike guarded escalation
-    # still keeps its work (the class names the content; the owner's
-    # answer depends on seeing it).
-    guard_pending = False
-    guard_repeated = False  # this round's guarded escalation was a repeat
-    # F-72 AC-2: one arbiter session per run — a second non-convergence
-    # (after any ruling) escalates review_not_converging with the
-    # rulings attached.
-    arbiter_used = False
-    arbiter_rulings: list | None = None
-    round_no = 0
-    # F-75: this run's published PR and its CI state, across rounds.
-    # Once a validated publish has opened the PR, a red CI (after its
-    # one flake re-run) turns the next round into a CI FIX ROUND on the
-    # same branch and the same PR: the task hops in_review → in_progress
-    # (the fix-round edge), every later publish UPDATES the branch
-    # (fast-forward, leased) instead of opening a PR, and every later
-    # escalation keeps THIS PR (drafted) instead of a second one.
-    ci_pr_url: str | None = None
-    ci_pushed_sha: str | None = None  # the sha the remote branch holds
-    ci_rerun_heads: set = set()  # SHAs whose failed runs were re-run once
-    ci_fix_findings: list[str] | None = None  # rides the fix round's prompt
-    # F-79 AC-1: kept fix-round work. ``kept`` is what THIS run was
-    # seeded from (a sweep-started round whose task held a valid WIP);
-    # it rides the first implementer prompt only. ``round_wip`` is the
-    # commit THIS round kept (set when its change passed L0 and L1 on an
-    # open PR), so the round's end can store its fix list beside it.
-    kept: dict | None = None
-    round_wip: str | None = None
-    # F-86 AC-3: this round's mechanical-gate repair, when one ran —
-    # which commands triggered it, the turns it spent and whether the
-    # second full L0 passed. Round-local like ``round_wip``: it rides
-    # every attempt record the round writes (pass, fail or escalation
-    # after a repair all describe the same repair).
-    round_lint_repair: dict | None = None
-    if ci_fix is not None:
-        # F-76 AC-3: a sweep-started fix round enters with F-75's state
-        # pre-seeded — the PR is open, the proved head is the pushed
-        # SHA, the persisted once-per-head set carries over, and the
-        # first implementer round carries the CI findings. From here on
-        # the round loop is F-75's own, unchanged.
-        ci_pr_url = ci_fix.pr_url
-        ci_pushed_sha = ci_fix.head_sha
-        ci_rerun_heads = set(ci_fix.rerun_heads)
-        ci_fix_findings = list(ci_fix.findings)
-    # F-45 AC-4 (m-13): whether this round's finish() already recorded its
-    # attempt. The error path below must never append a second attempt for
-    # a round whose first one landed (one failure = exactly one attempt);
-    # the flag resets with every round.
-    round_attempt_landed = False
-    # F-118: pre-round shapes for the closures that read them — the
-    # entry refusals below (attempts already spent, no window) record
-    # escalated attempts BEFORE any round ran, and attempt_record's
-    # reason builder closes over these.
-    reports: dict = {"L0": None, "L1": None, "L2": None}
-    extra_findings: list[str] = []
+    _prepare_run_state(ctx, st)
 
     # F-59 → F-100: the attempt's provider record comes from the PARENT's
     # resolver — the implementer seat's spec, resolved through the ONE
@@ -5418,2903 +6295,2413 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
     # spends no attempt, with the reason named. The record carries the
     # role, the stack and the alias-expanded requested model (AC-4).
     try:
-        provider_record = resolve_role(
+        st.provider_record = resolve_role(
             profile, ctx.config, "implementer").provider_record()
     except ProviderError as exc:
         raise RunError(f"the project's provider cannot run here: {exc}") \
             from exc
+    return None
 
-    work = create_run(project, source, factory_root=ctx.factory_root, ref=default_branch)
-    # F-43: the run's egress secrets — every literal this run holds that
-    # session text must never carry out. F-59: that is every provider
-    # token the profile's seats resolve to (the project's kind plus each
-    # seat override's — one resolver helper, not five copies). One tuple
-    # feeds the trace writer AND the egress seam below, so no channel
-    # scrubs a different set.
-    egress_secrets = run_secrets(profile, config=ctx.config)
-    # F-30: this run's live trace — one writer per run, appended to as the
-    # events happen and never allowed to change the run itself (AC-5's
-    # failure policy lives in the writer). The seat token is handed over
-    # as a literal secret: orchestrator-written events (error reasons,
-    # gate notes) bypass the session-side tap, and the writer scrubs at
-    # every boundary — the token in a shape F-25 cannot match included.
-    trace = TraceWriter(ctx.factory_root, project, work.run_id, task_id,
-                        extra_secrets=egress_secrets)
-    try:
-        with trace.phase("setup"):
-            if ci_fix is None:
-                _build_on_remote_default(work, repo_cfg["remote"], default_branch)
-                branch = _branch_name(task_id, work.run_id)
-                created = frozenset({branch})
-                hardened_git(work.root, "checkout", "-q", "-b", branch)
-                base_sha = _git_out(work.root, "rev-parse", "--verify",
-                                    "HEAD^{commit}")
-            else:
-                # F-76 AC-3: a sweep-started CI fix round builds on the
-                # PR branch's PROVED head — the same shape as F-75's
-                # in-run round, entered from a fresh process. The remote
-                # default head is fetched (the clone's origin is the
-                # local source and can be stale — _build_on_remote_
-                # default's rule) for the gates' base: the merge-base of
-                # the proved head and the default head (an up-to-date
-                # PR: the default head itself; a re-validated one: the
-                # fork point — the PR's own diff either way). The head
-                # guard already re-read the remote at run_once entry;
-                # the push's LEASE is the last-line guard against a push
-                # that landed since.
-                branch = ci_fix.branch
-                created = frozenset({branch})  # the lease guards it
-                pr_sha = _fetch_sha(work.root, repo_cfg["remote"], branch)
-                if pr_sha != ci_fix.head_sha:
-                    raise RunError(
-                        f"the PR branch {branch!r} no longer holds the "
-                        f"validated head {ci_fix.head_sha[:12]} "
-                        f"(it holds {pr_sha[:12]}) — the CI fix round "
-                        "refuses to build on a head it did not validate; "
-                        "the task returns to the queue and the sweep "
-                        "re-validates the new head"
-                    )
-                default_head = _fetch_sha(work.root, repo_cfg["remote"],
-                                          default_branch)
-                hardened_git(work.root, "checkout", "-q", "-B", branch,
-                             ci_fix.head_sha)
-                base_sha = _git_out(work.root, "merge-base",
-                                    ci_fix.head_sha, default_head)
-                # F-79 AC-1: the round continues work an earlier fix
-                # round on this PR already got through L0 and L1 — when
-                # the kept commit is still exactly one commit on the
-                # head just fetched and proved. The base is unchanged,
-                # so L0, L1, review and the push fence judge the WHOLE
-                # range, kept commit included; the leased fast-forward
-                # still starts from the pushed head.
-                kept = _resume_kept_work(
-                    queue, task_id, work, branch, ci_fix.head_sha,
-                    ctx.factory_root, project, log)
-                if kept is not None and kept["findings"]:
-                    prev_findings = list(kept["findings"])
-            reports_dir = (ctx.factory_root / "reports"
-                           / project_component(project)
-                           / re.sub(r"[^\w.-]", "_", task_id))
-            reports_dir.mkdir(parents=True, exist_ok=True)
 
-        # F-84: the task's contract fact that shapes every session's
-        # egress — with declared dependencies (F-71) the task's sessions
-        # reach the package registries and the install guard is inert;
-        # without them the settings drop the profile's network_allowlist
-        # and install-class Bash commands are denied (installs come from
-        # the lock, in the F-73 setup). WebSearch is denied for every
-        # seat either way — that one is not contract-dependent.
-        declared_deps = bool(task.get("dependencies"))
-        # F-73 AC-1: the run clone's own setup seam — the same sandboxed
-        # runner, settings shape and per-command timeout L0's setup uses,
-        # bound to the SESSION's clone. Built once per run (the venv it
-        # creates is anchored ignored and survives every attempt);
-        # _ready_clone runs the command in each attempt, before any
-        # session, and re-sets the factory identity every time.
-        setup_command = (profile.get("commands") or {}).get("setup")
-        setup_runner = None
-        if setup_command:
-            _gate_settings(profile, work, ctx.factory_root)
-            setup_runner = sandboxed_runner(
-                work.root, work.settings_path,
-                srt_bin_path=ctx.srt_bin_path, on_escapee=trace.append,
-                profile=profile)
+def _prepare_run_state(ctx: _Ctx, st: _RunState) -> None:
+    """Seed the run-scoped state the rounds share: convergence
+    (prior/raised/frontier), the F-41 final-review budget, the F-65
+    scope and F-72 guard strike counters, the arbiter seat, the
+    F-75 CI-fix state and the F-79/F-86 round locals — plus the
+    F-76 pre-seed when a sweep-started fix round enters."""
+    # F-23 review-convergence state, living across this run's rounds. The
+    # prior finding keys seed from the task's progress log (an earlier run
+    # or a rejected-PR fix round), so a finding raised there is carried
+    # here; their raise shas are gone with the old clone, hence None.
+    prior: dict[str, str | None] = {}
+    for entry in st.log.entries():
+        for key in entry.get("finding_keys") or []:
+            prior.setdefault(key, None)
+    st.prior = prior
+    st.raised = []  # this run's findings, for the next round's prompt
+    st.last_reviewed = None  # the head sha L2 last saw
+    st.last_valid_l2 = None  # the last parseable verdict's report
+    # F-96 round 4: every parent-ruled sibling ANY settled review of
+    # this attempt kept (key -> stored finding dict), deduped by key —
+    # the publish's follow-up carries them all, not only the last
+    # round's (a sibling kept by round 2 and never re-raised must not
+    # vanish with round 3's report).
+    st.sibling_pool = {}
+    st.prev_findings = None  # the failed round's fix list
+    # F-41: the final full review's state. ``final_repeats_left`` bounds
+    # how often a failed final review may send its findings to one more
+    # implementer round and repeat (config, default 1); when it is spent
+    # the task escalates ``review_not_converging`` — nothing publishes
+    # with an unresolved blocking or major finding. ``final_pending``
+    # marks the round that owes the repeat: its review IS the repeat,
+    # over the full diff, not another delta pass.
+    st.final_repeats_left = ctx.config.final_review_repeats
+    st.final_pending = False
+    # F-65 AC-3: out-of-scope paths this run's own L0 findings have
+    # flagged, counted from the PARENT's findings — never a session
+    # field. The same path twice means the implementer will not revert
+    # it: escalate scope_change_needed instead of spending the budget
+    # on a third round (before review_not_converging, which needs a
+    # review verdict L0-blocked rounds never produce).
+    st.scope_repeats = {}
+    # F-72 AC-1: this run's guarded-strike counts (class+path / class+
+    # sentinel -> rounds seen). A strike key's count is never RESET by a
+    # round that misses it: a different path in round 2 is a NEW first
+    # strike, not a reset of the original's count (A, B, A escalates on
+    # the third round's second A — the alternation attack). Counts live
+    # per run, exactly like scope_repeats.
+    st.guard_strikes = {}
+    st.guard_retried = False  # a guarded strike was converted: publish squashed
+    # R1-F2: whether the run's CURRENT net diff still carries a guarded
+    # hit (a converted strike that no later round reverted, or a fresh
+    # one). While it does, _keep_work refuses to push under any MASKED
+    # escalation class (attempts/budget exhaustion, review stops): the
+    # push would publish exactly the content the guard refused, wearing
+    # a class that does not name it. A REPEATED-strike guarded escalation
+    # still keeps its work (the class names the content; the owner's
+    # answer depends on seeing it).
+    st.guard_pending = False
+    st.guard_repeated = False  # this round's guarded escalation was a repeat
+    # F-72 AC-2: one arbiter session per run — a second non-convergence
+    # (after any ruling) escalates review_not_converging with the
+    # rulings attached.
+    st.arbiter_used = False
+    st.arbiter_rulings = None
+    st.round_no = 0
+    # F-75: this run's published PR and its CI state, across rounds.
+    # Once a validated publish has opened the PR, a red CI (after its
+    # one flake re-run) turns the next round into a CI FIX ROUND on the
+    # same branch and the same PR: the task hops in_review → in_progress
+    # (the fix-round edge), every later publish UPDATES the branch
+    # (fast-forward, leased) instead of opening a PR, and every later
+    # escalation keeps THIS PR (drafted) instead of a second one.
+    st.ci_pr_url = None
+    st.ci_pushed_sha = None  # the sha the remote branch holds
+    st.ci_rerun_heads = set()  # SHAs whose failed runs were re-run once
+    st.ci_fix_findings = None  # rides the fix round's prompt
+    # F-79 AC-1: kept fix-round work. ``kept`` is what THIS run was
+    # seeded from (a sweep-started round whose task held a valid WIP);
+    # it rides the first implementer prompt only. ``round_wip`` is the
+    # commit THIS round kept (set when its change passed L0 and L1 on an
+    # open PR), so the round's end can store its fix list beside it.
+    st.kept = None
+    st.round_wip = None
+    # F-86 AC-3: this round's mechanical-gate repair, when one ran —
+    # which commands triggered it, the turns it spent and whether the
+    # second full L0 passed. Round-local like ``round_wip``: it rides
+    # every attempt record the round writes (pass, fail or escalation
+    # after a repair all describe the same repair).
+    st.round_lint_repair = None
+    if st.ci_fix is not None:
+        # F-76 AC-3: a sweep-started fix round enters with F-75's state
+        # pre-seeded — the PR is open, the proved head is the pushed
+        # SHA, the persisted once-per-head set carries over, and the
+        # first implementer round carries the CI findings. From here on
+        # the round loop is F-75's own, unchanged.
+        st.ci_pr_url = st.ci_fix.pr_url
+        st.ci_pushed_sha = st.ci_fix.head_sha
+        st.ci_rerun_heads = set(st.ci_fix.rerun_heads)
+        st.ci_fix_findings = list(st.ci_fix.findings)
+    # F-45 AC-4 (m-13): whether this round's finish() already recorded its
+    # attempt. The error path below must never append a second attempt for
+    # a round whose first one landed (one failure = exactly one attempt);
+    # the flag resets with every round.
+    st.round_attempt_landed = False
+    # F-118: pre-round shapes for the writers that read them — the
+    # entry refusals above (attempts already spent, no window) record
+    # escalated attempts BEFORE any round ran, and attempt_record's
+    # reason builder reads them.
+    st.reports = {"L0": None, "L1": None, "L2": None}
+    st.extra_findings = []
 
-        def attempt_record(attempt_no, started, outcome, records, report_path, **extra):
-            # F-83 AC-1: per-seat turns, and ``turns`` is the
-            # IMPLEMENTER's count — the number budget.max_turns bounds.
-            # The wo21 140cfb pass recorded 92 (60 implementer + 29
-            # reviewers + 3 verifier) against an 80-turn implementer
-            # budget and looked nearly spent; per-seat sums end that.
-            turns_by_seat = _turns_by_seat(records)
-            record = {
-                "run_id": work.run_id,
-                "slice_id": slice_id,
-                "started": started,
-                "ended": now_iso(),
-                "outcome": outcome,
-                "rounds": attempt_no,
-                # F-64 AC-1: session-REPORTED telemetry, validated the
-                # importer's way (_session_turns: a forged non-int,
-                # negative or bool count renders as nothing, never raw) —
-                # never budget arithmetic; caps are the parent's.
-                # F-83 AC-1: the implementer's alone (see turns_by_seat).
-                "turns": turns_by_seat.get("implementer", 0),
-                "turns_by_seat": turns_by_seat,
-                "input_tokens": sum(_tokens(r, "input_tokens") for r in records),
-                "output_tokens": sum(_tokens(r, "output_tokens") for r in records),
-                "prompt_versions": dict(versions),
-                # F-22 AC-8: what the round's sessions actually loaded,
-                # name@content-hash, off the session records themselves.
-                "skills": sorted({
-                    skill
-                    for record in records if record is not None
-                    for skill in (record.skills or [])
-                }),
-                # F-42 AC-5: Bash calls this round's sessions made with
-                # dangerouslyDisableSandbox, denied by the PreToolUse hook
-                # — summed off the session records so repeated bypass
-                # attempts count on the attempt, not only in the trace.
-                "sandbox_bypass_denials": sum(
-                    getattr(r, "sandbox_bypass_denials", 0) or 0
-                    for r in records if r is not None
-                ),
-                # F-84 AC-3: WebSearch calls and undeclared install
-                # commands this round's sessions had refused by the
-                # egress hooks — the same accounting as the bypass
-                # denials, so a refused install is a visible fact, not
-                # a mysterious network error.
-                "egress_denials": sum(
-                    getattr(r, "egress_denials", 0) or 0
-                    for r in records if r is not None
-                ),
-                # F-59 AC-4: the attempt's provider record — from the
-                # PARENT's resolver, never a session's claim — and the
-                # summed session-reported usage (validated; unknown
-                # counts stay unknown). Never a credential.
-                "provider": provider_record,
+
+
+
+def _phase_setup(ctx: _Ctx, st: _RunState) -> None:
+    """Build the run clone under the setup trace phase, then the
+    session seams (declared dependencies, the setup runner). The
+    ``with trace.phase("setup")`` scope is this function's own, so an
+    exception unwinds through it exactly as before the extraction."""
+    with st.trace.phase("setup"):
+        if st.ci_fix is None:
+            _build_on_remote_default(st.work, st.repo_cfg["remote"],
+                                     st.default_branch)
+            st.branch = _branch_name(st.task_id, st.work.run_id)
+            st.created = frozenset({st.branch})
+            hardened_git(st.work.root, "checkout", "-q", "-b", st.branch)
+            st.base_sha = _git_out(st.work.root, "rev-parse", "--verify",
+                                   "HEAD^{commit}")
+        else:
+            # F-76 AC-3: a sweep-started CI fix round builds on the
+            # PR branch's PROVED head — the same shape as F-75's
+            # in-run round, entered from a fresh process. The remote
+            # default head is fetched (the clone's origin is the
+            # local source and can be stale — _build_on_remote_
+            # default's rule) for the gates' base: the merge-base of
+            # the proved head and the default head (an up-to-date
+            # PR: the default head itself; a re-validated one: the
+            # fork point — the PR's own diff either way). The head
+            # guard already re-read the remote at run_once entry;
+            # the push's LEASE is the last-line guard against a push
+            # that landed since.
+            st.branch = st.ci_fix.branch
+            st.created = frozenset({st.branch})  # the lease guards it
+            pr_sha = _fetch_sha(st.work.root, st.repo_cfg["remote"],
+                                st.branch)
+            if pr_sha != st.ci_fix.head_sha:
+                raise RunError(
+                    f"the PR branch {st.branch!r} no longer holds the "
+                    f"validated head {st.ci_fix.head_sha[:12]} "
+                    f"(it holds {pr_sha[:12]}) — the CI fix round "
+                    "refuses to build on a head it did not validate; "
+                    "the task returns to the queue and the sweep "
+                    "re-validates the new head"
+                )
+            default_head = _fetch_sha(st.work.root, st.repo_cfg["remote"],
+                                      st.default_branch)
+            hardened_git(st.work.root, "checkout", "-q", "-B", st.branch,
+                         st.ci_fix.head_sha)
+            st.base_sha = _git_out(st.work.root, "merge-base",
+                                   st.ci_fix.head_sha, default_head)
+            # F-79 AC-1: the round continues work an earlier fix
+            # round on this PR already got through L0 and L1 — when
+            # the kept commit is still exactly one commit on the
+            # head just fetched and proved. The base is unchanged,
+            # so L0, L1, review and the push fence judge the WHOLE
+            # range, kept commit included; the leased fast-forward
+            # still starts from the pushed head.
+            st.kept = _resume_kept_work(
+                st.queue, st.task_id, st.work, st.branch,
+                st.ci_fix.head_sha, ctx.factory_root, st.project, st.log)
+            if st.kept is not None and st.kept["findings"]:
+                st.prev_findings = list(st.kept["findings"])
+        st.reports_dir = (ctx.factory_root / "reports"
+                          / project_component(st.project)
+                          / re.sub(r"[^\w.-]", "_", st.task_id))
+        st.reports_dir.mkdir(parents=True, exist_ok=True)
+
+    # F-84: the task's contract fact that shapes every session's
+    # egress — with declared dependencies (F-71) the task's sessions
+    # reach the package registries and the install guard is inert;
+    # without them the settings drop the profile's network_allowlist
+    # and install-class Bash commands are denied (installs come from
+    # the lock, in the F-73 setup). WebSearch is denied for every
+    # seat either way — that one is not contract-dependent.
+    st.declared_deps = bool(st.task.get("dependencies"))
+    # F-73 AC-1: the run clone's own setup seam — the same sandboxed
+    # runner, settings shape and per-command timeout L0's setup uses,
+    # bound to the SESSION's clone. Built once per run (the venv it
+    # creates is anchored ignored and survives every attempt);
+    # _ready_clone runs the command in each attempt, before any
+    # session, and re-sets the factory identity every time.
+    st.setup_command = (st.profile.get("commands") or {}).get("setup")
+    st.setup_runner = None
+    if st.setup_command:
+        _gate_settings(st.profile, st.work, ctx.factory_root)
+        st.setup_runner = sandboxed_runner(
+            st.work.root, st.work.settings_path,
+            srt_bin_path=ctx.srt_bin_path, on_escapee=st.trace.append,
+            profile=st.profile)
+
+
+def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The per-round preflight: the attempt counter, the attempts and
+    wall-window refusals (both keep the round's work), the peak-window
+    stop and the clone's setup. Returns the round's terminal result, or
+    ``None`` once the round proper may run (attempt_no/started set)."""
+    st.attempt_no = st.used + 1
+    st.trace.attempt = st.attempt_no
+    st.started = now_iso()
+    if st.attempt_no > st.max_attempts:
+        url, escalation, note = _keep_work(
+            ctx, st,
+            "attempts_exhausted",
+            "attempt budget already spent before this run")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no - 1, st.started, "escalated", [], None,
+            escalation=escalation,
+            note=note,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human",
+               ["1. attempt budget already spent"])
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation, pr=url)
+    remaining_min = st.budget["wall_clock_min"] - st.session_seconds / 60.0
+    # F-64 AC-1: the implementer's window is what remains BEYOND
+    # the review reserve. Wall clock is the unforgeable total
+    # bound, measured here by the parent — never from a record —
+    # and a round whose review the remaining wall cannot fund
+    # must not run its implementer: review is never squeezed out
+    # (the same rule F-41 AC-4 gives the final review).
+    # F-117 AC-1: from the second round of a run on, a window
+    # under FIX_ROUND_MIN_WALL_MIN parks here too — the round
+    # loop and the CI fix round's promise share the ONE helper,
+    # so nothing is ever promised a window it would refuse.
+    impl_window = remaining_min - REVIEW_WALL_RESERVE_MIN
+    st.impl_window = impl_window
+    window_refusal = _impl_window_refusal(
+        st.round_no + 1, remaining_min, st.budget["wall_clock_min"])
+    if window_refusal is not None:
+        url, escalation, note = _keep_work(
+            ctx, st, "budget_exhausted", window_refusal)
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated", [], None,
+            escalation=escalation,
+            note=note,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", [
+            "1. wall-clock budget spent: "
+            + ("only the review reserve remains" if impl_window <= 0
+               else f"{impl_window:.1f} min cannot fund a fix round "
+                    f"(the floor is {FIX_ROUND_MIN_WALL_MIN:g} min)"),
+        ])
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation, pr=url)
+    if in_peak_window(ctx.now(), ctx.config.peak_window):
+        # R1-B2: an open-PR fix round waits in in_review (the
+        # sweep re-enters it off-peak), never ready-with-slot.
+        st.queue.transition(
+            st.task_id, _abort_requeue_status(st.queue.get(st.task_id)))
+        st.trace.run_end("aborted")  # no attempt recorded: the run stopped
+        return _result(st, "peak_window", st.task_id)
+
+    # F-73 AC-1: ready the clone before any session — the factory
+    # identity (re-set every attempt) and the profile's setup. A
+    # broken setup fails every task the same way, so like an
+    # orchestrator error it stops the loop; but no session ran,
+    # so it spends no attempt budget.
+    if st.setup_runner is not None:
+        # The gate settings again, every attempt: a session of
+        # this run wrote ITS settings (no package registries,
+        # F-84) to the same file, and setup installs packages.
+        _gate_settings(st.profile, st.work, ctx.factory_root)
+    setup_refusal = _ready_clone(st.work, st.setup_runner,
+                                 st.setup_command, ctx.gate_timeout_sec)
+    if setup_refusal is not None:
+        reason = _esc(st, setup_refusal)
+        # F-110 AC-4: a setup failure on a branch that already
+        # carries COMMITTED work is a different fact from one on
+        # a pristine clone — with the reset above, only a commit
+        # can change what the retry's setup sees. The marker is
+        # production diagnostics (the owner reading any
+        # setup_failed task sees whether the model's own head
+        # broke the setup) and the bench's error classification
+        # reads the same truth.
+        tip = subprocess.run(
+            ["git", *GIT_HARDENING, "-C", str(st.work.root),
+             "rev-parse", "--verify", "--quiet",
+             f"refs/heads/{st.branch}"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        if tip and tip != st.base_sha:
+            reason += (f" — after committed work on the branch "
+                       f"({tip[:12]}, base {st.base_sha[:12]}): the "
+                       "setup is judging the model's own head")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "fail", [], None,
+            escalation="setup_failed", note=reason)
+        finish(ctx, st, attempt,
+               _abort_requeue_status(st.queue.get(st.task_id)),
+               [f"1. [setup_failed] {reason}"])
+        return _result(st, "error", st.task_id, escalation="setup_failed")
+    return None
+
+
+def _round_reset(st: _RunState) -> None:
+    """This round's state, initialised before anything can raise: the
+    error path records its attempt from whatever exists."""
+    st.round_no += 1
+    st.round_attempt_landed = False
+    st.guard_repeated = False  # R1-F2: per-round escalation state
+    st.round_wip = None  # F-79: what this round kept, if anything
+    st.round_lint_repair = None  # F-86: this round's repair, if any
+    st.records = []
+    st.reports = {"L0": None, "L1": None, "L2": None}
+    st.extra_findings = []
+    st.l0 = st.l1 = st.l2 = None
+    st.head_sha = None
+    st.changed = []
+    st.path = None
+    st.pushed = False
+    st.opened = False
+    st.round_keys = []  # this round's L2 finding keys (F-23)
+    st.reviewed = False  # did this round's review produce a verdict?
+    st.delta = None  # this round's review delta (None = full diff)
+    st.delta_files = None
+    st.final_field = None  # the final review's attempt-record summary
+    st.final_exhausted = False  # a failed final review, repeats spent
+
+
+def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """Run the round's implementer session: the prompt (carrying the
+    fix findings, the CI findings and the kept work as seeded), the
+    quota abort, the scope-request escalation, and the commit of
+    whatever the session produced (``head_sha``)."""
+    # The fix block below carries the newest entry's findings,
+    # so that entry renders without them (read once, not
+    # twice — the entry itself still renders, F-10 AC-10) and
+    # no entry ever renders the seeding hashes.
+    with st.trace.phase("implementer") as impl_spend:
+        prompt = _implementer_prompt(
+            st.task, st.slice_, st.branch,
+            st.log.render(omit_last_findings=st.prev_findings is not None),
+            st.attempt_no, st.max_attempts, fix_findings=st.prev_findings,
+            ci_findings=st.ci_fix_findings,
+            kept=st.kept if st.round_no == 1 else None,
+            setup_command=st.setup_command)
+        t0 = time.monotonic()
+        impl = ctx.session_runner(
+            "implementer", prompt, st.work.root, st.profile,
+            factory_root=ctx.factory_root, max_turns=st.budget["max_turns"],
+            # F-100: the seat's role and the registry config —
+            # the ONE resolver reads them.
+            role="implementer", config=ctx.config,
+            # F-64: the implementer may spend the budget MINUS
+            # the review reserve — the fan-out runs inside the
+            # reserve this window leaves.
+            timeout_min=st.impl_window, protected=st.protected,
+            system_prompt=st.implementer_system,
+            srt_bin_path=ctx.srt_bin_path,
+            run_id=st.work.run_id, task_id=st.task_id,
+            trace_sink=st.trace.append,  # F-30: live tool_call events
+            toolkit=st.toolkit_implementer,  # F-22: vetted toolkit
+            # F-84: the contract's declared dependencies shape
+            # this session's registry egress.
+            declared_dependencies=st.declared_deps,
+        )
+        st.session_seconds += time.monotonic() - t0
+        st.records = [impl]
+        st.impl = impl
+        impl_spend.add(impl)
+        # F-27: the session's vents reach the task's progress log
+        # the moment the session returns — before any gate can
+        # crash, and whatever the session's outcome was.
+        _log_vents(st.log, impl, "implementer", st.work.run_id,
+                   st.task_id, st.egress_secrets)
+        st.trace.session_end(impl, "implementer")  # F-30
+        if _is_quota(impl):
+            # F-118 AC-3: the implementer died on quota
+            # before any gate — the attempt still links a
+            # stored report, its emptiness explained.
+            impl_path = None
+            with contextlib.suppress(Exception):
+                impl_path = _store(
+                    st.reports_dir, st.work.run_id, st.attempt_no,
+                    st.reports,
+                    judged_tree=_judged_tree(st.work.root,
+                                             st.head_sha),
+                    stopped=_stopped_entry(
+                        seat="implementer", status=impl.status,
+                        reason=f"quota: {impl.reason or ''}",
+                        secrets=(*st.egress_secrets,)))
+            attempt = attempt_record(
+                ctx, st, st.attempt_no, st.started, "aborted", st.records,
+                impl_path,
+                escalation="quota_exhausted", note=impl.reason)
+            finish(ctx, st, attempt,
+                   _abort_requeue_status(st.queue.get(st.task_id)),
+                   [f"1. quota: {impl.reason}"])
+            return _result(st, "quota_exhausted", st.task_id,
+                           escalation="quota_exhausted")
+
+        # F-65 AC-3: a valid scope request escalates AT ONCE
+        # — no round is spent reverting anything, no review
+        # runs. The record is session-written, so the
+        # requests are parent-validated (bounds + shape);
+        # the SURVIVORS are safe to trust because a request
+        # can only ESCALATE, never widen — but every path
+        # and reason is attacker TEXT, so the note renders
+        # each through escape_approval_text (the F-63
+        # spoof class) BEFORE it lands in the attempt note
+        # (the queue would refuse control bytes at its next
+        # load otherwise). A request list that validates to
+        # nothing is reported to the next round instead.
+        scope_requests, request_refusals = parse_scope_requests(
+            impl, st.egress_secrets)
+        if scope_requests:
+            shown = "; ".join(
+                f"{escape_approval_text(req['path'])} "
+                f"({escape_approval_text(req['reason'])})"
+                for req in scope_requests
+            )
+            refusal_note = (
+                " — dropped as invalid: " + "; ".join(
+                    escape_approval_text(r) for r in request_refusals
+                )
+            ) if request_refusals else ""
+            note = (
+                "the implementer requested a wider scope: "
+                f"{shown}{refusal_note} — widen scope.paths in "
+                "the queue, record the re-approval "
+                "(`factory approve --adopt`), then `factory "
+                "recover "
+                "--evidence` (a request never widens anything "
+                "by itself)"
+            )
+            st.path = _store(
+                st.reports_dir, st.work.run_id, st.attempt_no, st.reports,
+                judged_tree=_judged_tree(st.work.root, st.head_sha),
+                stopped=_stopped_entry(
+                    seat="implementer",
+                    status=impl.status,
+                    reason="requested a wider scope before any "
+                           "gate ran",
+                    secrets=(*st.egress_secrets,)))
+            url, escalation, note = _keep_work(
+                ctx, st, "scope_change_needed", note)
+            attempt = attempt_record(
+                ctx, st, st.attempt_no, st.started, "escalated",
+                st.records, st.path,
+                escalation=escalation, note=note,
+                pr=url,
+            )
+            finish(ctx, st, attempt, "needs_human", [
+                "1. [scope] implementer requested a wider scope: "
+                + shown,
+            ])
+            return _result(st, "needs_human", st.task_id,
+                           escalation=escalation,
+                           pr=url, reports=st.reports)
+        for refusal in request_refusals:
+            st.extra_findings.append(
+                f"[scope request ignored] {escape_approval_text(refusal)}"
+            )
+
+        if impl.status != "completed":
+            st.extra_findings.append(
+                f"[session {impl.status}] the implementer session ended: "
+                f"{impl.reason}"
+            )
+        else:
+            st.head_sha, void = _commit_work(
+                st.work, st.branch, st.base_sha,
+                f"{st.task_id}: attempt {st.attempt_no}"
+            )
+            if void:
+                st.extra_findings.append(void)
+    return None
+
+
+def _gates_lint_repair(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """F-86 AC-1: ONE repair round for a purely mechanical gate
+    failure. Eligible only when L0 failed, nothing escalated, no
+    repair has run this attempt, and EVERY failing finding is the
+    lint or typecheck command's own output — a test failure, a
+    sentinel, a protected path, a scope or dependency finding keeps
+    today's failed-round path (and so does a repair that already
+    happened: one per attempt). The repair is an implementer-seat
+    session in THIS clone at the parent-granted cap, funded by the
+    attempt's own budgets — turns count toward the implementer's,
+    time toward the wall clock (the fit names the constant when it
+    refuses)."""
+    if not (st.l0.verdict == "fail" and not st.l0.escalations
+            and st.round_lint_repair is None):
+        return None
+    repair_commands = _lint_repair_commands(st.profile, st.l0)
+    fit = _lint_repair_fit(
+        st.budget, st.records, st.session_seconds,
+        now=ctx.now(), peak_window=ctx.config.peak_window)
+    if repair_commands is not None and fit.refusal is not None:
+        st.trace.append({
+            "type": "lint_repair",
+            "commands": repair_commands,
+            "outcome": "skipped",
+            "reason": fit.refusal,
+        })
+    elif repair_commands is not None:
+        t0 = time.monotonic()
+        try:
+            with st.trace.phase("implementer") as repair_spend:
+                repair = ctx.session_runner(
+                    "implementer",
+                    _lint_repair_prompt(
+                        st.task, st.attempt_no,
+                        repair_commands, st.l0,
+                        st.egress_secrets),
+                    st.work.root, st.profile,
+                    factory_root=ctx.factory_root,
+                    role="implementer",
+                    config=ctx.config,
+                    max_turns=fit.turns,
+                    timeout_min=fit.wall,
+                    protected=st.protected,
+                    system_prompt=st.implementer_system,
+                    srt_bin_path=ctx.srt_bin_path,
+                    run_id=st.work.run_id,
+                    task_id=st.task_id,
+                    trace_sink=st.trace.append,  # F-30
+                    toolkit=st.toolkit_implementer,
+                    declared_dependencies=st.declared_deps,
+                )
+                repair_spend.add(repair)
+        except Exception as exc:  # noqa: BLE001 — F-85's shape: the recovery never fails the round
+            st.session_seconds += time.monotonic() - t0
+            st.trace.append({
+                "type": "lint_repair",
+                "commands": repair_commands,
+                "outcome": "error",
+                "reason": (
+                    f"{type(exc).__name__}: {exc}"
+                )[:300] + (
+                    "; the attempt fails on the "
+                    "first L0"),
+            })
+            # nothing changed: the round falls
+            # through to today's failed-round
+            # path on the FIRST L0's findings.
+        else:
+            st.session_seconds += time.monotonic() - t0
+            st.records.append(repair)
+            _log_vents(st.log, repair, "implementer",
+                       st.work.run_id, st.task_id,
+                       st.egress_secrets)
+            st.trace.session_end(repair, "implementer")
+            if _is_quota(repair):
+                st.round_lint_repair = {
+                    "commands": repair_commands,
+                    "turns": _session_turns(repair),
+                    "outcome": "aborted",
+                }
+                st.trace.append({
+                    "type": "lint_repair",
+                    "commands": repair_commands,
+                    "turns": _session_turns(repair),
+                    "status": repair.status,
+                    "outcome": "quota",
+                })
+                return _quota_exhausted(ctx, st, repair)
+            # Commit whatever the repair left —
+            # a session that hit its cap may
+            # still have landed the fix — and
+            # run the FULL gate again on the
+            # new head (a no-op repair changes
+            # nothing and saves the pass).
+            repair_head, void = _commit_work(
+                st.work, st.branch, st.base_sha,
+                f"{st.task_id}: attempt {st.attempt_no} "
+                "gate repair")
+            if void is not None:
+                st.extra_findings.append(
+                    f"[gate repair] {void}")
+            elif repair_head is not None \
+                    and repair_head != st.head_sha:
+                st.head_sha = cast(str, repair_head)
+                # The superseded pass's clone is
+                # dead the moment the second L0
+                # runs on a fresh one — clean it
+                # here, or it lingers until the
+                # idle-run sweep reclaims it.
+                cleanup_run(st.clean)
+                st.clean = create_run(
+                    st.project, st.work.root,
+                    factory_root=ctx.factory_root,
+                    ref=st.head_sha)
+                st.runner, st.l0 = _full_l0(ctx, st, st.clean,
+                                            st.head_sha)
+            st.round_lint_repair = {
+                "commands": repair_commands,
+                "turns": _session_turns(repair),
+                "outcome": ("pass"
+                            if st.l0.verdict == "pass"
+                            else "fail"),
             }
-            usage = _attempt_usage(records)
-            if usage is not None:
-                record["token_usage"] = usage
-            # R1-5: the per-(kind, model) breakdown — a reviewer on
-            # another provider or model is never priced under the
-            # implementer's kind+model.
-            record["provider_usage"] = _attempt_provider_usage(
-                records, provider_record)
-            # F-83 AC-2/F-118 AC-4: the sessions' cost total — unknown
-            # (absent) when any session reported none and nothing
-            # estimateable took its place, whatever the outcome; a
-            # session-less attempt (records=[]) records no cost at all.
-            # An estimated part (a wall-clock abort's observed usage,
-            # priced from the registry's table) marks the attempt.
-            if records:
-                cost, estimated = _attempt_cost_estimated(
-                    records, provider_record, ctx.config.prices)
-                record["cost_usd"] = cost
-                if estimated:
-                    record["cost_estimated"] = True
-            models = [f"{r.seat}={r.model}" for r in records if r and r.model]
-            if models:
-                record["model"] = " ".join(models)
-            if report_path:
-                record["validator_report"] = str(report_path)
-            if round_lint_repair is not None:
-                # F-86 AC-3: the round's one mechanical-gate repair —
-                # which commands triggered it, the turns it spent
-                # (counted in turns/turns_by_seat above like any
-                # implementer session) and whether the second full L0
-                # passed.
-                record["lint_repair"] = round_lint_repair
-            record.update({k: v for k, v in extra.items() if v is not None})
-            # F-118 AC-1: every non-pass attempt carries its reason —
-            # one line from the record that decided the outcome (the
-            # failing gate's finding, the session that ended, or the
-            # escalation's class and note), built by the ONE reason
-            # builder off the SAME numbered-finding lines the progress
-            # log's entry holds.
-            if outcome != "pass":
-                record["reason"] = _attempt_reason(
-                    outcome, record.get("escalation"), record.get("note"),
-                    records, reports, extra_findings, egress_secrets)
-            # F-92 AC-2: the class the run escalated on, when keeping its
-            # work replaced it. Parent state only — _keep_work set it on
-            # THIS call's replacement; it is consumed here, once, and only
-            # onto the replaced class's attempt (never a session field:
-            # nothing a session writes reaches ``kept_original``).
-            original = kept_original.pop("escalation", None)
-            if (original and record.get("escalation") in KEEP_WORK_REPLACED
-                    and original != record.get("escalation")):
-                record["original_escalation"] = original
-            return record
+            st.trace.append({
+                "type": "lint_repair",
+                "commands": repair_commands,
+                "turns": _session_turns(repair),
+                "status": repair.status,
+                "head": st.head_sha[:12],
+                "outcome": st.round_lint_repair["outcome"],
+            })
+    return None
 
-        # F-92 AC-2: _keep_work's replaced class, handed to the attempt
-        # record it returns into (see attempt_record).
-        kept_original: dict[str, str] = {}
 
-        def _keep_work(escalation: str, note: str) -> "tuple[str | None, str, str]":
-            """F-72 AC-3: keep the run's work as an escalation DRAFT PR.
+def _gates_l0_escalation(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """F-72 AC-1: a GUARDED-only hit (protected path, failing
+    sentinel) on its first strike for every key becomes an L0 FAIL
+    finding for the next fix round — nothing is pushed, no PR is
+    opened, the round counts like any L0 FAIL round. Any IMMEDIATE
+    class beside it (a credential, a manifest, a risk flag) keeps
+    today's at-once escalation — a retry under an immediate class
+    would be a gate weakened. R1-F2: never convert when NO next
+    round can run — the promised retry would never happen, the
+    class would be masked behind attempts_exhausted, and the kept
+    work would publish the refused content. The strike escalates
+    as its own class."""
+    l0 = st.l0
+    immediate = [e for e in l0.escalations
+                 if e not in _GUARDED_RETRIES]
+    guarded_now = _guarded_strike_keys(l0)
+    repeated: list[tuple[str, str, str]] = []
+    if not immediate:
+        for key, cls, name in guarded_now:
+            st.guard_strikes[key] = (
+                st.guard_strikes.get(key, 0) + 1)
+            if st.guard_strikes[key] >= 2:
+                repeated.append((key, cls, name))
+    if (not immediate and not repeated and guarded_now
+            and st.attempt_no < st.max_attempts):
+        st.guard_retried = True
+        for _key, cls, name in guarded_now:
+            st.extra_findings.append(
+                _guarded_instruction(cls, name, l0))
+        # fall through: the L0 verdict is FAIL for
+        # both classes, so the round takes the
+        # normal failed-round path below.
+        return None
+    if repeated:
+        st.guard_repeated = True
+        escalation = next(
+            e for e in _L0_ESCALATION_ORDER
+            if e in {c for _, c, _ in repeated})
+        note = (
+            "the same guarded change in two "
+            "rounds of this run ("
+            + ", ".join(sorted(
+                name for _, _, name in repeated))
+            + ") — the contract or the project "
+            "rule is the likely problem, not "
+            "the implementation; L0 "
+            "escalations: "
+            + ", ".join(l0.escalations))
+    else:
+        escalation = next(
+            e for e in _L0_ESCALATION_ORDER
+            if e in l0.escalations)
+        note = ("L0 escalations: "
+                + ", ".join(l0.escalations))
+    if l0.risk_flags_added:
+        st.task["risk"] = sorted(
+            set(st.task.get("risk") or [])
+            | set(l0.risk_flags_added))
+        st.task["gates"]["merge"] = "human"
+    st.path = _store(st.reports_dir, st.work.run_id,
+                     st.attempt_no, st.reports,
+                     judged_tree=_judged_tree(
+                         st.work.root, st.head_sha))
+    if escalation in _GUARDED_RETRIES:
+        # R2-F1 part 1: the guarded classes
+        # keep no work on GitHub — the note
+        # names the stored report the owner
+        # judges from (reports stay on disk).
+        note += f"; L0 report: {st.path}"
+    url, escalation, note = _keep_work(
+        ctx, st, escalation, note)
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "escalated", st.records,
+        st.path,
+        escalation=escalation,
+        note=note,
+        sentinels=list(l0.sentinel_results),
+        pr=url,
+    )
+    finish(ctx, st, attempt, "needs_human",
+           _numbered_findings(
+               st.reports,
+               [f"[L0 escalation] {escalation}"],
+               secrets=(*st.egress_secrets,)))
+    return _result(st, "needs_human", st.task_id,
+                   escalation=escalation, pr=url,
+                   reports=st.reports)
 
-            The existing publish path, never a second one — check_pr_text,
-            check_push_content over the branch's WHOLE history (a seat
-            token in ANY commit refuses the push), push_branch, then the
-            PR seam with draft + the escalation label. Never for the
-            classes in :data:`_ESCALATION_PR_NEVER`, and only when the
-            run branch holds at least one commit beyond the base (a
-            session produced work). The clone outlives this call: the
-            run's own finally cleans it, AFTER the push.
 
-            R1-F2: while the run's net diff still carries a guarded hit
-            that was not adjudicated as a REPEAT (``guard_pending`` and
-            not ``guard_repeated``), NOTHING is pushed under any class —
-            the push would publish exactly the content the guard refused,
-            whether masked behind exhaustion or wearing the guarded class
-            without the strike count ever having spoken. The repeated-
-            strike guarded escalation still keeps its work: the class
-            names the content, and the owner's answer depends on seeing
-            it. R1-F3: a run that converted a guarded strike squashes
-            its history onto the base before pushing, exactly as the
-            validated publish does — a reverted guarded change leaves no
-            trace in ANY pushed history. R1-F4: the moment the PR exists,
-            its links land on disk — a later failure can record the
-            attempt around an already-durable link, never orphan a
-            pushed PR.
+def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
+                     delta, stage: str) -> "tuple[RunResult | None, object]":
+    """F-96: ONE verifier session per finding (a serious one two),
+    in waves capped by the profile — the ONE plumbing both review
+    fan-outs share (the round review's in delta mode, the final
+    review's over the full diff; ``run_verifier_fanout`` is the ONE
+    implementation every verifier site shares, eval parity included,
+    F-48 one layer down). The wall backstop and the quota branch
+    keep their shapes: a starved wave escalates, a quota record
+    aborts and requeues. ``stage`` names whose pass this is in the
+    starvation note — "verifier pass" (round) or "final
+    review's verifier pass" (final), base's exact strings."""
+    def _record(record) -> None:
+        st.records.append(record)
+        spend.add(record)
+        _log_vents(  # F-27
+            st.log, record, "verifier",
+            st.work.run_id, st.task_id,
+            st.egress_secrets)
+        st.trace.session_end(record, "verifier")  # F-30
 
-            Returns:
-                ``(pr_url | None, escalation, note)`` — the escalation and
-                note REPLACED with ``publish_refused``/``pr_create_failed``
-                (the original in the note) when the fence or gh refused,
-                so the attempt records what actually happened.
-            """
-            kept_original.clear()
-            # F-75 / R1-S1: once this run has PUBLISHED a PR, EVERY
-            # later escalation — including the NEVER classes — keeps
-            # THAT PR, converted to a draft: a red-CI PR must never sit
-            # ready-for-review while the task parks, whatever the class.
-            # The NEVER classes still push nothing new; the existing PR
-            # only gets drafted.
-            if ci_pr_url is not None:
-                kept_note = (
-                    note + f" — the run's PR {ci_pr_url} was converted to "
-                    "a draft and kept (its CI is red; the last validated "
-                    "head stays on the branch)"
+    def _wall(seconds: float) -> None:
+        st.session_seconds += seconds
+
+    fanout = run_verifier_fanout(
+        st.task, diff, union.findings,
+        delta=delta,
+        runner=ctx.session_runner,
+        run_dir=st.clean.root, profile=st.profile,
+        factory_root=ctx.factory_root,
+        config=ctx.config,
+        protected=st.protected,
+        system_prompt=st.verifier_system,
+        srt_bin_path=ctx.srt_bin_path,
+        run_id=st.work.run_id, task_id=st.task_id,
+        # F-22 x F-38: the verifier gets
+        # the REVIEWER's narrowed toolkit
+        # — the same read-only evidence
+        # surface the reviewers had.
+        toolkit=st.toolkit_reviewer,
+        parallel=_verifier_parallel(st.profile),
+        remaining_min=lambda: (
+            st.budget["wall_clock_min"]
+            - st.session_seconds / 60.0),
+        add_elapsed=_wall,
+        on_record=_record,
+        collect_vote=lambda session, one, ordinal: (
+            _collect_vote(
+                ctx, st, session, one, spend, ordinal)),
+        trace_sink=st.trace.append,  # F-30
+        declared_dependencies=st.declared_deps,
+    )
+    if fanout.quota is not None:
+        return _quota_exhausted(ctx, st, fanout.quota), None
+    if fanout.starved:
+        # A run never skips verification to
+        # fit (F-41 AC-4's rule): the wave
+        # that cannot start ends the task.
+        where = (
+            f"before the {stage}"
+            if fanout.starved == 1 else
+            f"mid-verifier-pass (wave "
+            f"{fanout.starved} could not "
+            "start)")
+        st.path = _store(st.reports_dir, st.work.run_id,
+                         st.attempt_no, st.reports,
+                         judged_tree=_judged_tree(
+                             st.work.root, st.head_sha))
+        url, escalation, note = _keep_work(
+            ctx, st, "budget_exhausted",
+            f"wall-clock budget spent "
+            f"{where}")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path, escalation=escalation,
+            note=note,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", [
+            f"1. wall-clock budget spent "
+            f"{where}",
+        ])
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation,
+                       pr=url,
+                       reports=st.reports,
+                       ), None
+    st.extra_findings.extend(fanout.notes)
+    return None, fanout.vote
+
+
+def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The round's delta review: peak-window and wall stops, the
+    prompt, the reviewer fan-out (each seat its own lens and role),
+    the per-seat verdict collection with its repair/re-run budget,
+    and — through :func:`_verifier_fanout` — the per-finding
+    verifier votes; then the verdict is settled and the convergence
+    frontier moved."""
+    reviewer_system = st.reviewer_system
+    reviewer_systems = st.reviewer_systems
+    reviewer_roles = st.reviewer_roles
+    with st.trace.phase("L2") as review_spend:
+        remaining_review = (st.budget["wall_clock_min"]
+                            - st.session_seconds / 60.0)
+        result = _review_round_stops(ctx, st, remaining_review)
+        if result is not None:
+            return result
+        diff = hardened_git(st.clean.root, "diff", "--no-color",
+                            "--no-ext-diff",
+                            f"{st.base_sha}...{st.head_sha}")
+        # F-23: from this run's second review on, the
+        # delta since the last reviewed sha is the
+        # reviewer's primary scope and the convergence
+        # rules (carried repeats, out-of-delta drops)
+        # apply — but only if that sha still exists in
+        # this clone: an implementer that amended or
+        # reset the reviewed round's commit makes it
+        # unreachable, and this round falls back to the
+        # full diff instead of dying on a bad object.
+        st.delta = st.delta_files = None
+        if st.last_reviewed is not None and _is_ancestor(
+                st.clean.root, st.last_reviewed, st.head_sha):
+            st.delta = hardened_git(
+                st.clean.root, "diff", "--no-color", "--no-ext-diff",
+                f"{st.last_reviewed}...{st.head_sha}")
+            st.delta_files = frozenset(
+                path
+                for change in diff_name_status(
+                    st.clean.root, st.last_reviewed, st.head_sha)
+                for path in (change.path, change.old_path)
+                if path
+            )
+        t0 = time.monotonic()
+        review_prompt = _review_prompt(
+            st.task, diff, st.reports["L0"], st.reports["L1"],
+            delta=st.delta, carried=st.raised)
+        # F-64 AC-1: every reviewer seat runs at the
+        # FIXED parent-granted cap — never a
+        # remainder, never a number a session record
+        # funds. The fan-out cannot be refused on
+        # turns: review is the quality guarantee,
+        # whatever the implementer used or claimed.
+        # (F-38 review finding 3's remainder sharing
+        # is superseded by this; the wall-clock
+        # backstop above stays the total bound.)
+        reviews = complete_records(run_sessions_parallel(
+            [("reviewer", review_prompt)]
+            * ctx.config.reviewers,
+            st.clean.root, st.profile,
+            runner=ctx.session_runner,
+            factory_root=ctx.factory_root,
+            config=ctx.config,
+            max_turns=REVIEWER_TURN_CAP,
+            timeout_min=remaining_review,
+            protected=st.protected,
+            system_prompt=reviewer_system,
+            # F-94: each seat's own lens.
+            seat_system_prompts=reviewer_systems,
+            # F-100: …and each seat's own role.
+            seat_roles=reviewer_roles,
+            srt_bin_path=ctx.srt_bin_path,
+            # The reviewers sit in the clean gate clone,
+            # but their vents belong to the task's run.
+            run_id=st.work.run_id, task_id=st.task_id,
+            trace_sink=st.trace.append,  # F-30
+            toolkit=st.toolkit_reviewer,  # F-22: narrowed
+            declared_dependencies=st.declared_deps,
+            # F-85: the seats' scratch HOMEs stay
+            # until this round's verdicts are
+            # parsed (a repair turn resumes a seat
+            # in its own HOME); swept below.
+            keep_scratch=True,
+        ))
+        st.session_seconds += time.monotonic() - t0
+        st.records.extend(reviews)
+        for review in reviews:
+            review_spend.add(review)
+            _log_vents(st.log, review, "reviewer",  # F-27
+                       st.work.run_id, st.task_id, st.egress_secrets)
+            st.trace.session_end(review, "reviewer")  # F-30
+        quota = next(
+            (r for r in reviews if _is_quota(r)), None
+        )
+        if quota is not None:
+            return _quota_exhausted(ctx, st, quota)
+        # F-38: merge the verdicts into the union,
+        # vote it, then converge — in that order. A
+        # verdict still invalid after its one retry
+        # fails the whole review (the single-reviewer
+        # rule, unchanged), and the verifier only
+        # runs when there are findings to vote on.
+        verdicts, quota_result = _collect_verdicts(
+            ctx, st, reviews, review_prompt, review_spend,
+            "reviewer")
+        if quota_result is not None:
+            return quota_result
+        # F-85: every verdict is parsed and every
+        # repair this round will run has run — the
+        # seats' transcripts are spent.
+        sweep_fanout_scratch(
+            run_settings_base(st.clean.root,
+                              ctx.factory_root))
+        union = merge_reviews(verdicts)
+        vote = None
+        if union.parse_error is None and union.findings:
+            result, vote = _verifier_fanout(
+                ctx, st, diff, union, review_spend,
+                st.delta, "verifier pass")
+            if result is not None:
+                return result
+        _settle_round_l2(ctx, st, union, vote, reviews)
+    return None
+
+
+def _review_round_stops(ctx: _Ctx, st: _RunState,
+                       remaining_review: float) -> "RunResult | None":
+    """The round review's two window stops: the peak window before
+    the next session starts (the attempt aborted, the change's fate
+    named), and a spent wall clock before the L2 review (the
+    budget_exhausted park, work kept)."""
+    if in_peak_window(ctx.now(), ctx.config.peak_window):
+        # The round is validated but the window stops the
+        # next session start. The tokens and the attempt
+        # are recorded (aborted — the window is nobody's
+        # fault) and the next session is told the change
+        # existed and was discarded with the run.
+        st.path = _store(st.reports_dir, st.work.run_id,
+                         st.attempt_no, st.reports,
+                         judged_tree=_judged_tree(st.work.root,
+                                                  st.head_sha))
+        # F-79: a fix round's validated change
+        # is KEPT (round_wip), and the task
+        # returns to in_review — never ready
+        # under its own open PR.
+        fate = (
+            "kept for the next fix round on this PR"
+            if st.round_wip is not None
+            else "discarded with the run")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "aborted",
+            st.records, st.path,
+            note=f"peak window before the L2 review; the change "
+                 f"(head {st.head_sha[:12]}, passed L0 and L1) was "
+                 f"{fate}",
+        )
+        finish(ctx, st, attempt, _abort_requeue_status(
+            st.queue.get(st.task_id)), [
+            f"1. peak window stopped attempt {st.attempt_no} before "
+            f"the L2 review: its change (head {st.head_sha[:12]}) had "
+            f"passed L0 and L1 and was {fate}"
+            + ("" if st.round_wip is not None else " — redo it"),
+        ])
+        return _result(st, "peak_window", st.task_id,
+                       reports=st.reports)
+    if remaining_review <= 0:
+        st.path = _store(st.reports_dir, st.work.run_id,
+                         st.attempt_no, st.reports,
+                         judged_tree=_judged_tree(st.work.root,
+                                                  st.head_sha))
+        url, escalation, note = _keep_work(
+            ctx, st, "budget_exhausted",
+            "wall-clock budget spent before the L2 review")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path,
+            escalation=escalation,
+            note=note,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human",
+               ["1. wall-clock budget spent before the L2 review"])
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation, pr=url,
+                       reports=st.reports)
+
+
+
+def _settle_round_l2(ctx: _Ctx, st: _RunState, union, vote,
+                     reviews) -> None:
+    """The round review's verdict: settled through the ONE shared
+    chain (factory.l2.settle_review_verdict), stored, the kept
+    siblings pooled, and the convergence frontier moved only by a
+    review where every seat completed and the verdict parsed."""
+    # F-48 (M-3): the post-review chain — union,
+    # vote, convergence — is ONE shared function
+    # (factory.l2.settle_review_verdict), so the
+    # eval measures the verdict this queue
+    # actually renders, not a drifting copy.
+    st.l2 = settle_review_verdict(
+        union, st.prior, st.delta_files,
+        delta_mode=st.delta is not None,
+        vote=vote, reviewers=ctx.config.reviewers,
+        # F-94 AC-3: the parent's half of the
+        # sibling rule for base...head (the
+        # reviewer's flag is the other half).
+        outside_diff=_outside_diff(
+            st.clean.root, st.base_sha,
+            cast(str, st.head_sha)),
+    )
+    st.reports["L2"] = st.l2.to_dict()
+    # F-96 round 4: harvest the kept siblings
+    # into the attempt-wide pool.
+    for _f in st.l2.findings:
+        if (isinstance(_f, L2Finding)
+                and _f.sibling and _f.key):
+            st.sibling_pool[_f.key] = _f.__dict__
+    st.trace.gate_checks(st.reports["L2"])  # F-30 AC-3
+    # Only a review where every reviewer session
+    # completed and the merged verdict parsed moves
+    # the frontier. A crashed, timed-out or invalid
+    # review reviewed nothing: the next round's
+    # delta must still cover this head, or code no
+    # reviewer ever saw would become "outside the
+    # delta" and its findings dropped. (A failed
+    # verifier session keeps ITS finding — the
+    # other findings' votes stand; it un-reviews
+    # nothing.)
+    st.reviewed = (
+        all(r.status == "completed" for r in reviews)
+        and st.l2.parse_error is None
+    )
+    if st.reviewed:
+        st.last_valid_l2 = st.l2.to_dict()
+        st.round_keys = [
+            f.key for f in st.l2.findings
+            if isinstance(f, L2Finding) and f.key
+        ]
+        st.raised = [
+            {"key": f.key, "file": f.file,
+             "severity": f.severity, "text": f.text}
+            for f in st.l2.findings if isinstance(f, L2Finding)
+        ]
+        for key in st.round_keys:
+            st.prior[key] = st.head_sha
+        st.last_reviewed = st.head_sha
+
+
+
+def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """F-41: the final full review. A fix round's review scopes to
+    the delta (F-23), so a defect in a file the fix rounds never
+    touched — flagged by nobody in round one, invisible to L0/L1
+    because nothing tests it — can ride a passing delta review all
+    the way to publish (F-16's run did). When this attempt has
+    already reviewed once and the round's delta review passed, ONE
+    more full review runs before anything publishes (AC-1); a round
+    that owes a repeat (AC-3) runs it as its only review. A round
+    whose review was already full — the attempt's first, or the
+    history-rewrite fallback — needs no second one."""
+    reviewer_system = st.reviewer_system
+    reviewer_systems = st.reviewer_systems
+    reviewer_roles = st.reviewer_roles
+    with st.trace.phase("L2-final") as final_spend:
+        remaining_final = (st.budget["wall_clock_min"]
+                           - st.session_seconds / 60.0)
+        result = _review_final_stops(ctx, st, remaining_final)
+        if result is not None:
+            return result
+        diff = hardened_git(st.clean.root, "diff", "--no-color",
+                            "--no-ext-diff",
+                            f"{st.base_sha}...{st.head_sha}")
+        # AC-1: the complete diff is the scope — no
+        # delta section, no carried-findings
+        # suppression. This is the round-one prompt
+        # shape, in fresh contexts, at the end.
+        final_prompt = _review_prompt(
+            st.task, diff, st.reports["L0"], st.reports["L1"])
+        # F-64 AC-1: the final review's seats run at
+        # the SAME fixed caps as the round review's —
+        # guaranteed, never remainder-funded (F-41
+        # AC-4's "never skip the final review" now
+        # holds on turns absolutely; the wall clock
+        # backstop above stays).
+        t0 = time.monotonic()
+        final_reviews = complete_records(run_sessions_parallel(
+            [("reviewer", final_prompt)]
+            * ctx.config.reviewers,
+            st.clean.root, st.profile,
+            runner=ctx.session_runner,
+            factory_root=ctx.factory_root,
+            config=ctx.config,
+            max_turns=REVIEWER_TURN_CAP,
+            timeout_min=remaining_final,
+            protected=st.protected,
+            system_prompt=reviewer_system,
+            # F-94: each seat's own lens.
+            seat_system_prompts=reviewer_systems,
+            # F-100: …and each seat's own role.
+            seat_roles=reviewer_roles,
+            srt_bin_path=ctx.srt_bin_path,
+            run_id=st.work.run_id, task_id=st.task_id,
+            trace_sink=st.trace.append,  # F-30
+            toolkit=st.toolkit_reviewer,  # F-22: narrowed
+            declared_dependencies=st.declared_deps,
+            # F-85: kept for this review's repair
+            # turns, swept below.
+            keep_scratch=True,
+        ))
+        st.session_seconds += time.monotonic() - t0
+        st.records.extend(final_reviews)
+        for review in final_reviews:
+            final_spend.add(review)
+            _log_vents(st.log, review, "reviewer",  # F-27
+                       st.work.run_id, st.task_id, st.egress_secrets)
+            st.trace.session_end(review, "reviewer")  # F-30
+        quota = next(
+            (r for r in final_reviews if _is_quota(r)), None
+        )
+        if quota is not None:
+            return _quota_exhausted(ctx, st, quota)
+        verdicts, quota_result = _collect_verdicts(
+            ctx, st, final_reviews, final_prompt, final_spend,
+            "final-review")
+        if quota_result is not None:
+            return quota_result
+        # F-85: this review's repairs are done —
+        # sweep the seats' transcripts.
+        sweep_fanout_scratch(
+            run_settings_base(st.clean.root,
+                              ctx.factory_root))
+        union = merge_reviews(verdicts)
+        vote = None
+        if union.parse_error is None and union.findings:
+            # F-96: the final review's verifier
+            # fan-out — the same ONE
+            # implementation as the round's (no
+            # delta: the complete diff is the
+            # scope).
+            result, vote = _verifier_fanout(
+                ctx, st, diff, union, final_spend, None,
+                "final review's verifier pass")
+            if result is not None:
+                return result
+        _settle_final_l2(ctx, st, union, vote, final_reviews)
+    return None
+
+
+def _review_final_stops(ctx: _Ctx, st: _RunState,
+                       remaining_final: float) -> "RunResult | None":
+    """The final review's two window stops: the peak window and the
+    spent wall clock (F-41 AC-4: a run never skips the final review
+    to publish in time)."""
+    if in_peak_window(ctx.now(), ctx.config.peak_window):
+        # Same rule as the regular review: the
+        # window stops the next session start, the
+        # attempt is recorded (aborted — the
+        # window is nobody's fault) and the next
+        # session is told the change existed and
+        # was discarded with the run.
+        st.path = _store(st.reports_dir, st.work.run_id,
+                         st.attempt_no, st.reports,
+                         judged_tree=_judged_tree(
+                             st.work.root, st.head_sha))
+        fate = (
+            "kept for the next fix round on this PR"
+            if st.round_wip is not None
+            else "discarded with the run")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "aborted",
+            st.records, st.path,
+            note=(f"peak window before the final review; "
+                  f"the change (head {st.head_sha[:12]}, "
+                  f"passed L0, L1 and the delta review) "
+                  f"was {fate}"),
+        )
+        finish(ctx, st, attempt, _abort_requeue_status(
+            st.queue.get(st.task_id)), [
+            f"1. peak window stopped attempt "
+            f"{st.attempt_no} before the final review: its "
+            f"change (head {st.head_sha[:12]}) had passed "
+            f"L0, L1 and the delta review and was "
+            f"{fate}"
+            + ("" if st.round_wip is not None
+               else " — redo it"),
+        ])
+        return _result(st, "peak_window", st.task_id,
+                       reports=st.reports)
+    if remaining_final <= 0:
+        # AC-4: a run never skips the final review
+        # to publish in time — the budget that
+        # cannot fit it ends the task instead.
+        st.path = _store(st.reports_dir, st.work.run_id,
+                         st.attempt_no, st.reports,
+                         judged_tree=_judged_tree(
+                             st.work.root, st.head_sha))
+        url, escalation, note = _keep_work(
+            ctx, st, "budget_exhausted",
+            "wall-clock budget spent before the "
+            "final review")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path, escalation=escalation,
+            note=note,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", [
+            "1. wall-clock budget spent before the "
+            "final review",
+        ])
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation,
+                       pr=url,
+                       reports=st.reports)
+
+
+
+def _settle_final_l2(ctx: _Ctx, st: _RunState, union, vote,
+                     final_reviews) -> None:
+    """The final review's verdict: full-diff mode, final=True (only a
+    surviving blocking or major finding fails it), the delta report
+    kept beside the authoritative one, and the bounded repeat spent
+    or exhausted."""
+    # AC-2: the F-23 delta rules do not apply —
+    # the full diff is the scope, nothing is out
+    # of it and no missed_earlier is owed — so
+    # convergence runs in full-diff mode; only a
+    # surviving blocking or major finding fails
+    # the final review (a declared fail alone
+    # does not: minors reach the PR body within
+    # the nit budget). F-48 (M-3): the chain is
+    # the ONE shared function, final=True for
+    # F-41's failure rule.
+    st.l2 = settle_review_verdict(
+        union, st.prior, frozenset(),
+        delta_mode=False, vote=vote,
+        reviewers=ctx.config.reviewers, final=True,
+        outside_diff=_outside_diff(
+            st.clean.root, st.base_sha,
+            cast(str, st.head_sha)),
+    )
+    if st.reports.get("L2") is not None:
+        # The round's delta review stays on the
+        # record; the final review is the
+        # authoritative L2 from here (AC-5).
+        st.reports["L2-delta"] = st.reports["L2"]
+    st.reports["L2"] = st.l2.to_dict()
+    # F-96 round 4: the final review's kept
+    # siblings join the pool too.
+    for _f in st.l2.findings:
+        if (isinstance(_f, L2Finding)
+                and _f.sibling and _f.key):
+            st.sibling_pool[_f.key] = _f.__dict__
+    st.trace.gate_checks(st.reports["L2"])  # F-30 AC-3
+    st.reviewed = (
+        all(r.status == "completed"
+            for r in final_reviews)
+        and st.l2.parse_error is None
+    )
+    st.final_field = _final_review_field(
+        st.l2, repeat=st.final_pending)
+    if st.reviewed:
+        st.last_valid_l2 = st.l2.to_dict()
+    if st.l2.verdict == "pass":
+        st.final_pending = False
+    else:
+        # The findings are the next round's work
+        # (AC-3): seed the convergence state
+        # exactly as a failed review round does,
+        # and either spend one of the bounded
+        # repeats or end the task — a loop of
+        # failed final reviews is the F-23
+        # bounce, one layer up.
+        if st.reviewed:
+            st.round_keys = [
+                f.key for f in st.l2.findings
+                if isinstance(f, L2Finding) and f.key
+            ]
+            st.raised = [
+                {"key": f.key, "file": f.file,
+                 "severity": f.severity, "text": f.text}
+                for f in st.l2.findings
+                if isinstance(f, L2Finding)
+            ]
+            for key in st.round_keys:
+                st.prior[key] = st.head_sha
+            st.last_reviewed = st.head_sha
+        if st.final_repeats_left > 0:
+            st.final_repeats_left -= 1
+            st.final_pending = True
+        else:
+            st.final_exhausted = True
+
+
+
+def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The gates on the round's clean clone (``st.clean``, created and
+    finally-cleaned by the driver): the full L0, the one mechanical
+    repair, the guarded-strike policy, L1, the round's delta review
+    and the F-41 final review — in today's order."""
+    st.runner, st.l0 = _full_l0(ctx, st, st.clean, cast(str, st.head_sha))
+    result = _gates_lint_repair(ctx, st)
+    if result is not None:
+        return result
+    # R1-F2: the net diff's guarded state — True while
+    # this round's L0 still sees a guarded hit (never
+    # reverted), False once it does not.
+    st.guard_pending = bool(_guarded_strike_keys(st.l0))
+    if st.l0.escalations:
+        result = _gates_l0_escalation(ctx, st)
+        if result is not None:
+            return result
+    if st.l0.verdict == "pass":
+        with st.trace.phase("L1"):
+            st.l1 = run_l1(st.profile, st.clean.root, st.base_sha,
+                           cast(str, st.head_sha), task=st.task,
+                           runner=st.runner,
+                           timeout_sec=ctx.gate_timeout_sec)
+            st.reports["L1"] = st.l1.to_dict()
+            st.trace.gate_checks(st.reports["L1"])  # F-30 AC-3
+        if st.l1.verdict == "pass":
+            # F-79 AC-1: validated — kept before the
+            # review (or anything else) can end the
+            # round without a publish.
+            _keep_wip(ctx, st, cast(str, st.head_sha))
+    # A round that owes a final-review repeat (F-41 AC-3)
+    # skips its regular review entirely: the repeat is
+    # the round's review, over the full diff.
+    if (st.l1 is not None and st.l1.verdict == "pass"
+            and not st.final_pending):
+        result = _review_round(ctx, st)
+        if result is not None:
+            return result
+    if st.final_pending or (
+        st.reviewed and st.l2 is not None
+            and st.l2.verdict == "pass" and st.delta is not None
+    ):
+        result = _review_final(ctx, st)
+        if result is not None:
+            return result
+    st.changed = [c.path for c in diff_name_status(
+        st.clean.root, st.base_sha, cast(str, st.head_sha))]
+    return None
+
+
+def _phase_review(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """F-72 AC-2: an arbiter settles a non-converging review before
+    the owner. Where review_not_converging fires today (the F-23
+    no-progress stop, the F-41 exhausted final review) and there are
+    findings to rule on, the parent first starts ONE arbiter session
+    per run: it gets the contract, the diff and ONLY the repeated
+    findings (id + text) — never the implementer's or the reviewer's
+    argument — and rules each finding valid | invalid | contract
+    through the structured ruling protocol. A contract ruling, a
+    failed arbiter session, or a second stop after a ruling escalates
+    review_not_converging with the rulings attached; invalid drops
+    the finding (recorded); all-invalid settles the dispute and the
+    round publishes; valid grants exactly one more fix round. The
+    arbiter can never pass L0/L1, approve or merge — its only powers
+    are dropping findings it rules wrong and naming the contract at
+    fault."""
+    st.arbiter_fix = False
+    if not (st.l2 is not None and st.l2.findings
+            and (_round_stuck(st.l0, st.l1, st.l2) or st.final_exhausted)):
+        return None
+    arb_findings = [f for f in st.l2.findings
+                    if isinstance(f, L2Finding)]
+    arb_error: "str | None" = None
+    if st.arbiter_used:
+        arb_error = ("the review is still not converging "
+                     "after the arbiter's ruling")
+    elif st.attempt_no >= st.max_attempts:
+        # R1-F10: a ruling's extra round can never run —
+        # no session is spent, and the stop escalates as
+        # it did before the seat existed.
+        arb_error = ("no attempt budget remains for an "
+                     "arbiter ruling's extra round")
+    else:
+        remaining_arb = (st.budget["wall_clock_min"]
+                         - st.session_seconds / 60.0)
+        if remaining_arb <= 0:
+            arb_error = ("wall-clock budget spent before "
+                         "the arbiter")
+        else:
+            arb_diff = hardened_git(
+                st.work.root, "diff", "--no-color", "--no-ext-diff",
+                f"{st.base_sha}...{st.head_sha}")
+            t0 = time.monotonic()
+            arb_record = ctx.session_runner(
+                "arbiter",
+                _arbiter_prompt(st.task, arb_diff, arb_findings),
+                st.work.root, st.profile,
+                role="arbiter", config=ctx.config,
+                factory_root=ctx.factory_root,
+                max_turns=ARBITER_TURN_CAP,
+                timeout_min=remaining_arb,
+                protected=st.protected,
+                system_prompt=st.reviewer_system,
+                srt_bin_path=ctx.srt_bin_path,
+                run_id=st.work.run_id, task_id=st.task_id,
+                trace_sink=st.trace.append,
+                toolkit=st.toolkit_reviewer,
+                declared_dependencies=st.declared_deps,
+            )
+            st.session_seconds += time.monotonic() - t0
+            st.records.append(arb_record)
+            _log_vents(st.log, arb_record, "arbiter", st.work.run_id,
+                       st.task_id, st.egress_secrets)
+            st.trace.session_end(arb_record, "arbiter")
+            st.arbiter_used = True
+            if arb_record.status == "completed":
+                parsed = parse_arbiter_rulings(
+                    arb_record.result,
+                    [f.id for f in arb_findings])
+                if parsed.error is not None:
+                    arb_error = parsed.error
+                else:
+                    st.arbiter_rulings = parsed.rulings
+            else:
+                arb_error = (
+                    "the arbiter session ended: "
+                    + _esc(st, arb_record.reason or "no reason"))
+    if arb_error is not None:
+        return _arbiter_error_park(ctx, st, arb_error)
+
+    contract_rulings = [r for r in (st.arbiter_rulings or [])
+                        if r["ruling"] == "contract"]
+    if contract_rulings:
+        return _arbiter_contract_park(ctx, st, contract_rulings)
+
+    valid_rulings = [r for r in (st.arbiter_rulings or [])
+                     if r["ruling"] != "contract"]
+    dropped = [r for r in valid_rulings
+               if r["ruling"] == "invalid"]
+    kept_ids = {r["id"] for r in valid_rulings
+                if r["ruling"] == "valid"}
+    for drop in dropped:
+        st.extra_findings.append(
+            f"[L2 arbiter] {drop['id']} ruled invalid — "
+            f"dropped ({_esc(st, drop['reason'])}) — for the "
+            "record, not to fix"
+        )
+    if not kept_ids:
+        # All invalid: the dispute was noise; the findings
+        # drop (recorded, the verifier_dropped shape — they
+        # leave the findings list and ride their own
+        # ledger) and the round publishes through the
+        # normal gate chain — L0/L1 already passed and the
+        # F-41 final review still runs when due.
+        st.l2 = replace(st.l2, verdict="pass", no_progress=False,
+                        no_progress_reason=None, findings=[])
+        st.reports["L2"] = {
+            **st.l2.to_dict(),
+            "arbiter_rulings": st.arbiter_rulings,
+            "arbiter_dropped": dropped,
+        }
+        st.final_exhausted = False
+    else:
+        # At least one valid ruling: exactly one more fix
+        # round, carrying only the findings that stand.
+        kept_dicts = []
+        for f in st.l2.findings:
+            entry = {"text": f.text}
+            for key in ("id", "axis", "severity", "file",
+                        "line", "reported_by"):
+                if getattr(f, key, None) is not None:
+                    entry[key] = getattr(f, key)
+            kept_dicts.append(entry)
+        st.reports["L2"] = {
+            **st.reports["L2"],
+            "findings": [e for e in kept_dicts
+                         if e.get("id") in kept_ids],
+            "arbiter_rulings": st.arbiter_rulings,
+            "arbiter_dropped": dropped,
+        }
+        st.arbiter_fix = True
+        if st.final_exhausted:
+            # The arbiter's round IS the final repeat: the
+            # next round runs its review as the final one.
+            st.final_pending = True
+            st.final_exhausted = False
+    return None
+
+
+def _arbiter_error_park(ctx: _Ctx, st: _RunState, arb_error: str) -> RunResult:
+    """The arbiter could not settle the non-convergence (it failed,
+    its rulings did not parse, or a second stop followed a ruling):
+    the review_not_converging park, with the rulings so far and the
+    arbiter's error on the record."""
+    rulings_note = ""
+    if st.arbiter_rulings:
+        rulings_note = " Rulings so far: " + "; ".join(
+            f"{r['id']}->{r['ruling']} ({_esc(st, r['reason'])})"
+            for r in st.arbiter_rulings)
+    st.reports["L2"] = {**st.reports["L2"],
+                        "arbiter_rulings": st.arbiter_rulings
+                        or []}
+    note = (f"review_not_converging and the arbiter "
+            f"could not settle it — {arb_error}."
+            f"{rulings_note}")
+    st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
+                     st.reports,
+                     judged_tree=_judged_tree(
+                         st.work.root, st.head_sha))
+    url, escalation, note = _keep_work(
+        ctx, st, "review_not_converging", note)
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "escalated",
+        st.records, st.path,
+        escalation=escalation, note=note,
+        sentinels=list(st.l0.sentinel_results)
+        if st.l0 is not None else None,
+        review_drops=_review_drops(st.l2),
+        review_rerates=_review_rerates(st.l2),
+        final_review=st.final_field,
+        pr=url,
+    )
+    finish(ctx, st, attempt, "needs_human",
+           _numbered_findings(
+               st.reports, [*st.extra_findings,
+                            f"[L2 arbiter] {arb_error}"],
+               secrets=(*st.egress_secrets,)),
+           finding_keys=st.round_keys)
+    return _result(st, "needs_human", st.task_id,
+                   escalation=escalation, pr=url,
+                   reports=st.reports)
+
+
+def _arbiter_contract_park(ctx: _Ctx, st: _RunState,
+                           contract_rulings: list) -> RunResult:
+    """The arbiter ruled the CONTRACT at fault: the same park, with
+    the ruling reasons — the contract, not the code, needs the
+    owner."""
+    st.reports["L2"] = {**st.reports["L2"],
+                        "arbiter_rulings": st.arbiter_rulings}
+    reason = "; ".join(
+        f"{r['id']} ({_esc(st, r['reason'])})"
+        for r in contract_rulings)
+    note = (f"the arbiter ruled the contract at fault: "
+            f"{reason} — the contract, not the code, "
+            "needs the owner")
+    st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
+                     st.reports,
+                     judged_tree=_judged_tree(
+                         st.work.root, st.head_sha))
+    url, escalation, note = _keep_work(
+        ctx, st, "review_not_converging", note)
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "escalated",
+        st.records, st.path,
+        escalation=escalation, note=note,
+        sentinels=list(st.l0.sentinel_results)
+        if st.l0 is not None else None,
+        review_drops=_review_drops(st.l2),
+        review_rerates=_review_rerates(st.l2),
+        final_review=st.final_field,
+        pr=url,
+    )
+    finish(ctx, st, attempt, "needs_human",
+           _numbered_findings(
+               st.reports, [*st.extra_findings,
+                            f"[L2 arbiter] contract: "
+                            f"{reason}"],
+               secrets=(*st.egress_secrets,)),
+           finding_keys=st.round_keys)
+    return _result(st, "needs_human", st.task_id,
+                   escalation=escalation, pr=url,
+                   reports=st.reports)
+
+
+
+def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
+    """Store the round's report (explaining an empty one), render the
+    numbered findings, and compute whether every gate passed."""
+    # F-118 AC-3: a round that ended before any gate result
+    # (the implementer session died, nothing was committed)
+    # stores its report with WHY it is empty — never the
+    # audit's silent {"L0": null, "L1": null, "L2": null}.
+    round_stopped = None
+    if all(st.reports.get(_layer) is None
+           for _layer in ("L0", "L1", "L2")):
+        decider = _session_decider_record(st.records)
+        if decider is not None:
+            round_stopped = _stopped_entry(
+                seat=getattr(decider, "seat", None),
+                status=getattr(decider, "status", None),
+                reason=(getattr(decider, "reason", None)
+                        or "no reason given"),
+                secrets=(*st.egress_secrets,))
+        else:
+            round_stopped = _stopped_entry(
+                step="round",
+                reason=(_session_decider_line(st.records)
+                        or (st.extra_findings[0]
+                            if st.extra_findings else
+                            "the round ended before any gate "
+                            "result")),
+                secrets=(*st.egress_secrets,))
+    st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
+                     st.reports,
+                     judged_tree=_judged_tree(st.work.root, st.head_sha),
+                     stopped=round_stopped)
+    st.findings = _numbered_findings(st.reports, st.extra_findings,
+                                     secrets=(*st.egress_secrets,))
+    st.passed = all(x is not None and x.verdict == "pass"
+                    for x in (st.l0, st.l1, st.l2))
+
+
+def _publish_body(ctx: _Ctx, st: _RunState) -> "tuple[str, str, list, bool]":
+    """F-73 AC-2: nothing is published under another identity. Every
+    author and committer in base..head is checked BEFORE any rebuild;
+    a foreign identity (a session committed as someone else) rebuilds
+    the branch as ONE commit on the base through F-72's squash, tree
+    asserted equal — the run is NOT failed: the content was validated,
+    only the attribution is corrected. The identities found are named
+    in the attempt record, escaped. F-72 AC-1 integrity: a guarded
+    change this run converted and a later round reverted must leave NO
+    trace in the published history. Then the PR body through the
+    egress seam and both fences."""
+    foreign = _foreign_identities(
+        st.work, st.base_sha, cast(str, st.head_sha))
+    identity_repaired = bool(foreign)
+    if foreign:
+        st.trace.append({
+            "type": "identity_repair", "at": "publish",
+            "foreign": [_esc(st, f) for f in foreign],
+        })
+    if st.guard_retried or identity_repaired:
+        st.head_sha = _squash_round_history(
+            st.work, st.branch, st.base_sha, cast(str, st.head_sha),
+            f"{st.task_id}: attempt {st.attempt_no}")
+    st.task = st.queue.get(st.task_id)
+    # F-43 (C-1): the PR body's session-text inputs
+    # pass the egress seam BEFORE the body is built —
+    # the implementer's notes and the whole validator
+    # report (every L2 finding text, the verdict JSON)
+    # — scrubbed first, THEN capped (redact-then-cap,
+    # the F-27 invariant: a cap landing inside a
+    # credential would leak its other half). The stored
+    # reports are not touched: this is a projection for
+    # the body. Scrubbed ONCE, before the shrink loop
+    # (review round 1, finding 9): compaction only
+    # shortens already-scrubbed text, so re-scrubbing
+    # per tail walked and regex-scrubbed the whole
+    # report up to three times for the same result.
+    scrubbed_reports = {
+        key: scrub_session_value(value, st.egress_secrets)
+        for key, value in st.reports.items()
+    }
+    scrubbed_notes = scrub_session_text(
+        st.impl.result or "", st.egress_secrets)[:_PR_NOTES_CAP]
+    for tail in (_PR_OUTPUT_TAIL, 200, 0):  # shrink outputs to fit GitHub
+        body = build_pr_body(
+            st.task, st.profile, branch=st.branch, base_sha=st.base_sha,
+            head_sha=cast(str, st.head_sha),
+            changed_paths=st.changed,
+            reports={k: _compact(v, tail)
+                     for k, v in scrubbed_reports.items()},
+            l1_report=st.l1,
+            extra_flags=cast("Any", st.l0).risk_flags_added,
+            implementer_notes=scrubbed_notes,
+            attempt=st.attempt_no,
+            # F-83 AC-1: the implementer's turns —
+            # the number budget.max_turns bounds —
+            # against the cap, never the all-seat
+            # sum that misreported wo21's round.
+            implementer_turns=_turns_by_seat(
+                st.records).get("implementer"),
+            # F-100 AC-4: the implementer's model,
+            # from the parent's resolver record
+            # (alias-expanded; the final reviewer's
+            # joins when F-97 lands its seats).
+            implementer_model=st.provider_record.get(
+                "model"),
+        )
+        if len(body) <= _PR_BODY_LIMIT:
+            break
+    check_pr_body(body)  # no PR without every section
+    # F-42 review finding 2: the attribution refusal
+    # belongs BEFORE the push — raised after it, the
+    # branch is already public and the task escalates
+    # pr_create_failed with a stranded branch. Free
+    # text only (fences skipped): quoted trailers in
+    # the validator report are evidence, not
+    # attribution. F-43 AC-2: the same call is the
+    # literal-token fence — an independent second
+    # check that assumes the seam above may have
+    # failed, so the secrets travel with it.
+    pr_title = f"{st.task_id}: {st.task.get('title', '')}"
+    check_pr_text(pr_title, body, secrets=(*st.egress_secrets,))
+    # F-62 AC-2: the PR-text fence covers the PR's
+    # words; this fence covers the PR's CONTENT —
+    # every diff line and commit message being
+    # published, against every secret this run
+    # holds, in the literal and simple encoded
+    # forms. Same refusal type as check_pr_text, so
+    # the same escalation path handles it.
+    check_push_content(
+        st.work.root, st.base_sha, cast(str, st.head_sha),
+        secrets=(*st.egress_secrets,),
+    )
+    return body, pr_title, foreign, identity_repaired
+
+
+def _publish_push(ctx: _Ctx, st: _RunState, body: str, pr_title: str,
+                  identity_repaired: bool) -> str:
+    """The push and the PR: either the run's first (a new PR through
+    the seam) or F-75's leased fast-forward update of the PR a CI fix
+    round repairs, with the sweep's stale not-ready lines pruned and
+    the body refreshed best-effort. Returns the PR url."""
+    if st.ci_pr_url is None:
+        push_branch(st.work.root, st.repo_cfg["remote"], st.branch,
+                    sha=cast(str, st.head_sha),
+                    created=st.created,
+                    default_branch=st.default_branch)
+        st.pushed = True
+        url = ctx.open_pr(PullRequest(
+            remote=st.repo_cfg["remote"], base=st.default_branch,
+            head=st.branch, title=pr_title, body=body,
+        ))
+        st.opened = True
+        return url
+    # F-75 AC-2: the CI fix round's publish
+    # UPDATES the branch the run's PR sits on —
+    # no new PR, links.pr unchanged. A
+    # fast-forward only: the validated head must
+    # descend from the last pushed SHA. The two
+    # exceptions re-root the branch on the base
+    # by design — F-72's integrity squash (a
+    # guarded change this run converted and a
+    # later round reverted) and F-73's identity
+    # repair (a foreign-authored commit in the
+    # range) — so the ancestry requirement cannot
+    # hold there — the LEASE carries the whole
+    # guard in both (the remote ref must still
+    # equal exactly the last pushed SHA; any
+    # concurrent push or a force-push under the
+    # wait refuses instead of overwriting).
+    # Never a bare --force.
+    if (not (st.guard_retried or identity_repaired) and (
+            st.ci_pushed_sha is None or not _is_ancestor(
+                st.work.root, st.ci_pushed_sha,
+                cast(str, st.head_sha)))):
+        raise PushRefused(
+            f"refusing to update {st.branch}: the "
+            f"validated head {cast(str, st.head_sha)[:12]} "
+            "is not a fast-forward of the pushed "
+            "commit — a CI fix round must build on "
+            "the pushed head"
+        )
+    push_branch(st.work.root, st.repo_cfg["remote"], st.branch,
+                sha=cast(str, st.head_sha),
+                created=st.created,
+                default_branch=st.default_branch,
+                lease_sha=st.ci_pushed_sha)
+    st.pushed = True
+    url = st.ci_pr_url
+    # F-83 AC-4: the head this push replaced is
+    # gone — the sweep's not-ready lines about
+    # THAT head (its CI read of the old head,
+    # taken before this round started) are no
+    # longer true and must never print beside
+    # the new head's publish. The run's own
+    # lines (this settle, the ci findings) and
+    # the NEXT sweep speak for the new head;
+    # lines about PRs this run never touched
+    # stay, whatever they say.
+    if ctx.not_ready is not None:
+        prefix = f"{url}: "
+        stale_lines = [line for line in ctx.not_ready
+                       if line.startswith(prefix)]
+        if stale_lines:
+            ctx.not_ready[:] = [
+                line for line in ctx.not_ready
+                if not line.startswith(prefix)]
+            st.trace.append({
+                "type": "not_ready_dropped",
+                "pr": url,
+                "dropped": len(stale_lines),
+                "reason": "the run replaced the "
+                          "head the line read",
+            })
+    # F-82 AC-1: a CI fix round's update REFRESHES
+    # the PR body to this round's — the findings
+    # section, the evidence, the head it names.
+    # The leased push above is the substance; a
+    # failed edit is traced and the publish goes
+    # on (the old body stays, naming the round
+    # before — never a park over a display
+    # refresh while CI runs on the new head).
+    try:
+        gh_pr_edit(url, body)
+    except PublishError as exc:
+        st.trace.append({
+            "type": "pr_body_refresh_failed",
+            "pr": url,
+            "reason": str(exc)[:300],
+        })
+    return url
+
+
+def _publish_record(ctx: _Ctx, st: _RunState, url: str,
+                    foreign, identity_repaired: bool) -> None:
+    """The pass attempt, the durable links, the in_review transition,
+    the superseded-escalation close, the F-82 follow-up draft and the
+    kept-work discard — the bookkeeping that must land before the CI
+    wait can crash the run."""
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "pass", st.records, st.path,
+        pr=url,
+        sentinels=list(cast("Any", st.l0).sentinel_results),
+        review_drops=_review_drops(st.l2),
+        review_rerates=_review_rerates(st.l2),
+        final_review=st.final_field,
+        note=(
+            "published under the factory "
+            "identity: the round's history "
+            "carried foreign author/committer "
+            "identities ("
+            + "; ".join(_esc(st, f) for f in foreign)
+            + "); the branch was rebuilt as one "
+            "commit on the base, the validated "
+            "tree unchanged (F-73)"
+        ) if identity_repaired else None)
+    findings = st.findings
+    st.queue.append_attempt(st.task_id, attempt)
+    st.last_reason = attempt.get("reason")
+    # A passed round's findings were accepted as non-blocking:
+    # recording their keys would poison a later fix round
+    # after a rejected PR (only failed reviews seed).
+    _progress_best_effort(
+        st.log,
+        {"run_id": st.work.run_id, "attempt": st.attempt_no,
+         "outcome": "pass", "pr": url, "findings": findings},
+        st.task_id,
+    )
+    st.task = st.queue.get(st.task_id)
+    old_links = dict(st.task.get("links") or {})
+    # the validated PR is a normal factory PR: any
+    # escalation marker from an earlier park clears
+    # (the sweep must re-validate and report it).
+    # R1-B1: pushed_head records the head THIS run
+    # pushed (the open push or F-75's leased update)
+    # — the one SHA the sweep's CI fix round may
+    # later build on. The sweep's own stamps never
+    # write it; a crash before this save leaves it
+    # absent and the fix round refuses (fail closed).
+    new_links = {**old_links, "pr": url, "branch": st.branch,
+                 "pushed_head": cast(str, st.head_sha)}
+    new_links.pop("escalation_pr", None)
+    # F-79: the kept work is published (it is in
+    # this very range) — the record goes with the
+    # same save, the files right after.
+    new_links.pop("wip", None)
+    st.round_wip = None
+    st.task["links"] = new_links
+    if st.ci_pr_url is None:
+        st.queue.transition(st.task_id, "in_review")
+        # R1-F7: a validated PR supersedes any
+        # escalation draft PR the task still holds
+        # from an earlier park (the recover exits
+        # keep the links) — close it, best-effort,
+        # once the new state is durable.
+        _close_superseded_escalation(
+            st.queue, st.task_id, old_links, st.log,
+            run_id=st.work.run_id)
+    else:
+        # the fix round's task was moved back to
+        # in_progress for the round (below); its
+        # publish returns it to in_review. The links
+        # rewrite above is a no-op (same pr/branch)
+        # but re-saves the queue atomically.
+        st.queue.transition(st.task_id, "in_review")
+    # F-82 AC-2: the publish's follow-up draft — the
+    # round's still-open findings as ONE draft task,
+    # written (or replaced/removed/kept) through the
+    # dedicated state-layer writer. After the
+    # transitions above: the publish is durable, so
+    # this is best-effort (see the helper).
+    st.followup_out = _record_publish_followup(
+        st.queue, st.task_id, st.l2, st.profile, st.log, st.trace.append,
+        st.egress_secrets, st.work.run_id,
+        repo=st.work.root, base_ref=st.base_sha,
+        carried_siblings=list(st.sibling_pool.values()),
+        # Round 5: re-rule every pool entry against
+        # the FINAL diff — a sibling whose file a
+        # later round edited is stale, not carried.
+        # work.root, not the gate clone: by publish
+        # time the publish path itself has run git
+        # in clean.root and its diff can refuse —
+        # the run clone holds the same two refs in a
+        # quiet state (the same repo the push
+        # leaves from).
+        outside_diff=_outside_diff(
+            st.work.root, st.base_sha,
+            cast(str, st.head_sha)))
+    wipstore.discard(ctx.factory_root, st.project, st.task_id)
+
+
+def _publish_ci_wait(ctx: _Ctx, st: _RunState, url: str
+                     ) -> "RunResult | None":
+    """F-75 AC-1/AC-2: CI is part of done. The bookkeeping above is
+    durable (attempt, links, in_review): a crash from here leaves the
+    sweep owning the PR — it re-validates and CI-gates the ready line
+    (AC-3). Now wait for the checks on the EXACT pushed SHA.
+    ``ci_wait_min=0`` keeps the pre-F-75 behaviour: no CI read in the
+    publish path at all. Returns ``None`` when a red CI starts the
+    fix round (the caller continues the round loop), else the run's
+    terminal result."""
+    st.ci_pr_url = url
+    st.ci_pushed_sha = cast(str, st.head_sha)
+    ci_note: "str | None" = None
+    if ctx.config.ci_wait_min > 0:
+        remaining_wall = (
+            st.budget["wall_clock_min"] * 60.0
+            - st.session_seconds)
+        settled = ci_settle(
+            st.repo_cfg["remote"], cast(str, st.head_sha),
+            ci_state=ctx.ci_state, actions=CIActions(),
+            window_sec=min(
+                ctx.config.ci_wait_min * 60.0,
+                max(0.0, remaining_wall)),
+            clock=ci_clock, sleep=ci_sleep,
+            rerun_heads=st.ci_rerun_heads,
+            sink=st.trace.append)
+        # the wait is parent-measured wall time: it
+        # counts against the budget and never turns.
+        st.session_seconds += settled.elapsed_sec
+        st.trace.append({
+            "type": "ci_settled", "sha": st.head_sha,
+            "outcome": settled.outcome,
+            "detail": settled.detail[:400],
+            "polls": settled.polls,
+        })
+        if settled.outcome == "red":
+            ci_store = (st.reports_dir /
+                        f"{st.work.run_id}-a{st.attempt_no}-ci.json")
+            # The stored report crosses the egress
+            # seam too (the F-27 invariant — the
+            # sentinel precedent redacts output
+            # before any record, not only before
+            # prompts): every string in it is
+            # scrubbed of this run's secrets,
+            # structure kept.
+            ci_store.write_text(
+                json.dumps(
+                    scrub_session_value(
+                        settled.report, st.egress_secrets),
+                    indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8")
+            ci_fix_findings = _ci_finding_lines(
+                settled, st.egress_secrets)
+            if settled.partial:
+                # R1-F1: the window ended with sibling
+                # checks still running — the findings
+                # must say their logs are missing, not
+                # present an empty tail as the whole
+                # story.
+                ci_fix_findings.append(
+                    f"- {settled.partial} check(s) were "
+                    "still running when the wait window "
+                    "ended — their logs are missing from "
+                    "this report; re-run them on GitHub "
+                    "if their failures matter.")
+            names = ", ".join(
+                _esc(st, f.name) for f in settled.failing
+            ) or "unknown checks"
+            remaining_min = (
+                st.budget["wall_clock_min"]
+                - st.session_seconds / 60.0)
+            if st.attempt_no + 1 > st.max_attempts:
+                why = (f"the attempt budget is spent "
+                       f"({st.attempt_no} of {st.max_attempts})")
+            elif _impl_window_refusal(
+                    st.round_no + 1, remaining_min,
+                    st.budget["wall_clock_min"]) is not None:
+                # F-117 AC-1: the SAME rule the round
+                # loop refuses by — a window the loop
+                # would refuse (nothing beyond the
+                # reserve, or — the fix round's case —
+                # under the fix-round floor) is never
+                # promised here.
+                why = ("the remaining wall clock cannot "
+                       "fund another round")
+            elif in_peak_window(ctx.now(),
+                                ctx.config.peak_window):
+                why = "the peak window stops the fix round"
+            else:
+                why = None
+            if why is not None:
+                # Exhausted: the PR is the owner's —
+                # converted to draft, kept open, its
+                # failing checks and the stored log
+                # tails named in the note.
+                note = (
+                    f"the PR's CI is red on "
+                    f"{cast(str, st.head_sha)[:12]} and no "
+                    f"fix round can run ({why}); failing "
+                    f"checks: {names}; the capped "
+                    f"failing-log tails are stored at "
+                    f"{ci_store}"
+                    + (f"; {settled.partial} check(s) were "
+                       "still running when the window "
+                       "ended — their logs may be missing"
+                       if settled.partial else "")
                 )
                 try:
-                    gh_pr_draft(ci_pr_url)
+                    gh_pr_draft(url)
                 except PublishError as exc:
-                    kept_note += f" (converting it to a draft failed: {exc})"
-                return ci_pr_url, escalation, kept_note
-            if escalation in _ESCALATION_PR_NEVER:
-                return None, escalation, note
-            if guard_pending and not guard_repeated:
-                return None, escalation, (
-                    note + " — nothing was pushed: the run's diff still "
-                    "carries a guarded change that was never adjudicated "
-                    "as a repeat (F-72 R1-F2)")
-            try:
-                count = int(_git_out(work.root, "rev-list", "--count",
-                                     f"{base_sha}..refs/heads/{branch}"))
-            except Exception:  # noqa: BLE001 — no branch/no objects: no work
-                count = 0
-            if count <= 0:
-                return None, escalation, note
-            live = queue.get(task_id)
-            old_links = dict(live.get("links") or {})
-            pushed_branch: str | None = None
-            try:
-                head = _git_out(work.root, "rev-parse", "--verify",
-                                f"refs/heads/{branch}")
-                # F-73 AC-2: the same identity rule on the escalation
-                # push. The single-commit snapshot below already
-                # re-attributes the whole range (parent-built under the
-                # factory identity); this names what the round's history
-                # carried, so the attempt record says it.
-                foreign = _foreign_identities(work, base_sha, head)
-                if foreign:
-                    trace.append({"type": "identity_repair",
-                                  "at": "escalation",
-                                  "foreign": [_esc(f) for f in foreign]})
-                    note = (note + " — foreign identities in the round's "
-                            "history (" + "; ".join(_esc(f) for f in foreign)
-                            + ") were re-attributed by the single-commit "
-                            "snapshot (F-73)")
-                # R1-F3 + R2-F1 part 2: the escalation PR pushes ONE
-                # commit on the base (tree asserted equal) whose message
-                # carries [skip ci] — no runner sees the content until
-                # the owner's accept releases a clean commit (guard 2).
-                # F-117 AC-2: the message follows the same rule the body
-                # does — "until recover --accept" only for the classes
-                # accept answers; every other class says accept does not
-                # apply, so the commit log never promises a command that
-                # would refuse.
-                accept_class = escalation in ACCEPT_RECOVERY_ESCALATIONS
-                head = _squash_round_history(
-                    work, branch, base_sha, head,
-                    f"{task_id}: escalation snapshot (CI suppressed "
-                    + ("until recover --accept" if accept_class
-                       else "; accept does not apply")
-                    + ") [skip ci]")
-                # R2-1: an escalation PR never carries CI/runner config
-                # — the base scan (guard 1) cannot see workflows the
-                # BRANCH adds or edits, and [skip ci] does not suppress
-                # pull_request_review on same-repo PRs (secrets-bearing).
-                # Any diff base..squashed-head touching a path under
-                # .github/ refuses the push, the offending paths named.
-                gh_paths = sorted({
-                    path
-                    for change in diff_name_status(work.root, base_sha, head)
-                    for path in (change.path, change.old_path)
-                    if path and (path == ".github" or path.startswith(".github/"))
-                })
-                if gh_paths:
-                    kept_original["escalation"] = escalation
-                    return None, "publish_refused", (
-                        "the escalation PR was refused and nothing was "
-                        "pushed — the diff touches CI/runner config "
-                        f"({', '.join(gh_paths)}), which an escalation PR "
-                        "never carries (F-72 R2-1; [skip ci] does not "
-                        "suppress pull_request_review workflows); the "
-                        f"original escalation was {escalation}: {note}"
-                    )
-                # R2-F1 guard 1: refuse where [skip ci] does not protect.
-                unsafe = _unsafe_workflow_triggers(work.root, base_sha)
-                if unsafe:
-                    kept_original["escalation"] = escalation
-                    return None, "publish_refused", (
-                        "the escalation PR was refused and nothing was "
-                        "pushed — the base's workflows trigger "
-                        f"{', '.join(unsafe)}, which [skip ci] does not "
-                        "suppress and which can run with secrets (F-72 "
-                        f"R2-F1 guard 1); the original escalation was "
-                        f"{escalation}: {note}"
-                    )
-                pr_title = (f"{ESCALATION_TITLE_PREFIX} {task_id}: "
-                            f"{live.get('title', '')}")
-                pushed_tree = _git_out(
-                    work.root, "rev-parse", "--verify", f"{head}^{{tree}}")
-                for tail in (_PR_OUTPUT_TAIL, 200, 0):
-                    body = _escalation_pr_body(
-                        live, escalation, note, reports_dir=reports_dir,
-                        run_id=work.run_id, pushed_tree=pushed_tree,
-                        secrets=egress_secrets, tail=tail)
-                    if len(body) <= _PR_BODY_LIMIT:
-                        break
+                    note += (f" (converting the PR to a "
+                             f"draft failed: {exc})")
                 else:
-                    body = body[:_PR_BODY_LIMIT - 200] + (
-                        "\n\n[… body truncated at GitHub's limit …]\n")
-                check_pr_text(pr_title, body, secrets=egress_secrets)
-                check_push_content(work.root, base_sha, head,
-                                   secrets=egress_secrets)
-                push_branch(work.root, repo_cfg["remote"], branch, sha=head,
-                            created=created, default_branch=default_branch)
-                pushed_branch = branch
-                url = ctx.open_pr(PullRequest(
-                    remote=repo_cfg["remote"], base=default_branch,
-                    head=branch, title=pr_title, body=body, draft=True,
-                    label=ESCALATION_PR_LABEL,
-                ))
-                # R1-F4: the links are durable the moment the PR exists —
-                # anything failing after this records around them. A
-                # superseded draft PR from an earlier park is closed
-                # best-effort AFTER the new link lands (R1-F7).
-                live = queue.get(task_id)
-                live["links"] = {**(live.get("links") or {}), "pr": url,
-                                 "branch": branch, "escalation_pr": True}
-                queue.save()
-                _close_superseded_escalation(
-                    queue, task_id, old_links, log, run_id=work.run_id)
-                return url, escalation, note
-            except (PushRefused, PRBodyError) as exc:
-                kept_original["escalation"] = escalation
-                return None, "publish_refused", (
-                    f"the escalation PR was refused and nothing was pushed "
-                    f"({exc}); the original escalation was {escalation}: "
-                    f"{note}"
-                )
-            except PublishError as exc:
-                kept_original["escalation"] = escalation
-                if pushed_branch is not None:
-                    # F-92 AC-2: the branch IS on the remote — record it,
-                    # so the owner (and the redraft echo) can find the
-                    # work the failed PR would have carried. No PR link
-                    # is invented: the task holds none.
-                    live = queue.get(task_id)
-                    live["links"] = {**(live.get("links") or {}),
-                                     "branch": pushed_branch}
-                    queue.save()
-                return None, "pr_create_failed", (
-                    f"the escalation PR could not be opened ({exc}); the "
-                    f"original escalation was {escalation}: {note}"
-                    + (f" — the work is on the pushed branch {pushed_branch}"
-                       if pushed_branch is not None else "")
-                )
+                    note += ("; the PR was converted to "
+                             "a draft and stays open")
+                attempt = attempt_record(
+                    ctx, st, st.attempt_no, st.started, "escalated", [],
+                    ci_store,
+                    escalation="ci_failed", note=note,
+                    pr=url)
+                finish(ctx, st, attempt, "needs_human", st.findings,
+                       finding_keys=st.round_keys)
+                return _result(
+                    st, "needs_human", st.task_id,
+                    escalation="ci_failed", pr=url,
+                    reports=st.reports,
+                    followup=st.followup_out)
+            # The fix round: same clone (the branch
+            # holds the pushed head), same branch,
+            # same PR. The task hops back to
+            # in_progress — the fix-round edge — so
+            # every later abort/escalation path
+            # behaves exactly as any round's, and
+            # the round counts against the budget.
+            st.queue.transition(st.task_id, "in_progress")
+            st.used += 1
+            st.prev_findings = None  # the round passed validation
+            st.ci_fix_findings = ci_fix_findings
+            return None
+        st.ci_fix_findings = None
+        ci_note = settled.note
+    return _result(st, "pr_opened", st.task_id, pr=url,
+                   reports=st.reports, note=ci_note,
+                   followup=st.followup_out)
 
-        def _repair_review_seat(seat_no, session, parse_error, spend):
-            """F-85 AC-1: ONE follow-up turn on the SAME session that
-            produced an unparseable verdict — the SDK's resume (same
-            session id, same transcript: the seat keeps its context and
-            re-emits, it does not re-read the diff), carrying the parse
-            error, the verdict schema and "re-emit the verdict only; do
-            not change any finding".
 
-            Only a COMPLETED session with a resumable id qualifies — a
-            dead session has nothing to repair, and the full re-run is
-            the only recovery. The turn runs at the fixed
-            :data:`REPAIR_TURN_CAP` inside the same wall-clock fit a
-            re-run would get (recomputed; a window that cannot fit a
-            repair cannot fit the re-run either, and the re-run names
-            the refusal).
+def _round_end_repeated_scope(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """F-65 AC-3: the SAME out-of-scope path flagged in two rounds of
+    this run — the implementer had a fix round carrying "revert it,
+    or request the wider scope" and kept the file anyway. Escalate
+    now, before any more rounds: the move is the owner's — widen
+    the contract or drop the task."""
+    repeated_scope = sorted(
+        path_ for path_, count in st.scope_repeats.items() if count >= 2
+    )
+    if repeated_scope:
+        # The path is a git path the implementer NAMED — it
+        # goes into the durable attempt note, so it passes
+        # the F-43 seam with this run's secrets before the
+        # display escape (R1-2's class: a drift file named
+        # after the seat token must not land raw in the
+        # queue).
+        shown = ", ".join(
+            escape_approval_text(
+                scrub_session_text(path_, st.egress_secrets))
+            for path_ in repeated_scope
+        )
+        note = (
+            "the same out-of-scope path(s) in two rounds of "
+            f"this run: {shown} — the implementer will not "
+            "revert them; widen scope.paths in the queue, "
+            "record the re-approval (`factory approve "
+            "--adopt`), then "
+            "`factory recover --evidence`, or drop the task "
+            "(the fix round told it to revert or request)"
+        )
+        url, escalation, note = _keep_work(
+            ctx, st, "scope_change_needed", note)
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path,
+            escalation=escalation, note=note,
+            sentinels=list(st.l0.sentinel_results)
+            if st.l0 is not None else None,
+            review_drops=_review_drops(st.l2),
+            review_rerates=_review_rerates(st.l2),
+            final_review=st.final_field,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", st.findings,
+               finding_keys=st.round_keys)
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation,
+                       pr=url, reports=st.reports)
+    return None  # no path repeated: the round's other exits decide
 
-            Returns the repair's record when it is the seat's verdict
-            (parsed and, per AC-2, not a shrink of what the malformed
-            text carried — :func:`_repair_verdict_usable`), OR when it
-            died on quota (the caller aborts on it like any recovery
-            record); ``None`` when no repair ran or it fell back — then
-            today's full re-run decides. A repair turn can never fail
-            the round by itself: a raising runner is traced and treated
-            as a fallback."""
-            nonlocal session_seconds
-            if session.status != "completed" or not session.session_id:
-                return None
-            fit = _retry_budget(budget, session_seconds)
-            if fit.refusal is not None:
-                return None  # no window for any recovery; the re-run names it
-            # The seat's OWN settings: the repair must resume in the HOME
-            # that holds the session's transcript — the fan-out seat's
-            # scratch the orchestrator asked it to keep.
-            seat_settings = fanout_seat_settings(
-                run_settings_base(clean.root, ctx.factory_root),
-                "reviewer", seat_no)
-            t0 = time.monotonic()
-            try:
-                record = ctx.session_runner(
-                    "reviewer", _repair_reviewer_prompt(parse_error),
-                    clean.root, profile,
-                    factory_root=ctx.factory_root,
-                    settings_path=seat_settings,
-                    resume=session.session_id,
-                    max_turns=REPAIR_TURN_CAP, timeout_min=fit.wall,
-                    protected=protected,
-                    # F-94: the seat's own lens; F-100: its own role.
-                    system_prompt=reviewer_systems[seat_no - 1],
-                    role=reviewer_roles[seat_no - 1], config=ctx.config,
-                    srt_bin_path=ctx.srt_bin_path,
-                    run_id=work.run_id, task_id=task_id,
-                    trace_sink=trace.append, toolkit=toolkit_reviewer,
-                    declared_dependencies=declared_deps,
-                )
-            except Exception as exc:  # noqa: BLE001 — never fails the round
-                trace.append({
-                    "type": "reviewer_repair", "seat": "reviewer",
-                    "seat_no": seat_no, "status": "error",
-                    "reason": f"{type(exc).__name__}: {exc}"[:300],
-                    "original_status": session.status,
-                    "original_reason": parse_error,
-                    "outcome": "fell_back",
-                })
-                return None
-            session_seconds += time.monotonic() - t0
-            records.append(record)
-            spend.add(record)
-            _log_vents(log, record, "reviewer", work.run_id, task_id,
-                       egress_secrets)
-            trace.session_end(record, "reviewer")
-            if _is_quota(record):
-                trace.append({
-                    "type": "reviewer_repair", "seat": "reviewer",
-                    "seat_no": seat_no, "status": record.status,
-                    "reason": record.reason,
-                    "original_status": session.status,
-                    "original_reason": parse_error, "outcome": "quota",
-                })
-                return record
-            usable, shrunk = False, False
-            if record.status == "completed":
-                report = parse_verdict(record.result)
-                if report.parse_error is None:
-                    usable, shrunk = _repair_verdict_usable(
-                        session.result or "", report)
-            trace.append({
-                "type": "reviewer_repair", "seat": "reviewer",
-                "seat_no": seat_no, "status": record.status,
-                "reason": record.reason,
-                "original_status": session.status,
-                "original_reason": parse_error,
-                "outcome": "used" if usable else "fell_back",
-                "shrunk": shrunk,
-            })
-            return record if usable else None
 
-        def _rerun_review_seat(prompt, spend, retry_records, outcomes,
-                               seat_no, session, parse_error):
-            """ONE retry of one reviewer seat whose verdict failed to
-            parse (PR #90 round 2): the same prompt through the same
-            fan-out machinery. :func:`factory.l2.parse_reviews_with_retry`
-            drives it and decides whether the retry's verdict is used; a
-            still-invalid retry keeps the fail-closed union FAIL.
 
-            F-85 (2026-11-15, runs 140cfb/f49bb7): a COMPLETED seat gets
-            ONE repair turn on its own session first
-            (:func:`_repair_review_seat`) — a formatting slip costs one
-            turn, not a 13-turn re-run. The repair IS the returned
-            record when usable (or quota-dead: the caller aborts); a
-            repair that falls back changes nothing here — the full
-            re-run below runs exactly as before, counted against the
-            same one-retry-per-seat budget.
 
-            Budget-fitted (round 3; F-64 fixed-cap): the re-run runs at
-            the parent-granted :data:`REVIEWER_TURN_CAP` and is REFUSED
-            — ``None``, counted as no retry — only when the wall clock
-            (:func:`_retry_budget`, recomputed from parent-measured
-            time, and shrunk by any repair that ran) cannot fit one; the
-            refusal's budget is named in ``outcomes`` for the seat's
-            note. A re-run that dies on quota is not a refusal: its
-            record lands in ``retry_records`` (and the caller aborts the
-            attempt exactly like the fan-out's own quota branch — one
-            shared path, :func:`_quota_exhausted` below). The re-run's
-            fan-out runs under its OWN settings base (``-retry<n>``):
-            the seats' originals are kept alive for repairs, and a
-            re-run must never run inside the HOME of the session whose
-            verdict it is re-producing.
+def _phase_publish(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The validated round's publish, under the publish trace phase:
+    the body and fences, the push/PR, the durable bookkeeping, and
+    the CI wait that either ends the run, parks it ci_failed, or
+    starts the fix round (``None``)."""
+    with st.trace.phase("publish"):
+        body, pr_title, foreign, identity_repaired = _publish_body(ctx, st)
+        url = _publish_push(ctx, st, body, pr_title, identity_repaired)
+        _publish_record(ctx, st, url, foreign, identity_repaired)
+        published = _publish_ci_wait(ctx, st, url)
+        if published is None:
+            return None  # the CI fix round: the phase ends, the loop goes on
+    st.trace.run_end("published")  # after phase_end: the last line
+    return published
 
-            The retry's session is recorded like any reviewer seat —
-            records, spend, vents, trace — plus its own
-            ``reviewer_retry`` trace event naming the role, the 1-based
-            seat number and the original failure (the attempt record is
-            schema-locked, so the trace is the retry's ledger)."""
-            nonlocal session_seconds
-            repair = _repair_review_seat(seat_no, session, parse_error,
-                                         spend)
-            if repair is not None:
-                # The repair's verdict is the seat's — or it died on
-                # quota and the caller aborts on this record. Its usage
-                # already rode records/spend (AC-3).
-                retry_records.append(repair)
-                outcomes[seat_no] = {"repair": repair}
-                return repair
-            fit = _retry_budget(budget, session_seconds)
-            if fit.refusal is not None:
-                outcomes[seat_no] = {"refused": fit.refusal}
-                return None
-            retry_turns, retry_wall = fit.turns, fit.wall
-            base = run_settings_base(clean.root, ctx.factory_root)
-            t0 = time.monotonic()
-            record = complete_records(run_sessions_parallel(
-                [("reviewer", prompt)], clean.root, profile,
-                runner=ctx.session_runner, factory_root=ctx.factory_root,
-                config=ctx.config,
-                settings_path=base.with_name(
-                    base.name + f"-retry{seat_no}"),
-                max_turns=retry_turns, timeout_min=retry_wall,
-                protected=protected,
-                # F-94: a fresh retry of seat N keeps seat N's lens.
-                system_prompt=reviewer_systems[seat_no - 1],
-                # F-100: …and seat N's registry role.
-                seat_roles=[reviewer_roles[seat_no - 1]],
-                srt_bin_path=ctx.srt_bin_path,
-                run_id=work.run_id, task_id=task_id,
-                trace_sink=trace.append, toolkit=toolkit_reviewer,
-                declared_dependencies=declared_deps,
-            ))[0]
-            session_seconds += time.monotonic() - t0
-            retry_records.append(record)
-            outcomes[seat_no] = {"retry": record}
-            records.append(record)
-            spend.add(record)
-            _log_vents(log, record, "reviewer", work.run_id, task_id,
-                       egress_secrets)
-            trace.session_end(record, "reviewer")
-            trace.append({
-                "type": "reviewer_retry",
-                "seat": "reviewer",
-                "seat_no": seat_no,
-                "status": record.status,
-                "reason": record.reason,
-                "original_status": session.status,
-                "original_reason": session.reason or parse_error,
-            })
-            return record
 
-        def _quota_exhausted(quota_record):
-            """The quota abort the fan-out's own sessions take (task
-            back to ready, no attempt burned) — and, since PR #90
-            round 3, the path a QUOTA-HITTING RETRY takes too: a re-run
-            that dies on quota must abort like the fan-out, not void
-            the round as invalid_verdict_json and burn an attempt. One
-            path for the round review, the final review and their
-            retries.
+def _phase_round_end(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """A failed round's exits, in order: the repeated-scope park, the
+    F-23 no-progress stop, the F-41 exhausted final review, the
+    attempt budget, and — for none of those — the failed-round record
+    whose findings seed the next round's fix prompt (``None``)."""
+    result = _round_end_repeated_scope(ctx, st)
+    if result is not None:
+        return result
 
-            F-118 AC-3: the attempt links a stored report like every
-            other session-bearing attempt — with gate content when the
-            gates ran, else a ``stopped`` entry naming the seat the
-            quota killed."""
-            quota_path: "Path | None" = None
-            with contextlib.suppress(Exception):
-                quota_stopped = None
-                if all(reports.get(_layer) is None
-                       for _layer in ("L0", "L1", "L2")):
-                    quota_stopped = _stopped_entry(
-                        seat=getattr(quota_record, "seat", None),
-                        status=getattr(quota_record, "status", None),
-                        reason=f"quota: {quota_record.reason or ''}",
-                        secrets=egress_secrets)
-                quota_path = _store(
-                    reports_dir, work.run_id, attempt_no, reports,
-                    judged_tree=_judged_tree(work.root, head_sha),
-                    stopped=quota_stopped)
-            attempt = attempt_record(
-                attempt_no, started, "aborted", records, quota_path,
-                escalation="quota_exhausted", note=quota_record.reason,
-            )
-            finish(attempt, _abort_requeue_status(queue.get(task_id)),
-                   [f"1. quota: {quota_record.reason}"])
-            return _result("quota_exhausted", task_id,
-                             escalation="quota_exhausted", reports=reports)
+    # F-23 no-progress stop: apply_convergence decided, where
+    # the prior set was in hand, that this FAIL gives the next
+    # round nothing it can fix — every finding is a carried
+    # repeat from this run on untouched code (the bounce the
+    # stop exists for; a carry seeded from an earlier run does
+    # not count, and a repeat on a file the fix touched is an
+    # attempt in progress), or every finding was dropped as
+    # out of scope and the declared fail stands with nothing
+    # left. Escalate instead of spending the round — and only
+    # when the round's own L0/L1 passed (_round_stuck): fresh
+    # deterministic findings are actionable work, whatever the
+    # review repeats. F-72: an arbiter already granted this
+    # round (arbiter_fix), so the stop is spent.
+    if not st.arbiter_fix and _round_stuck(st.l0, st.l1, st.l2):
+        note = _NO_PROGRESS_NOTES[
+            cast("Any", st.l2).no_progress_reason]
+        url, escalation, note = _keep_work(
+            ctx, st, "review_not_converging", note)
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path,
+            escalation=escalation, note=note,
+            sentinels=list(st.l0.sentinel_results)
+            if st.l0 is not None else None,
+            review_drops=_review_drops(st.l2),
+            review_rerates=_review_rerates(st.l2),
+            final_review=st.final_field,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", st.findings,
+               finding_keys=st.round_keys)
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation, pr=url,
+                       reports=st.reports)
 
-        def _collect_verdicts(reviews, prompt, spend, label):
-            """The fan-out collection BOTH reviews run (round 4 finding
-            5: one block, not two copies): parse the seats with one
-            budget-fitted, quota-stopping re-run each; abort the attempt
-            (returning the RunResult) when a re-run hit quota; else
-            return the per-seat verdicts with the notes appended — one
-            note per STILL-INVALID seat, naming the original failure,
-            whether a re-run happened or was refused (and by which
-            budget), and the re-run's outcome."""
-            retry_records: list = []
-            outcomes: dict[int, dict] = {}
+    # F-41 AC-3: a failed final review whose repeat budget is
+    # spent escalates here — before the attempt accounting,
+    # because another implementer round is exactly what the
+    # bound exists to refuse. Nothing is published with an
+    # unresolved blocking or major finding. F-72: the arbiter
+    # may have granted the round above (arbiter_fix).
+    if not st.arbiter_fix and st.final_exhausted:
+        url, escalation, note = _keep_work(
+            ctx, st, "review_not_converging",
+            "the final full review failed and its repeat budget "
+            f"is spent (final_review_repeats="
+            f"{ctx.config.final_review_repeats}): an unresolved "
+            "blocking or major finding stands, so nothing was "
+            "published")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path,
+            escalation=escalation,
+            note=note,
+            sentinels=list(st.l0.sentinel_results)
+            if st.l0 is not None else None,
+            review_drops=_review_drops(st.l2),
+            review_rerates=_review_rerates(st.l2),
+            final_review=st.final_field,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", st.findings,
+               finding_keys=st.round_keys)
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation, pr=url,
+                       reports=st.reports)
 
-            def rerun(seat_no, session, parse_error):
-                return _rerun_review_seat(
-                    prompt, spend, retry_records, outcomes,
-                    seat_no, session, parse_error)
+    st.used += 1
+    if st.attempt_no >= st.max_attempts:
+        url, escalation, exhaust_note = _keep_work(
+            ctx, st, "attempts_exhausted",
+            "attempt budget spent without a passing round")
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path,
+            escalation=escalation,
+            note=exhaust_note,
+            sentinels=list(st.l0.sentinel_results)
+            if st.l0 is not None else None,
+            review_drops=_review_drops(st.l2),
+            review_rerates=_review_rerates(st.l2),
+            final_review=st.final_field,
+            pr=url,
+        )
+        finish(ctx, st, attempt, "needs_human", st.findings,
+               finding_keys=st.round_keys)
+        return _result(st, "needs_human", st.task_id,
+                       escalation=escalation, pr=url,
+                       reports=st.reports)
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "fail", st.records, st.path,
+        sentinels=list(st.l0.sentinel_results)
+        if st.l0 is not None else None,
+        review_drops=_review_drops(st.l2),
+        review_rerates=_review_rerates(st.l2),
+        final_review=st.final_field,
+    )
+    finish(ctx, st, attempt, None, st.findings,
+           finding_keys=st.round_keys)
+    st.prev_findings = _fix_findings(
+        st.reports, st.extra_findings, st.l2, st.reviewed,
+        st.last_valid_l2, secrets=(*st.egress_secrets,))
+    st.task = st.queue.get(st.task_id)
+    return None
 
-            verdicts, _ = parse_reviews_with_retry(
-                reviews, rerun, stop=_is_quota)
-            quota = next(
-                (r for r in retry_records if _is_quota(r)), None
-            )
-            if quota is not None:
-                return [], _quota_exhausted(quota)
-            for seat_no, (session, verdict) in enumerate(
-                    zip(reviews, verdicts), start=1):
-                if verdict.parse_error is None:
-                    continue  # valid, or rescued by its re-run: no note
-                outcome = outcomes.get(seat_no)
-                if session.status == "completed" and not outcome:
-                    # Chose: a seat whose session completed (unparseable
-                    # output) with no re-run offered stays silent — in
-                    # _run_task every invalid seat IS offered one, so
-                    # this arm is the helper-without-a-rerun case.
-                    continue
-                original = (
-                    f"session {session.status} ({session.reason})"
-                    if session.status != "completed"
-                    else "unparseable verdict output"
-                )
-                retry = (outcome or {}).get("retry")
-                if retry is not None:
-                    reran = (f"re-run ended: session {retry.status} "
-                             f"({retry.reason})")
-                elif outcome and "refused" in outcome:
-                    reran = f"re-run refused: {outcome['refused']}"
-                else:
-                    reran = "no re-run offered"
-                extra_findings.append(
-                    f"[L2 {label} seat {seat_no}] {original}; {reran}")
-            return verdicts, None
 
-        def _collect_vote(session, findings, spend, ordinal=1):
-            """F-85 AC-1 for the verifier seat: parse the vote, and when
-            the session COMPLETED but the vote failed to parse, ONE
-            follow-up turn on the SAME session (the SDK's resume — the
-            verifier keeps the diff it already read) carrying the parse
-            error, the vote schema and "re-emit the vote only; do not
-            change any vote".
+def _phase_round_error(ctx: _Ctx, st: _RunState, exc: Exception
+                       ) -> "RunResult | None":
+    """The orchestrator itself failed mid-round (gh after the push, a
+    gate crash, a reviewer timeout, ...). The attempt is recorded so
+    the budget is spent and a persistent failure escalates instead of
+    re-running both seats forever (PR #22 review finding 2). Once the
+    branch is public the failure is the owner's to resolve:
+    needs_human with the branch kept. Returns ``None`` when the
+    caller must re-raise (the PR-opened crash window)."""
+    if st.opened:
+        # The PR is open and its pass attempt is saved; run_once
+        # re-queues and the next run finishes the bookkeeping
+        # (_finish_unrecorded_publish) without a second PR.
+        return None
+    deterministic = not st.pushed and isinstance(exc, (PushRefused, PRBodyError))
+    st.path = None
+    with contextlib.suppress(Exception):
+        # F-118 AC-3: the crash's own report explains its
+        # emptiness when no gate had run (best-effort, like
+        # the store itself).
+        error_stopped = None
+        if all(st.reports.get(_layer) is None
+               for _layer in ("L0", "L1", "L2")):
+            error_stopped = _stopped_entry(
+                step="orchestrator error",
+                reason=f"{type(exc).__name__}: {exc}",
+                secrets=(*st.egress_secrets,))
+        st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
+                         st.reports,
+                         judged_tree=_judged_tree(st.work.root,
+                                                  st.head_sha),
+                         stopped=error_stopped)
+    note = f"{type(exc).__name__}: {exc}"[:500]
+    # A fence or PR-body refusal can't pass on retry (like L0's
+    # protected-path class): escalate at once instead of
+    # spending the budget re-running both seats.
+    if st.pushed:
+        escalation = "pr_create_failed"
+    elif deterministic:
+        escalation = "publish_refused"
+    else:
+        escalation = "orchestrator_error"
+    if not st.round_attempt_landed:
+        # F-45 AC-4 (m-13): the round's own finish() did NOT
+        # record an attempt (it failed at or before
+        # append_attempt) — the error is this round's one
+        # attempt. When the flag IS set, finish() already
+        # recorded it, and a second append here would
+        # double-spend the budget for one failure.
+        attempt = attempt_record(
+            ctx, st, st.attempt_no, st.started, "escalated",
+            st.records, st.path, escalation=escalation, note=note)
+        findings = _numbered_findings(
+            st.reports, [f"[{escalation}] {note}"],
+            secrets=(*st.egress_secrets,))
+        st.queue.append_attempt(st.task_id, attempt)
+        st.last_reason = attempt.get("reason")
+        _progress_best_effort(
+            st.log,
+            {"run_id": st.work.run_id, "attempt": st.attempt_no,
+             "outcome": attempt["outcome"], "escalation": escalation,
+             "findings": findings},
+            st.task_id,
+        )
+    st.trace.run_end("failed", escalation=escalation)  # F-30
+    if st.pushed:
+        task = st.queue.get(st.task_id)
+        task["links"] = {**(task.get("links") or {}),
+                         "branch": st.branch}
+        st.queue.transition(st.task_id, "needs_human")
+        return _result(st, "needs_human", st.task_id,
+                       escalation="pr_create_failed",
+                       reports=st.reports)
+    if deterministic:
+        # F-79: the push fence or the PR-body gate refused
+        # this range, and retrying cannot change that — kept
+        # work is IN the range, so resuming from it would
+        # meet the same refusal forever. It goes (and with
+        # it whatever the fence objected to, off the disk).
+        with contextlib.suppress(Exception):
+            _forget_wip(st.queue, ctx.factory_root, st.project,
+                        st.task_id)
+        st.queue.transition(st.task_id, "needs_human")
+        return _result(st, "needs_human", st.task_id,
+                       escalation="publish_refused",
+                       reports=st.reports)
+    # R1-B2: a fix round on an already-open PR returns to
+    # in_review (the sweep owns the PR again), never ready.
+    st.queue.transition(
+        st.task_id, _abort_requeue_status(st.queue.get(st.task_id)))
+    return _result(st, "error", st.task_id,
+                   escalation="orchestrator_error",
+                   reports=st.reports)
 
-            ``ordinal`` is the session's 1-based global fan-out ordinal
-            (F-96 round-2 finding 1): the repair resumes in exactly the
-            ``-vN`` settings whose ``-vN-scratch`` HOME holds this
-            session's transcript — resuming in the base run settings
-            would land in a HOME the session never wrote, and the
-            repair would die under the real runner.
 
-            A repaired vote that parses and changes no ``(id, keep)``
-            mark the malformed text carried (:func:`_repair_vote_usable`)
-            IS the vote; anything else — prose, a dead repair session, a
-            changed vote, no wall clock left, no resumable id — is
-            today's outcome exactly: an invalid vote keeps THIS
-            finding (the other findings' votes stand), and
-            :attr:`L2Report.verifier_error` names the failed sessions.
-            There is no verifier re-run to fall back to (there never
-            was one).
-
-            Returns ``(vote, repair_record)`` — the repair's record only
-            when it died on quota, so the caller aborts the attempt on
-            it exactly like the verifier's own quota branch."""
-            nonlocal session_seconds
-            vote = parse_verifier_vote(
-                session.result if session.status == "completed"
-                else None, findings)
-            error = vote.error
-            if (error is None or session.status != "completed"
-                    or not session.session_id):
-                return vote, None
-            remaining = budget["wall_clock_min"] - session_seconds / 60.0
-            if remaining <= 0:
-                return vote, None
-            t0 = time.monotonic()
-            try:
-                record = ctx.session_runner(
-                    "verifier", _repair_verifier_prompt(error),
-                    clean.root, profile,
-                    factory_root=ctx.factory_root,
-                    settings_path=fanout_seat_settings(
-                        run_settings_base(clean.root, ctx.factory_root),
-                        "verifier", ordinal),
-                    resume=session.session_id,
-                    max_turns=REPAIR_TURN_CAP, timeout_min=remaining,
-                    protected=protected, system_prompt=verifier_system,
-                    role="verifier", config=ctx.config,
-                    srt_bin_path=ctx.srt_bin_path,
-                    run_id=work.run_id, task_id=task_id,
-                    trace_sink=trace.append, toolkit=toolkit_reviewer,
-                    declared_dependencies=declared_deps,
-                )
-            except Exception as exc:  # noqa: BLE001 — never fails the round
-                trace.append({
-                    "type": "reviewer_repair", "seat": "verifier",
-                    "seat_no": ordinal, "status": "error",
-                    "reason": f"{type(exc).__name__}: {exc}"[:300],
-                    "original_status": session.status,
-                    "original_reason": error, "outcome": "fell_back",
-                })
-                return vote, None
-            session_seconds += time.monotonic() - t0
-            records.append(record)
-            spend.add(record)
-            _log_vents(log, record, "verifier", work.run_id, task_id,
-                       egress_secrets)
-            trace.session_end(record, "verifier")
-            if _is_quota(record):
-                trace.append({
-                    "type": "reviewer_repair", "seat": "verifier",
-                    "seat_no": ordinal, "status": record.status,
-                    "reason": record.reason,
-                    "original_status": session.status,
-                    "original_reason": error, "outcome": "quota",
-                })
-                return vote, record
-            usable = False
-            if record.status == "completed":
-                repaired = parse_verifier_vote(record.result, findings)
-                if repaired.error is None:
-                    usable = _repair_vote_usable(session.result or "",
-                                                 repaired)
-                    if usable:
-                        vote = repaired
-            trace.append({
-                "type": "reviewer_repair", "seat": "verifier",
-                "seat_no": ordinal, "status": record.status,
-                "reason": record.reason,
-                "original_status": session.status,
-                "original_reason": error,
-                "outcome": "used" if usable else "fell_back",
-            })
-            return vote, None
-
-        # F-30: the attempt every trace event of this round is stamped with,
-        # and the attempt outcome mapped to --follow's terminal marker.
-        _RUN_END = {"pass": "published", "fail": "failed",
-                    "escalated": "failed", "aborted": "aborted"}
-
-        def _esc(text: str) -> str:
-            """R1-F4: one escape for every SESSION-written string that
-            reaches an attempt note, a finding line or the PR body —
-            scrub the run's secrets, then make every control character
-            visible (the scope-request precedent: the queue would refuse
-            the raw byte at its next load, orphaning whatever was already
-            pushed)."""
-            return escape_approval_text(scrub_session_text(text, egress_secrets))
-
-        def _keep_wip(head: str) -> None:
-            """F-79 AC-1: this round's change passed L0 and L1 on a task
-            that holds its open PR — keep it LOCALLY before anything
-            else can end the round (a failed review, an escalation, the
-            peak window, quota, a crash). One parent-built commit on the
-            pushed head, bundled under the factory root, then recorded
-            on the task; never pushed. Keeping is best-effort: a failure
-            is traced and the round goes on exactly as before."""
-            nonlocal round_wip
-            live = queue.get(task_id)
-            if (ci_pr_url is None or ci_pushed_sha is None
-                    or not holds_normal_pr(live)
-                    or (live.get("links") or {}).get("pushed_head")
-                    != ci_pushed_sha):
-                return  # not a fix round on a PR the factory pushed
-            try:
-                sha = wipstore.preserve(
-                    work.root, factory_root=ctx.factory_root,
-                    project=project, task_id=task_id, run_id=work.run_id,
-                    head=head, parent=ci_pushed_sha, identity=_IDENTITY)
-                queue.record_wip(task_id, sha=sha, parent=ci_pushed_sha,
-                                 run_id=work.run_id)
-            except Exception as exc:  # noqa: BLE001 — never fails the round
-                trace.append({"type": "wip_not_kept",
-                              "reason": f"{type(exc).__name__}: {exc}"[:300]})
-                return
-            round_wip = sha
-            trace.append({"type": "wip_kept", "sha": sha,
-                          "parent": ci_pushed_sha})
-
-        def finish(attempt, status, findings, finding_keys=None, **result):
-            nonlocal round_attempt_landed
-            if round_wip is not None:
-                # F-79: the round kept its change and is ending without
-                # publishing — its fix list (what the next in-run round
-                # would be handed) rides beside the kept commit for the
-                # round that resumes it.
-                with contextlib.suppress(Exception):
-                    wipstore.store_findings(
-                        ctx.factory_root, project, task_id, work.run_id,
-                        _fix_findings(reports, extra_findings, l2, reviewed,
-                                      last_valid_l2, secrets=egress_secrets))
-            entry = {
-                "run_id": attempt["run_id"],
-                "attempt": attempt["rounds"],
-                "outcome": attempt["outcome"],
-                "escalation": attempt.get("escalation"),
-                "findings": findings,
-            }
-            if finding_keys:
-                # F-23: the stable keys of this round's L2 findings, so the
-                # next run seeds its carried set from the log.
-                entry["finding_keys"] = finding_keys
-            queue.append_attempt(task_id, attempt)
-            last_reason["v"] = attempt.get("reason")
-            # F-45 AC-4 (m-13): the attempt is on disk — anything failing
-            # after this point must not let the round handler below append
-            # a second one for the same failure.
-            round_attempt_landed = True
-            _progress_best_effort(log, entry, task_id)
-            if status is not None:
-                # The run ends here (a ``None`` status is a failed round
-                # that continues into the next attempt): one terminal
-                # marker per run, and it is the run's last event.
-                trace.run_end(_RUN_END.get(attempt["outcome"], "failed"),
-                              escalation=attempt.get("escalation"))
-                queue.transition(task_id, status)
-            return result
-
+def _run_task(ctx: _Ctx, slice_: dict | None,
+              ci_fix: CIFixSeed | None = None) -> RunResult:
+    """Take one picked task from a ready clone to a PR, an escalation
+    or a stop — the driver over the phase functions (F-53): prepare,
+    setup, then the round loop (entry checks, implementer, gates on a
+    clean clone, the arbiter, the verdict, publish or the failed
+    round's exits), with the error path recording one attempt per
+    failed round. Every value the phases share rides ``_RunState``;
+    the run lease, the trace phases and the clone cleanups keep the
+    nesting they always had, so an exception unwinds through the same
+    guards."""
+    st = _RunState(ctx=ctx, slice_=slice_, ci_fix=ci_fix)
+    result = _phase_prepare(ctx, st)
+    if result is not None:
+        return result
+    st.work = create_run(st.project, st.source,
+                         factory_root=ctx.factory_root,
+                         ref=st.default_branch)
+    profile = st.profile
+    egress_secrets = run_secrets(profile, config=ctx.config)
+    st.egress_secrets = egress_secrets
+    st.trace = TraceWriter(ctx.factory_root, st.project, st.work.run_id,
+                           st.task_id, extra_secrets=egress_secrets)
+    try:
+        _phase_setup(ctx, st)
         while True:
-            attempt_no = used + 1
-            trace.attempt = attempt_no
-            started = now_iso()
-            if attempt_no > max_attempts:
-                url, escalation, note = _keep_work(
-                    "attempts_exhausted",
-                    "attempt budget already spent before this run")
-                attempt = attempt_record(
-                    attempt_no - 1, started, "escalated", [], None,
-                    escalation=escalation,
-                    note=note,
-                    pr=url,
-                )
-                finish(attempt, "needs_human", ["1. attempt budget already spent"])
-                return _result("needs_human", task_id,
-                                 escalation=escalation, pr=url)
-            remaining_min = budget["wall_clock_min"] - session_seconds / 60.0
-            # F-64 AC-1: the implementer's window is what remains BEYOND
-            # the review reserve. Wall clock is the unforgeable total
-            # bound, measured here by the parent — never from a record —
-            # and a round whose review the remaining wall cannot fund
-            # must not run its implementer: review is never squeezed out
-            # (the same rule F-41 AC-4 gives the final review).
-            # F-117 AC-1: from the second round of a run on, a window
-            # under FIX_ROUND_MIN_WALL_MIN parks here too — the round
-            # loop and the CI fix round's promise share the ONE helper,
-            # so nothing is ever promised a window it would refuse.
-            impl_window = remaining_min - REVIEW_WALL_RESERVE_MIN
-            window_refusal = _impl_window_refusal(
-                round_no + 1, remaining_min, budget["wall_clock_min"])
-            if window_refusal is not None:
-                url, escalation, note = _keep_work(
-                    "budget_exhausted", window_refusal)
-                attempt = attempt_record(
-                    attempt_no, started, "escalated", [], None,
-                    escalation=escalation,
-                    note=note,
-                    pr=url,
-                )
-                finish(attempt, "needs_human", [
-                    "1. wall-clock budget spent: "
-                    + ("only the review reserve remains" if impl_window <= 0
-                       else f"{impl_window:.1f} min cannot fund a fix round "
-                            f"(the floor is {FIX_ROUND_MIN_WALL_MIN:g} min)"),
-                ])
-                return _result("needs_human", task_id,
-                                 escalation=escalation, pr=url)
-            if in_peak_window(ctx.now(), ctx.config.peak_window):
-                # R1-B2: an open-PR fix round waits in in_review (the
-                # sweep re-enters it off-peak), never ready-with-slot.
-                queue.transition(task_id, _abort_requeue_status(queue.get(task_id)))
-                trace.run_end("aborted")  # no attempt recorded: the run stopped
-                return _result("peak_window", task_id)
-
-            # F-73 AC-1: ready the clone before any session — the factory
-            # identity (re-set every attempt) and the profile's setup. A
-            # broken setup fails every task the same way, so like an
-            # orchestrator error it stops the loop; but no session ran,
-            # so it spends no attempt budget.
-            if setup_runner is not None:
-                # The gate settings again, every attempt: a session of
-                # this run wrote ITS settings (no package registries,
-                # F-84) to the same file, and setup installs packages.
-                _gate_settings(profile, work, ctx.factory_root)
-            setup_refusal = _ready_clone(work, setup_runner, setup_command,
-                                         ctx.gate_timeout_sec)
-            if setup_refusal is not None:
-                reason = _esc(setup_refusal)
-                # F-110 AC-4: a setup failure on a branch that already
-                # carries COMMITTED work is a different fact from one on
-                # a pristine clone — with the reset above, only a commit
-                # can change what the retry's setup sees. The marker is
-                # production diagnostics (the owner reading any
-                # setup_failed task sees whether the model's own head
-                # broke the setup) and the bench's error classification
-                # reads the same truth.
-                tip = subprocess.run(
-                    ["git", *GIT_HARDENING, "-C", str(work.root),
-                     "rev-parse", "--verify", "--quiet",
-                     f"refs/heads/{branch}"],
-                    capture_output=True, text=True,
-                ).stdout.strip()
-                if tip and tip != base_sha:
-                    reason += (f" — after committed work on the branch "
-                               f"({tip[:12]}, base {base_sha[:12]}): the "
-                               "setup is judging the model's own head")
-                attempt = attempt_record(
-                    attempt_no, started, "fail", [], None,
-                    escalation="setup_failed", note=reason)
-                finish(attempt, _abort_requeue_status(queue.get(task_id)),
-                       [f"1. [setup_failed] {reason}"])
-                return _result("error", task_id, escalation="setup_failed")
-
-            # This round's state, initialised before anything can raise: the
-            # error path below records its attempt from whatever exists.
-            round_no += 1
-            round_attempt_landed = False
-            guard_repeated = False  # R1-F2: per-round escalation state
-            round_wip = None  # F-79: what this round kept, if anything
-            round_lint_repair = None  # F-86: this round's repair, if any
-            records: list = []
-            reports: dict = {"L0": None, "L1": None, "L2": None}
-            extra_findings: list[str] = []
-            l0 = l1 = l2 = None
-            head_sha = None
-            changed: list[str] = []
-            path = None
-            pushed = False
-            opened = False
-            round_keys: list = []  # this round's L2 finding keys (F-23)
-            reviewed = False  # did this round's review produce a verdict?
-            delta = None  # this round's review delta (None = full diff)
-            final_field = None  # the final review's attempt-record summary
-            final_exhausted = False  # a failed final review, repeats spent
+            result = _phase_round_entry(ctx, st)
+            if result is not None:
+                return result
+            _round_reset(st)
             try:
-                # ---- implementer
-                # The fix block below carries the newest entry's findings,
-                # so that entry renders without them (read once, not
-                # twice — the entry itself still renders, F-10 AC-10) and
-                # no entry ever renders the seeding hashes.
-                with trace.phase("implementer") as impl_spend:
-                    prompt = _implementer_prompt(
-                        task, slice_, branch,
-                        log.render(omit_last_findings=prev_findings is not None),
-                        attempt_no, max_attempts, fix_findings=prev_findings,
-                        ci_findings=ci_fix_findings,
-                        kept=kept if round_no == 1 else None,
-                        setup_command=setup_command)
-                    t0 = time.monotonic()
-                    impl = ctx.session_runner(
-                        "implementer", prompt, work.root, profile,
-                        factory_root=ctx.factory_root, max_turns=budget["max_turns"],
-                        # F-100: the seat's role and the registry config —
-                        # the ONE resolver reads them.
-                        role="implementer", config=ctx.config,
-                        # F-64: the implementer may spend the budget MINUS
-                        # the review reserve — the fan-out runs inside the
-                        # reserve this window leaves.
-                        timeout_min=impl_window, protected=protected,
-                        system_prompt=implementer_system, srt_bin_path=ctx.srt_bin_path,
-                        run_id=work.run_id, task_id=task_id,
-                        trace_sink=trace.append,  # F-30: live tool_call events
-                        toolkit=toolkit_implementer,  # F-22: vetted toolkit
-                        # F-84: the contract's declared dependencies shape
-                        # this session's registry egress.
-                        declared_dependencies=declared_deps,
-                    )
-                    session_seconds += time.monotonic() - t0
-                    records = [impl]
-                    impl_spend.add(impl)
-                    # F-27: the session's vents reach the task's progress log
-                    # the moment the session returns — before any gate can
-                    # crash, and whatever the session's outcome was.
-                    _log_vents(log, impl, "implementer", work.run_id, task_id,
-                               egress_secrets)
-                    trace.session_end(impl, "implementer")  # F-30
-                    if _is_quota(impl):
-                        # F-118 AC-3: the implementer died on quota
-                        # before any gate — the attempt still links a
-                        # stored report, its emptiness explained.
-                        impl_path = None
-                        with contextlib.suppress(Exception):
-                            impl_path = _store(
-                                reports_dir, work.run_id, attempt_no,
-                                reports,
-                                judged_tree=_judged_tree(work.root,
-                                                         head_sha),
-                                stopped=_stopped_entry(
-                                    seat="implementer", status=impl.status,
-                                    reason=f"quota: {impl.reason or ''}",
-                                    secrets=egress_secrets))
-                        attempt = attempt_record(attempt_no, started, "aborted", records, impl_path,
-                                                 escalation="quota_exhausted", note=impl.reason)
-                        finish(attempt,
-                               _abort_requeue_status(queue.get(task_id)),
-                               [f"1. quota: {impl.reason}"])
-                        return _result("quota_exhausted", task_id, escalation="quota_exhausted")
-
-                    # F-65 AC-3: a valid scope request escalates AT ONCE
-                    # — no round is spent reverting anything, no review
-                    # runs. The record is session-written, so the
-                    # requests are parent-validated (bounds + shape);
-                    # the SURVIVORS are safe to trust because a request
-                    # can only ESCALATE, never widen — but every path
-                    # and reason is attacker TEXT, so the note renders
-                    # each through escape_approval_text (the F-63
-                    # spoof class) BEFORE it lands in the attempt note
-                    # (the queue would refuse control bytes at its next
-                    # load otherwise). A request list that validates to
-                    # nothing is reported to the next round instead.
-                    scope_requests, request_refusals = parse_scope_requests(
-                        impl, egress_secrets)
-                    if scope_requests:
-                        shown = "; ".join(
-                            f"{escape_approval_text(req['path'])} "
-                            f"({escape_approval_text(req['reason'])})"
-                            for req in scope_requests
-                        )
-                        refusal_note = (
-                            " — dropped as invalid: " + "; ".join(
-                                escape_approval_text(r) for r in request_refusals
-                            )
-                        ) if request_refusals else ""
-                        note = (
-                            "the implementer requested a wider scope: "
-                            f"{shown}{refusal_note} — widen scope.paths in "
-                            "the queue, record the re-approval "
-                            "(`factory approve --adopt`), then `factory "
-                            "recover "
-                            "--evidence` (a request never widens anything "
-                            "by itself)"
-                        )
-                        path = _store(
-                            reports_dir, work.run_id, attempt_no, reports,
-                            judged_tree=_judged_tree(work.root, head_sha),
-                            stopped=_stopped_entry(
-                                seat="implementer",
-                                status=impl.status,
-                                reason="requested a wider scope before any "
-                                "gate ran",
-                                secrets=egress_secrets))
-                        url, escalation, note = _keep_work(
-                            "scope_change_needed", note)
-                        attempt = attempt_record(
-                            attempt_no, started, "escalated", records, path,
-                            escalation=escalation, note=note,
-                            pr=url,
-                        )
-                        finish(attempt, "needs_human", [
-                            "1. [scope] implementer requested a wider scope: "
-                            + shown,
-                        ])
-                        return _result("needs_human", task_id,
-                                         escalation=escalation,
-                                         pr=url, reports=reports)
-                    for refusal in request_refusals:
-                        extra_findings.append(
-                            f"[scope request ignored] {escape_approval_text(refusal)}"
-                        )
-
-                    if impl.status != "completed":
-                        extra_findings.append(
-                            f"[session {impl.status}] the implementer session ended: {impl.reason}"
-                        )
-                    else:
-                        head_sha, void = _commit_work(
-                            work, branch, base_sha, f"{task_id}: attempt {attempt_no}"
-                        )
-                        if void:
-                            extra_findings.append(void)
-
-                if head_sha is not None:
-                    def _full_l0(head: str, clean_):
-                        """One FULL L0 pass on the clean clone ``clean_``
-                        (already checked out at ``head``): gate settings,
-                        the sandboxed runner, the whole gate (every
-                        command, the diff policy, the sentinels), the
-                        report, the trace rows and the F-65 out-of-scope
-                        counting.
-
-                        F-86 runs it at most TWICE per round — once for
-                        the round, once more after a mechanical repair
-                        round commits — so the second pass is this same
-                        code, never a fork of it: whatever L0 judges
-                        (protected paths, scope, sentinels, dependencies,
-                        every command) judges the repair's diff exactly
-                        as the round's own.
-
-                        The CLONE is the caller's: it is created and
-                        bound to ``clean`` BEFORE this call, so the
-                        round's ``finally`` always owns the CURRENT
-                        clone — a pass that dies never leaks one, and
-                        never leaves the cleanup reading a name that was
-                        never bound (review R1's GateError probe).
-                        """
-                        _gate_settings(profile, clean_, ctx.factory_root)
-                        runner_ = sandboxed_runner(
-                            clean_.root, clean_.settings_path,
-                            srt_bin_path=ctx.srt_bin_path,
-                            on_escapee=trace.append, profile=profile)
-                        with trace.phase("L0"):
-                            l0_ = run_l0(profile, clean_.root, base_sha, head,
-                                         task=task, runner=runner_,
-                                         timeout_sec=ctx.gate_timeout_sec)
-                            reports["L0"] = l0_.to_dict()
-                            trace.gate_checks(reports["L0"])  # F-30 AC-3
-                            # F-65 AC-3: this round's out-of-scope paths,
-                            # counted from the parent's own findings.
-                            for finding in l0_.findings:
-                                if finding.id == "out_of_scope" \
-                                        and finding.file:
-                                    scope_repeats[finding.file] = (
-                                        scope_repeats.get(finding.file, 0) + 1
-                                    )
-                        return runner_, l0_
-
-                    clean = create_run(project, work.root,
-                                       factory_root=ctx.factory_root,
-                                       ref=head_sha)
+                result = _phase_implement(ctx, st)
+                if result is not None:
+                    return result
+                if st.head_sha is not None:
+                    st.clean = create_run(
+                        st.project, st.work.root,
+                        factory_root=ctx.factory_root,
+                        ref=st.head_sha)
                     try:
-                        runner, l0 = _full_l0(head_sha, clean)
-                        # F-86 AC-1: ONE repair round for a purely
-                        # mechanical gate failure. Eligible only when L0
-                        # failed, nothing escalated, no repair has run
-                        # this attempt, and EVERY failing finding is the
-                        # lint or typecheck command's own output — a
-                        # test failure, a sentinel, a protected path, a
-                        # scope or dependency finding keeps today's
-                        # failed-round path (and so does a repair that
-                        # already happened: one per attempt). The repair
-                        # is an implementer-seat session in THIS clone
-                        # at the parent-granted cap, funded by the
-                        # attempt's own budgets — turns count toward
-                        # the implementer's, time toward the wall clock
-                        # (the fit names the constant when it refuses).
-                        if (l0.verdict == "fail" and not l0.escalations
-                                and round_lint_repair is None):
-                            repair_commands = _lint_repair_commands(profile, l0)
-                            fit = _lint_repair_fit(
-                                budget, records, session_seconds,
-                                now=ctx.now(), peak_window=ctx.config.peak_window)
-                            if repair_commands is not None and fit.refusal is not None:
-                                trace.append({
-                                    "type": "lint_repair",
-                                    "commands": repair_commands,
-                                    "outcome": "skipped",
-                                    "reason": fit.refusal,
-                                })
-                            elif repair_commands is not None:
-                                t0 = time.monotonic()
-                                try:
-                                    with trace.phase("implementer") as repair_spend:
-                                        repair = ctx.session_runner(
-                                            "implementer",
-                                            _lint_repair_prompt(
-                                                task, attempt_no,
-                                                repair_commands, l0,
-                                                egress_secrets),
-                                            work.root, profile,
-                                            factory_root=ctx.factory_root,
-                                            role="implementer",
-                                            config=ctx.config,
-                                            max_turns=fit.turns,
-                                            timeout_min=fit.wall,
-                                            protected=protected,
-                                            system_prompt=implementer_system,
-                                            srt_bin_path=ctx.srt_bin_path,
-                                            run_id=work.run_id,
-                                            task_id=task_id,
-                                            trace_sink=trace.append,  # F-30
-                                            toolkit=toolkit_implementer,
-                                            declared_dependencies=declared_deps,
-                                        )
-                                        repair_spend.add(repair)
-                                except Exception as exc:  # noqa: BLE001 — F-85's shape: the recovery never fails the round
-                                    session_seconds += time.monotonic() - t0
-                                    trace.append({
-                                        "type": "lint_repair",
-                                        "commands": repair_commands,
-                                        "outcome": "error",
-                                        "reason": (
-                                            f"{type(exc).__name__}: {exc}"
-                                        )[:300] + (
-                                            "; the attempt fails on the "
-                                            "first L0"),
-                                    })
-                                    # nothing changed: the round falls
-                                    # through to today's failed-round
-                                    # path on the FIRST L0's findings.
-                                else:
-                                    session_seconds += time.monotonic() - t0
-                                    records.append(repair)
-                                    _log_vents(log, repair, "implementer",
-                                               work.run_id, task_id,
-                                               egress_secrets)
-                                    trace.session_end(repair, "implementer")
-                                    if _is_quota(repair):
-                                        round_lint_repair = {
-                                            "commands": repair_commands,
-                                            "turns": _session_turns(repair),
-                                            "outcome": "aborted",
-                                        }
-                                        trace.append({
-                                            "type": "lint_repair",
-                                            "commands": repair_commands,
-                                            "turns": _session_turns(repair),
-                                            "status": repair.status,
-                                            "outcome": "quota",
-                                        })
-                                        return _quota_exhausted(repair)
-                                    # Commit whatever the repair left —
-                                    # a session that hit its cap may
-                                    # still have landed the fix — and
-                                    # run the FULL gate again on the
-                                    # new head (a no-op repair changes
-                                    # nothing and saves the pass).
-                                    repair_head, void = _commit_work(
-                                        work, branch, base_sha,
-                                        f"{task_id}: attempt {attempt_no} "
-                                        "gate repair")
-                                    if void is not None:
-                                        extra_findings.append(
-                                            f"[gate repair] {void}")
-                                    elif repair_head is not None \
-                                            and repair_head != head_sha:
-                                        head_sha = cast(str, repair_head)
-                                        # The superseded pass's clone is
-                                        # dead the moment the second L0
-                                        # runs on a fresh one — clean it
-                                        # here, or it lingers until the
-                                        # idle-run sweep reclaims it.
-                                        cleanup_run(clean)
-                                        clean = create_run(
-                                            project, work.root,
-                                            factory_root=ctx.factory_root,
-                                            ref=head_sha)
-                                        runner, l0 = _full_l0(head_sha, clean)
-                                    round_lint_repair = {
-                                        "commands": repair_commands,
-                                        "turns": _session_turns(repair),
-                                        "outcome": ("pass"
-                                                    if l0.verdict == "pass"
-                                                    else "fail"),
-                                    }
-                                    trace.append({
-                                        "type": "lint_repair",
-                                        "commands": repair_commands,
-                                        "turns": _session_turns(repair),
-                                        "status": repair.status,
-                                        "head": head_sha[:12],
-                                        "outcome": round_lint_repair["outcome"],
-                                    })
-                        # R1-F2: the net diff's guarded state — True while
-                        # this round's L0 still sees a guarded hit (never
-                        # reverted), False once it does not.
-                        guard_pending = bool(_guarded_strike_keys(l0))
-                        if l0.escalations:
-                            # F-72 AC-1: a GUARDED-only hit (protected path,
-                            # failing sentinel) on its first strike for
-                            # every key becomes an L0 FAIL finding for the
-                            # next fix round — nothing is pushed, no PR is
-                            # opened, the round counts like any L0 FAIL
-                            # round. Any IMMEDIATE class beside it (a
-                            # credential, a manifest, a risk flag) keeps
-                            # today's at-once escalation — a retry under an
-                            # immediate class would be a gate weakened.
-                            # R1-F2: never convert when NO next round can
-                            # run — the promised retry would never happen,
-                            # the class would be masked behind
-                            # attempts_exhausted, and the kept work would
-                            # publish the refused content. The strike
-                            # escalates as its own class.
-                            immediate = [e for e in l0.escalations
-                                         if e not in _GUARDED_RETRIES]
-                            guarded_now = _guarded_strike_keys(l0)
-                            repeated: list[tuple[str, str, str]] = []
-                            if not immediate:
-                                for key, cls, name in guarded_now:
-                                    guard_strikes[key] = (
-                                        guard_strikes.get(key, 0) + 1)
-                                    if guard_strikes[key] >= 2:
-                                        repeated.append((key, cls, name))
-                            if (not immediate and not repeated and guarded_now
-                                    and attempt_no < max_attempts):
-                                guard_retried = True
-                                for _key, cls, name in guarded_now:
-                                    extra_findings.append(
-                                        _guarded_instruction(cls, name, l0))
-                                # fall through: the L0 verdict is FAIL for
-                                # both classes, so the round takes the
-                                # normal failed-round path below.
-                            else:
-                                if repeated:
-                                    guard_repeated = True
-                                    escalation = next(
-                                        e for e in _L0_ESCALATION_ORDER
-                                        if e in {c for _, c, _ in repeated})
-                                    note = (
-                                        "the same guarded change in two "
-                                        "rounds of this run ("
-                                        + ", ".join(sorted(
-                                            name for _, _, name in repeated))
-                                        + ") — the contract or the project "
-                                        "rule is the likely problem, not "
-                                        "the implementation; L0 "
-                                        "escalations: "
-                                        + ", ".join(l0.escalations)) 
-                                else:
-                                    escalation = next(
-                                        e for e in _L0_ESCALATION_ORDER
-                                        if e in l0.escalations)
-                                    note = ("L0 escalations: "
-                                            + ", ".join(l0.escalations))
-                                if l0.risk_flags_added:
-                                    task["risk"] = sorted(
-                                        set(task.get("risk") or [])
-                                        | set(l0.risk_flags_added))
-                                    task["gates"]["merge"] = "human"
-                                path = _store(reports_dir, work.run_id,
-                                              attempt_no, reports,
-                                              judged_tree=_judged_tree(
-                                                  work.root, head_sha))
-                                if escalation in _GUARDED_RETRIES:
-                                    # R2-F1 part 1: the guarded classes
-                                    # keep no work on GitHub — the note
-                                    # names the stored report the owner
-                                    # judges from (reports stay on disk).
-                                    note += f"; L0 report: {path}"
-                                url, escalation, note = _keep_work(
-                                    escalation, note)
-                                attempt = attempt_record(
-                                    attempt_no, started, "escalated", records, path,
-                                    escalation=escalation,
-                                    note=note,
-                                    sentinels=list(l0.sentinel_results),
-                                    pr=url,
-                                )
-                                finish(attempt, "needs_human",
-                                       _numbered_findings(
-                                           reports,
-                                           [f"[L0 escalation] {escalation}"],
-                                           secrets=egress_secrets))
-                                return _result("needs_human", task_id,
-                                                 escalation=escalation, pr=url,
-                                                 reports=reports)
-                        if l0.verdict == "pass":
-                            with trace.phase("L1"):
-                                l1 = run_l1(profile, clean.root, base_sha, head_sha, task=task,
-                                            runner=runner, timeout_sec=ctx.gate_timeout_sec)
-                                reports["L1"] = l1.to_dict()
-                                trace.gate_checks(reports["L1"])  # F-30 AC-3
-                            if l1.verdict == "pass":
-                                # F-79 AC-1: validated — kept before the
-                                # review (or anything else) can end the
-                                # round without a publish.
-                                _keep_wip(head_sha)
-                        # A round that owes a final-review repeat (F-41 AC-3)
-                        # skips its regular review entirely: the repeat is
-                        # the round's review, over the full diff.
-                        if (l1 is not None and l1.verdict == "pass"
-                                and not final_pending):
-                            # ---- reviewer (a session start: the checks apply)
-                            with trace.phase("L2") as review_spend:
-                                if in_peak_window(ctx.now(), ctx.config.peak_window):
-                                    # The round is validated but the window stops the
-                                    # next session start. The tokens and the attempt
-                                    # are recorded (aborted — the window is nobody's
-                                    # fault) and the next session is told the change
-                                    # existed and was discarded with the run.
-                                    path = _store(reports_dir, work.run_id, attempt_no, reports,
-                                        judged_tree=_judged_tree(work.root, head_sha))
-                                    # F-79: a fix round's validated change
-                                    # is KEPT (round_wip), and the task
-                                    # returns to in_review — never ready
-                                    # under its own open PR.
-                                    fate = (
-                                        "kept for the next fix round on this PR"
-                                        if round_wip is not None
-                                        else "discarded with the run")
-                                    attempt = attempt_record(
-                                        attempt_no, started, "aborted", records, path,
-                                        note=f"peak window before the L2 review; the change "
-                                             f"(head {head_sha[:12]}, passed L0 and L1) was "
-                                             f"{fate}",
-                                    )
-                                    finish(attempt, _abort_requeue_status(
-                                        queue.get(task_id)), [
-                                        f"1. peak window stopped attempt {attempt_no} before "
-                                        f"the L2 review: its change (head {head_sha[:12]}) had "
-                                        f"passed L0 and L1 and was {fate}"
-                                        + ("" if round_wip is not None else " — redo it"),
-                                    ])
-                                    return _result("peak_window", task_id, reports=reports)
-                                remaining_review = budget["wall_clock_min"] - session_seconds / 60.0
-                                if remaining_review <= 0:
-                                    path = _store(reports_dir, work.run_id, attempt_no, reports,
-                                        judged_tree=_judged_tree(work.root, head_sha))
-                                    url, escalation, note = _keep_work(
-                                        "budget_exhausted",
-                                        "wall-clock budget spent before the L2 review")
-                                    attempt = attempt_record(
-                                        attempt_no, started, "escalated", records, path,
-                                        escalation=escalation,
-                                        note=note,
-                                        pr=url,
-                                    )
-                                    finish(attempt, "needs_human",
-                                           ["1. wall-clock budget spent before the L2 review"])
-                                    return _result("needs_human", task_id,
-                                                     escalation=escalation, pr=url,
-                                                     reports=reports)
-                                diff = hardened_git(clean.root, "diff", "--no-color",
-                                                    "--no-ext-diff",
-                                                    f"{base_sha}...{head_sha}")
-                                # F-23: from this run's second review on, the
-                                # delta since the last reviewed sha is the
-                                # reviewer's primary scope and the convergence
-                                # rules (carried repeats, out-of-delta drops)
-                                # apply — but only if that sha still exists in
-                                # this clone: an implementer that amended or
-                                # reset the reviewed round's commit makes it
-                                # unreachable, and this round falls back to the
-                                # full diff instead of dying on a bad object.
-                                delta = delta_files = None
-                                if last_reviewed is not None and _is_ancestor(
-                                        clean.root, last_reviewed, head_sha):
-                                    delta = hardened_git(
-                                        clean.root, "diff", "--no-color", "--no-ext-diff",
-                                        f"{last_reviewed}...{head_sha}")
-                                    delta_files = frozenset(
-                                        path
-                                        for change in diff_name_status(
-                                            clean.root, last_reviewed, head_sha)
-                                        for path in (change.path, change.old_path)
-                                        if path
-                                    )
-                                t0 = time.monotonic()
-                                review_prompt = _review_prompt(
-                                    task, diff, reports["L0"], reports["L1"],
-                                    delta=delta, carried=raised)
-                                # F-64 AC-1: every reviewer seat runs at the
-                                # FIXED parent-granted cap — never a
-                                # remainder, never a number a session record
-                                # funds. The fan-out cannot be refused on
-                                # turns: review is the quality guarantee,
-                                # whatever the implementer used or claimed.
-                                # (F-38 review finding 3's remainder sharing
-                                # is superseded by this; the wall-clock
-                                # backstop above stays the total bound.)
-                                reviews = complete_records(run_sessions_parallel(
-                                    [("reviewer", review_prompt)]
-                                    * ctx.config.reviewers,
-                                    clean.root, profile,
-                                    runner=ctx.session_runner,
-                                    factory_root=ctx.factory_root,
-                                    config=ctx.config,
-                                    max_turns=REVIEWER_TURN_CAP,
-                                    timeout_min=remaining_review,
-                                    protected=protected,
-                                    system_prompt=reviewer_system,
-                                    # F-94: each seat's own lens.
-                                    seat_system_prompts=reviewer_systems,
-                                    # F-100: …and each seat's own role.
-                                    seat_roles=reviewer_roles,
-                                    srt_bin_path=ctx.srt_bin_path,
-                                    # The reviewers sit in the clean gate clone,
-                                    # but their vents belong to the task's run.
-                                    run_id=work.run_id, task_id=task_id,
-                                    trace_sink=trace.append,  # F-30
-                                    toolkit=toolkit_reviewer,  # F-22: narrowed
-                                    declared_dependencies=declared_deps,
-                                    # F-85: the seats' scratch HOMEs stay
-                                    # until this round's verdicts are
-                                    # parsed (a repair turn resumes a seat
-                                    # in its own HOME); swept below.
-                                    keep_scratch=True,
-                                ))
-                                session_seconds += time.monotonic() - t0
-                                records.extend(reviews)
-                                for review in reviews:
-                                    review_spend.add(review)
-                                    _log_vents(log, review, "reviewer",  # F-27
-                                               work.run_id, task_id, egress_secrets)
-                                    trace.session_end(review, "reviewer")  # F-30
-                                quota = next(
-                                    (r for r in reviews if _is_quota(r)), None
-                                )
-                                if quota is not None:
-                                    return _quota_exhausted(quota)
-                                # F-38: merge the verdicts into the union,
-                                # vote it, then converge — in that order. A
-                                # verdict still invalid after its one retry
-                                # fails the whole review (the single-reviewer
-                                # rule, unchanged), and the verifier only
-                                # runs when there are findings to vote on.
-                                verdicts, quota_result = _collect_verdicts(
-                                    reviews, review_prompt, review_spend,
-                                    "reviewer")
-                                if quota_result is not None:
-                                    return quota_result
-                                # F-85: every verdict is parsed and every
-                                # repair this round will run has run — the
-                                # seats' transcripts are spent.
-                                sweep_fanout_scratch(
-                                    run_settings_base(clean.root,
-                                                      ctx.factory_root))
-                                union = merge_reviews(verdicts)
-                                vote = None
-                                if union.parse_error is None and union.findings:
-                                    # F-96: ONE verifier session per
-                                    # finding (a serious one two), in
-                                    # waves capped by the profile —
-                                    # run_verifier_fanout is the ONE
-                                    # implementation every verifier site
-                                    # shares (eval parity, F-48 one layer
-                                    # down). The wall backstop and the
-                                    # quota branch keep their shapes:
-                                    # a starved wave escalates, a quota
-                                    # record aborts and requeues.
-                                    def _verifier_record(record) -> None:
-                                        records.append(record)
-                                        review_spend.add(record)
-                                        _log_vents(  # F-27
-                                            log, record, "verifier",
-                                            work.run_id, task_id,
-                                            egress_secrets)
-                                        trace.session_end(record, "verifier")  # F-30
-
-                                    def _book_verifier_wall(
-                                            seconds: float) -> None:
-                                        nonlocal session_seconds
-                                        session_seconds += seconds
-
-                                    fanout = run_verifier_fanout(
-                                        task, diff, union.findings,
-                                        delta=delta,
-                                        runner=ctx.session_runner,
-                                        run_dir=clean.root, profile=profile,
-                                        factory_root=ctx.factory_root,
-                                        config=ctx.config,
-                                        protected=protected,
-                                        system_prompt=verifier_system,
-                                        srt_bin_path=ctx.srt_bin_path,
-                                        run_id=work.run_id, task_id=task_id,
-                                        # F-22 x F-38: the verifier gets
-                                        # the REVIEWER's narrowed toolkit
-                                        # — the same read-only evidence
-                                        # surface the reviewers had.
-                                        toolkit=toolkit_reviewer,
-                                        parallel=_verifier_parallel(profile),
-                                        remaining_min=lambda: (
-                                            budget["wall_clock_min"]
-                                            - session_seconds / 60.0),
-                                        add_elapsed=_book_verifier_wall,
-                                        on_record=_verifier_record,
-                                        collect_vote=lambda session, one, ordinal: (
-                                            _collect_vote(
-                                                session, one, review_spend,
-                                                ordinal)),
-                                        trace_sink=trace.append,  # F-30
-                                        declared_dependencies=declared_deps,
-                                    )
-                                    if fanout.quota is not None:
-                                        return _quota_exhausted(fanout.quota)
-                                    if fanout.starved:
-                                        # A run never skips verification to
-                                        # fit (F-41 AC-4's rule): the wave
-                                        # that cannot start ends the task.
-                                        where = (
-                                            "before the verifier pass"
-                                            if fanout.starved == 1 else
-                                            f"mid-verifier-pass (wave "
-                                            f"{fanout.starved} could not "
-                                            "start)")
-                                        path = _store(reports_dir, work.run_id,
-                                                      attempt_no, reports,
-                                                      judged_tree=_judged_tree(
-                                                          work.root, head_sha))
-                                        url, escalation, note = _keep_work(
-                                            "budget_exhausted",
-                                            f"wall-clock budget spent "
-                                            f"{where}")
-                                        attempt = attempt_record(
-                                            attempt_no, started, "escalated", records,
-                                            path, escalation=escalation,
-                                            note=note,
-                                            pr=url,
-                                        )
-                                        finish(attempt, "needs_human", [
-                                            f"1. wall-clock budget spent "
-                                            f"{where}",
-                                        ])
-                                        return _result(
-                                            "needs_human", task_id,
-                                            escalation=escalation,
-                                            pr=url,
-                                            reports=reports,
-                                        )
-                                    extra_findings.extend(fanout.notes)
-                                    vote = fanout.vote
-                                # F-48 (M-3): the post-review chain — union,
-                                # vote, convergence — is ONE shared function
-                                # (factory.l2.settle_review_verdict), so the
-                                # eval measures the verdict this queue
-                                # actually renders, not a drifting copy.
-                                l2 = settle_review_verdict(
-                                    union, prior, delta_files,
-                                    delta_mode=delta is not None,
-                                    vote=vote, reviewers=ctx.config.reviewers,
-                                    # F-94 AC-3: the parent's half of the
-                                    # sibling rule for base...head (the
-                                    # reviewer's flag is the other half).
-                                    outside_diff=_outside_diff(
-                                        clean.root, base_sha,
-                                        cast(str, head_sha)),
-                                )
-                                reports["L2"] = l2.to_dict()
-                                # F-96 round 4: harvest the kept siblings
-                                # into the attempt-wide pool.
-                                for _f in l2.findings:
-                                    if (isinstance(_f, L2Finding)
-                                            and _f.sibling and _f.key):
-                                        sibling_pool[_f.key] = _f.__dict__
-                                trace.gate_checks(reports["L2"])  # F-30 AC-3
-                                # Only a review where every reviewer session
-                                # completed and the merged verdict parsed moves
-                                # the frontier. A crashed, timed-out or invalid
-                                # review reviewed nothing: the next round's
-                                # delta must still cover this head, or code no
-                                # reviewer ever saw would become "outside the
-                                # delta" and its findings dropped. (A failed
-                                # verifier session keeps ITS finding — the
-                                # other findings' votes stand; it un-reviews
-                                # nothing.)
-                                reviewed = (
-                                    all(r.status == "completed" for r in reviews)
-                                    and l2.parse_error is None
-                                )
-                                if reviewed:
-                                    last_valid_l2 = l2.to_dict()
-                                    round_keys = [
-                                        f.key for f in l2.findings
-                                        if isinstance(f, L2Finding) and f.key
-                                    ]
-                                    raised = [
-                                        {"key": f.key, "file": f.file,
-                                         "severity": f.severity, "text": f.text}
-                                        for f in l2.findings if isinstance(f, L2Finding)
-                                    ]
-                                    for key in round_keys:
-                                        prior[key] = head_sha
-                                    last_reviewed = head_sha
-                        # ---- F-41: the final full review ----
-                        # A fix round's review scopes to the delta (F-23), so
-                        # a defect in a file the fix rounds never touched —
-                        # flagged by nobody in round one, invisible to L0/L1
-                        # because nothing tests it — can ride a passing delta
-                        # review all the way to publish (F-16's run did).
-                        # When this attempt has already reviewed once and the
-                        # round's delta review passed, ONE more full review
-                        # runs before anything publishes (AC-1); a round that
-                        # owes a repeat (AC-3) runs it as its only review. A
-                        # round whose review was already full — the attempt's
-                        # first, or the history-rewrite fallback — needs no
-                        # second one.
-                        if final_pending or (
-                            reviewed and l2 is not None
-                            and l2.verdict == "pass" and delta is not None
-                        ):
-                            with trace.phase("L2-final") as final_spend:
-                                if in_peak_window(ctx.now(), ctx.config.peak_window):
-                                    # Same rule as the regular review: the
-                                    # window stops the next session start, the
-                                    # attempt is recorded (aborted — the
-                                    # window is nobody's fault) and the next
-                                    # session is told the change existed and
-                                    # was discarded with the run.
-                                    path = _store(reports_dir, work.run_id,
-                                                  attempt_no, reports,
-                                                  judged_tree=_judged_tree(
-                                                      work.root, head_sha))
-                                    fate = (
-                                        "kept for the next fix round on this PR"
-                                        if round_wip is not None
-                                        else "discarded with the run")
-                                    attempt = attempt_record(
-                                        attempt_no, started, "aborted", records,
-                                        path,
-                                        note=(f"peak window before the final review; "
-                                              f"the change (head {head_sha[:12]}, "
-                                              f"passed L0, L1 and the delta review) "
-                                              f"was {fate}"),
-                                    )
-                                    finish(attempt, _abort_requeue_status(
-                                        queue.get(task_id)), [
-                                        f"1. peak window stopped attempt "
-                                        f"{attempt_no} before the final review: its "
-                                        f"change (head {head_sha[:12]}) had passed "
-                                        f"L0, L1 and the delta review and was "
-                                        f"{fate}"
-                                        + ("" if round_wip is not None
-                                           else " — redo it"),
-                                    ])
-                                    return _result("peak_window", task_id,
-                                                     reports=reports)
-                                remaining_final = (
-                                    budget["wall_clock_min"]
-                                    - session_seconds / 60.0
-                                )
-                                if remaining_final <= 0:
-                                    # AC-4: a run never skips the final review
-                                    # to publish in time — the budget that
-                                    # cannot fit it ends the task instead.
-                                    path = _store(reports_dir, work.run_id,
-                                                  attempt_no, reports,
-                                                  judged_tree=_judged_tree(
-                                                      work.root, head_sha))
-                                    url, escalation, note = _keep_work(
-                                        "budget_exhausted",
-                                        "wall-clock budget spent before the "
-                                        "final review")
-                                    attempt = attempt_record(
-                                        attempt_no, started, "escalated", records,
-                                        path, escalation=escalation,
-                                        note=note,
-                                        pr=url,
-                                    )
-                                    finish(attempt, "needs_human", [
-                                        "1. wall-clock budget spent before the "
-                                        "final review",
-                                    ])
-                                    return _result("needs_human", task_id,
-                                                     escalation=escalation,
-                                                     pr=url,
-                                                     reports=reports)
-                                diff = hardened_git(clean.root, "diff", "--no-color",
-                                                     "--no-ext-diff",
-                                                     f"{base_sha}...{head_sha}")
-                                # AC-1: the complete diff is the scope — no
-                                # delta section, no carried-findings
-                                # suppression. This is the round-one prompt
-                                # shape, in fresh contexts, at the end.
-                                final_prompt = _review_prompt(
-                                    task, diff, reports["L0"], reports["L1"])
-                                # F-64 AC-1: the final review's seats run at
-                                # the SAME fixed caps as the round review's —
-                                # guaranteed, never remainder-funded (F-41
-                                # AC-4's "never skip the final review" now
-                                # holds on turns absolutely; the wall clock
-                                # backstop above stays).
-                                t0 = time.monotonic()
-                                final_reviews = complete_records(run_sessions_parallel(
-                                    [("reviewer", final_prompt)]
-                                    * ctx.config.reviewers,
-                                    clean.root, profile,
-                                    runner=ctx.session_runner,
-                                    factory_root=ctx.factory_root,
-                                    config=ctx.config,
-                                    max_turns=REVIEWER_TURN_CAP,
-                                    timeout_min=remaining_final,
-                                    protected=protected,
-                                    system_prompt=reviewer_system,
-                                    # F-94: each seat's own lens.
-                                    seat_system_prompts=reviewer_systems,
-                                    # F-100: …and each seat's own role.
-                                    seat_roles=reviewer_roles,
-                                    srt_bin_path=ctx.srt_bin_path,
-                                    run_id=work.run_id, task_id=task_id,
-                                    trace_sink=trace.append,  # F-30
-                                    toolkit=toolkit_reviewer,  # F-22: narrowed
-                                    declared_dependencies=declared_deps,
-                                    # F-85: kept for this review's repair
-                                    # turns, swept below.
-                                    keep_scratch=True,
-                                ))
-                                session_seconds += time.monotonic() - t0
-                                records.extend(final_reviews)
-                                for review in final_reviews:
-                                    final_spend.add(review)
-                                    _log_vents(log, review, "reviewer",  # F-27
-                                               work.run_id, task_id, egress_secrets)
-                                    trace.session_end(review, "reviewer")  # F-30
-                                quota = next(
-                                    (r for r in final_reviews if _is_quota(r)), None
-                                )
-                                if quota is not None:
-                                    return _quota_exhausted(quota)
-                                verdicts, quota_result = _collect_verdicts(
-                                    final_reviews, final_prompt, final_spend,
-                                    "final-review")
-                                if quota_result is not None:
-                                    return quota_result
-                                # F-85: this review's repairs are done —
-                                # sweep the seats' transcripts.
-                                sweep_fanout_scratch(
-                                    run_settings_base(clean.root,
-                                                      ctx.factory_root))
-                                union = merge_reviews(verdicts)
-                                vote = None
-                                if union.parse_error is None and union.findings:
-                                    # F-96: the final review's verifier
-                                    # fan-out — the same ONE
-                                    # implementation as the round's (no
-                                    # delta: the complete diff is the
-                                    # scope).
-                                    def _final_verifier_record(record) -> None:
-                                        records.append(record)
-                                        final_spend.add(record)
-                                        _log_vents(  # F-27
-                                            log, record, "verifier",
-                                            work.run_id, task_id,
-                                            egress_secrets)
-                                        trace.session_end(record, "verifier")  # F-30
-
-                                    def _book_final_verifier_wall(
-                                            seconds: float) -> None:
-                                        nonlocal session_seconds
-                                        session_seconds += seconds
-
-                                    fanout = run_verifier_fanout(
-                                        task, diff, union.findings,
-                                        runner=ctx.session_runner,
-                                        run_dir=clean.root, profile=profile,
-                                        factory_root=ctx.factory_root,
-                                        config=ctx.config,
-                                        protected=protected,
-                                        system_prompt=verifier_system,
-                                        srt_bin_path=ctx.srt_bin_path,
-                                        run_id=work.run_id, task_id=task_id,
-                                        toolkit=toolkit_reviewer,
-                                        parallel=_verifier_parallel(profile),
-                                        remaining_min=lambda: (
-                                            budget["wall_clock_min"]
-                                            - session_seconds / 60.0),
-                                        add_elapsed=_book_final_verifier_wall,
-                                        on_record=_final_verifier_record,
-                                        collect_vote=lambda session, one, ordinal: (
-                                            _collect_vote(
-                                                session, one, final_spend,
-                                                ordinal)),
-                                        trace_sink=trace.append,  # F-30
-                                        declared_dependencies=declared_deps,
-                                    )
-                                    if fanout.quota is not None:
-                                        return _quota_exhausted(fanout.quota)
-                                    if fanout.starved:
-                                        where = (
-                                            "before the final review's "
-                                            "verifier pass"
-                                            if fanout.starved == 1 else
-                                            f"mid-verifier-pass (wave "
-                                            f"{fanout.starved} could not "
-                                            "start)")
-                                        path = _store(reports_dir, work.run_id,
-                                                      attempt_no, reports,
-                                                      judged_tree=_judged_tree(
-                                                          work.root, head_sha))
-                                        url, escalation, note = _keep_work(
-                                            "budget_exhausted",
-                                            f"wall-clock budget spent "
-                                            f"{where}")
-                                        attempt = attempt_record(
-                                            attempt_no, started, "escalated", records,
-                                            path, escalation=escalation,
-                                            note=note,
-                                            pr=url,
-                                        )
-                                        finish(attempt, "needs_human", [
-                                            f"1. wall-clock budget spent "
-                                            f"{where}",
-                                        ])
-                                        return _result(
-                                            "needs_human", task_id,
-                                            escalation=escalation,
-                                            pr=url,
-                                            reports=reports,
-                                        )
-                                    extra_findings.extend(fanout.notes)
-                                    vote = fanout.vote
-                                # AC-2: the F-23 delta rules do not apply —
-                                # the full diff is the scope, nothing is out
-                                # of it and no missed_earlier is owed — so
-                                # convergence runs in full-diff mode; only a
-                                # surviving blocking or major finding fails
-                                # the final review (a declared fail alone
-                                # does not: minors reach the PR body within
-                                # the nit budget). F-48 (M-3): the chain is
-                                # the ONE shared function, final=True for
-                                # F-41's failure rule.
-                                l2 = settle_review_verdict(
-                                    union, prior, frozenset(),
-                                    delta_mode=False, vote=vote,
-                                    reviewers=ctx.config.reviewers, final=True,
-                                    outside_diff=_outside_diff(
-                                        clean.root, base_sha,
-                                        cast(str, head_sha)),
-                                )
-                                if reports.get("L2") is not None:
-                                    # The round's delta review stays on the
-                                    # record; the final review is the
-                                    # authoritative L2 from here (AC-5).
-                                    reports["L2-delta"] = reports["L2"]
-                                reports["L2"] = l2.to_dict()
-                                # F-96 round 4: the final review's kept
-                                # siblings join the pool too.
-                                for _f in l2.findings:
-                                    if (isinstance(_f, L2Finding)
-                                            and _f.sibling and _f.key):
-                                        sibling_pool[_f.key] = _f.__dict__
-                                trace.gate_checks(reports["L2"])  # F-30 AC-3
-                                reviewed = (
-                                    all(r.status == "completed"
-                                        for r in final_reviews)
-                                    and l2.parse_error is None
-                                )
-                                final_field = _final_review_field(
-                                    l2, repeat=final_pending)
-                                if reviewed:
-                                    last_valid_l2 = l2.to_dict()
-                                if l2.verdict == "pass":
-                                    final_pending = False
-                                else:
-                                    # The findings are the next round's work
-                                    # (AC-3): seed the convergence state
-                                    # exactly as a failed review round does,
-                                    # and either spend one of the bounded
-                                    # repeats or end the task — a loop of
-                                    # failed final reviews is the F-23
-                                    # bounce, one layer up.
-                                    if reviewed:
-                                        round_keys = [
-                                            f.key for f in l2.findings
-                                            if isinstance(f, L2Finding) and f.key
-                                        ]
-                                        raised = [
-                                            {"key": f.key, "file": f.file,
-                                             "severity": f.severity,
-                                             "text": f.text}
-                                            for f in l2.findings
-                                            if isinstance(f, L2Finding)
-                                        ]
-                                        for key in round_keys:
-                                            prior[key] = head_sha
-                                        last_reviewed = head_sha
-                                    if final_repeats_left > 0:
-                                        final_repeats_left -= 1
-                                        final_pending = True
-                                    else:
-                                        final_exhausted = True
-                        changed = [c.path for c in diff_name_status(clean.root, base_sha, head_sha)]
+                        result = _phase_gates(ctx, st)
+                        if result is not None:
+                            return result
                     finally:
-                        # F-86: ``clean`` is created before the try and
-                        # rebound only after the previous clone was
-                        # cleaned, so this always owns the round's
-                        # CURRENT clone — whichever pass died.
-                        cleanup_run(clean)
-
-                # ---- F-72 AC-2: an arbiter settles a non-converging
-                # review before the owner. Where review_not_converging
-                # fires today (the F-23 no-progress stop, the F-41
-                # exhausted final review) and there are findings to rule
-                # on, the parent first starts ONE arbiter session per
-                # run: it gets the contract, the diff and ONLY the
-                # repeated findings (id + text) — never the implementer's
-                # or the reviewer's argument — and rules each finding
-                # valid | invalid | contract through the structured
-                # ruling protocol. A contract ruling, a failed arbiter
-                # session, or a second stop after a ruling escalates
-                # review_not_converging with the rulings attached;
-                # invalid drops the finding (recorded); all-invalid
-                # settles the dispute and the round publishes; valid
-                # grants exactly one more fix round. The arbiter can
-                # never pass L0/L1, approve or merge — its only powers
-                # are dropping findings it rules wrong and naming the
-                # contract at fault.
-                arbiter_fix = False
-                if (l2 is not None and l2.findings
-                        and (_round_stuck(l0, l1, l2) or final_exhausted)):
-                    arb_findings = [f for f in l2.findings
-                                    if isinstance(f, L2Finding)]
-                    arb_error: str | None = None
-                    if arbiter_used:
-                        arb_error = ("the review is still not converging "
-                                     "after the arbiter's ruling")
-                    elif attempt_no >= max_attempts:
-                        # R1-F10: a ruling's extra round can never run —
-                        # no session is spent, and the stop escalates as
-                        # it did before the seat existed.
-                        arb_error = ("no attempt budget remains for an "
-                                     "arbiter ruling's extra round")
-                    else:
-                        remaining_arb = (budget["wall_clock_min"]
-                                         - session_seconds / 60.0)
-                        if remaining_arb <= 0:
-                            arb_error = ("wall-clock budget spent before "
-                                         "the arbiter")
-                        else:
-                            arb_diff = hardened_git(
-                                work.root, "diff", "--no-color", "--no-ext-diff",
-                                f"{base_sha}...{head_sha}")
-                            t0 = time.monotonic()
-                            arb_record = ctx.session_runner(
-                                "arbiter",
-                                _arbiter_prompt(task, arb_diff, arb_findings),
-                                work.root, profile,
-                                role="arbiter", config=ctx.config,
-                                factory_root=ctx.factory_root,
-                                max_turns=ARBITER_TURN_CAP,
-                                timeout_min=remaining_arb,
-                                protected=protected,
-                                system_prompt=reviewer_system,
-                                srt_bin_path=ctx.srt_bin_path,
-                                run_id=work.run_id, task_id=task_id,
-                                trace_sink=trace.append,
-                                toolkit=toolkit_reviewer,
-                                declared_dependencies=declared_deps,
-                            )
-                            session_seconds += time.monotonic() - t0
-                            records.append(arb_record)
-                            _log_vents(log, arb_record, "arbiter", work.run_id,
-                                       task_id, egress_secrets)
-                            trace.session_end(arb_record, "arbiter")
-                            arbiter_used = True
-                            if arb_record.status == "completed":
-                                parsed = parse_arbiter_rulings(
-                                    arb_record.result,
-                                    [f.id for f in arb_findings])
-                                if parsed.error is not None:
-                                    arb_error = parsed.error
-                                else:
-                                    arbiter_rulings = parsed.rulings
-                            else:
-                                arb_error = (
-                                    "the arbiter session ended: "
-                                    + _esc(arb_record.reason or "no reason"))
-                    if arb_error is not None:
-                        rulings_note = ""
-                        if arbiter_rulings:
-                            rulings_note = " Rulings so far: " + "; ".join(
-                                f"{r['id']}->{r['ruling']} ({_esc(r['reason'])})"
-                                for r in arbiter_rulings)
-                        reports["L2"] = {**reports["L2"],
-                                         "arbiter_rulings": arbiter_rulings
-                                         or []}
-                        note = (f"review_not_converging and the arbiter "
-                                f"could not settle it — {arb_error}."
-                                f"{rulings_note}")
-                        path = _store(reports_dir, work.run_id, attempt_no,
-                                      reports,
-                                      judged_tree=_judged_tree(
-                                          work.root, head_sha))
-                        url, escalation, note = _keep_work(
-                            "review_not_converging", note)
-                        attempt = attempt_record(
-                            attempt_no, started, "escalated", records, path,
-                            escalation=escalation, note=note,
-                            sentinels=list(l0.sentinel_results)
-                            if l0 is not None else None,
-                            review_drops=_review_drops(l2),
-                            review_rerates=_review_rerates(l2),
-                            final_review=final_field,
-                            pr=url,
-                        )
-                        finish(attempt, "needs_human",
-                               _numbered_findings(
-                                   reports, [*extra_findings,
-                                             f"[L2 arbiter] {arb_error}"],
-                                   secrets=egress_secrets),
-                               finding_keys=round_keys)
-                        return _result("needs_human", task_id,
-                                         escalation=escalation, pr=url,
-                                         reports=reports)
-                    contract_rulings = [r for r in (arbiter_rulings or [])
-                                        if r["ruling"] == "contract"]
-                    if contract_rulings:
-                        reports["L2"] = {**reports["L2"],
-                                         "arbiter_rulings": arbiter_rulings}
-                        reason = "; ".join(
-                            f"{r['id']} ({_esc(r['reason'])})"
-                            for r in contract_rulings)
-                        note = (f"the arbiter ruled the contract at fault: "
-                                f"{reason} — the contract, not the code, "
-                                "needs the owner")
-                        path = _store(reports_dir, work.run_id, attempt_no,
-                                      reports,
-                                      judged_tree=_judged_tree(
-                                          work.root, head_sha))
-                        url, escalation, note = _keep_work(
-                            "review_not_converging", note)
-                        attempt = attempt_record(
-                            attempt_no, started, "escalated", records, path,
-                            escalation=escalation, note=note,
-                            sentinels=list(l0.sentinel_results)
-                            if l0 is not None else None,
-                            review_drops=_review_drops(l2),
-                            review_rerates=_review_rerates(l2),
-                            final_review=final_field,
-                            pr=url,
-                        )
-                        finish(attempt, "needs_human",
-                               _numbered_findings(
-                                   reports, [*extra_findings,
-                                             f"[L2 arbiter] contract: "
-                                             f"{reason}"],
-                                   secrets=egress_secrets),
-                               finding_keys=round_keys)
-                        return _result("needs_human", task_id,
-                                         escalation=escalation, pr=url,
-                                         reports=reports)
-                    valid_rulings = [r for r in (arbiter_rulings or [])
-                                     if r["ruling"] != "contract"]
-                    dropped = [r for r in valid_rulings
-                               if r["ruling"] == "invalid"]
-                    kept_ids = {r["id"] for r in valid_rulings
-                                if r["ruling"] == "valid"}
-                    for drop in dropped:
-                        extra_findings.append(
-                            f"[L2 arbiter] {drop['id']} ruled invalid — "
-                            f"dropped ({_esc(drop['reason'])}) — for the "
-                            "record, not to fix"
-                        )
-                    if not kept_ids:
-                        # All invalid: the dispute was noise; the findings
-                        # drop (recorded, the verifier_dropped shape — they
-                        # leave the findings list and ride their own
-                        # ledger) and the round publishes through the
-                        # normal gate chain — L0/L1 already passed and the
-                        # F-41 final review still runs when due.
-                        l2 = replace(l2, verdict="pass", no_progress=False,
-                                     no_progress_reason=None, findings=[])
-                        reports["L2"] = {
-                            **l2.to_dict(),
-                            "arbiter_rulings": arbiter_rulings,
-                            "arbiter_dropped": dropped,
-                        }
-                        final_exhausted = False
-                    else:
-                        # At least one valid ruling: exactly one more fix
-                        # round, carrying only the findings that stand.
-                        kept_dicts = []
-                        for f in l2.findings:
-                            entry = {"text": f.text}
-                            for key in ("id", "axis", "severity", "file",
-                                        "line", "reported_by"):
-                                if getattr(f, key, None) is not None:
-                                    entry[key] = getattr(f, key)
-                            kept_dicts.append(entry)
-                        reports["L2"] = {
-                            **reports["L2"],
-                            "findings": [e for e in kept_dicts
-                                         if e.get("id") in kept_ids],
-                            "arbiter_rulings": arbiter_rulings,
-                            "arbiter_dropped": dropped,
-                        }
-                        arbiter_fix = True
-                        if final_exhausted:
-                            # The arbiter's round IS the final repeat: the
-                            # next round runs its review as the final one.
-                            final_pending = True
-                            final_exhausted = False
-
-                # F-118 AC-3: a round that ended before any gate result
-                # (the implementer session died, nothing was committed)
-                # stores its report with WHY it is empty — never the
-                # audit's silent {"L0": null, "L1": null, "L2": null}.
-                round_stopped = None
-                if all(reports.get(_layer) is None
-                       for _layer in ("L0", "L1", "L2")):
-                    decider = _session_decider_record(records)
-                    if decider is not None:
-                        round_stopped = _stopped_entry(
-                            seat=getattr(decider, "seat", None),
-                            status=getattr(decider, "status", None),
-                            reason=(getattr(decider, "reason", None)
-                                    or "no reason given"),
-                            secrets=egress_secrets)
-                    else:
-                        round_stopped = _stopped_entry(
-                            step="round",
-                            reason=(_session_decider_line(records)
-                                    or (extra_findings[0]
-                                        if extra_findings else
-                                        "the round ended before any gate "
-                                        "result")),
-                            secrets=egress_secrets)
-                path = _store(reports_dir, work.run_id, attempt_no, reports,
-                    judged_tree=_judged_tree(work.root, head_sha),
-                    stopped=round_stopped)
-                findings = _numbered_findings(reports, extra_findings,
-                                               secrets=egress_secrets)
-                passed = all(x is not None and x.verdict == "pass" for x in (l0, l1, l2))
-
-                if passed:
-                    with trace.phase("publish"):
-                        # F-73 AC-2: nothing is published under another
-                        # identity. Every author and committer in
-                        # base..head is checked BEFORE any rebuild; a
-                        # foreign identity (a session committed as
-                        # someone else) rebuilds the branch as ONE commit
-                        # on the base through F-72's squash, tree asserted
-                        # equal — the run is NOT failed: the content was
-                        # validated, only the attribution is corrected.
-                        # The identities found are named in the attempt
-                        # record, escaped.
-                        foreign = _foreign_identities(
-                            work, base_sha, cast(str, head_sha))
-                        identity_repaired = bool(foreign)
-                        if foreign:
-                            trace.append({
-                                "type": "identity_repair", "at": "publish",
-                                "foreign": [_esc(f) for f in foreign],
-                            })
-                        # F-72 AC-1 integrity: a guarded change this run
-                        # converted and a later round reverted must leave
-                        # NO trace in the published history — the round
-                        # commits still hold it, so the branch is rebuilt
-                        # as ONE commit on the base, its tree asserted
-                        # equal to the validated head's tree. The pushed
-                        # history then provably carries no reverted
-                        # protected-path change (any commit), which
-                        # check_push_content's history scan re-proves for
-                        # secrets.
-                        if guard_retried or identity_repaired:
-                            head_sha = _squash_round_history(
-                                work, branch, base_sha, cast(str, head_sha),
-                                f"{task_id}: attempt {attempt_no}")
-                        task = queue.get(task_id)
-                        # F-43 (C-1): the PR body's session-text inputs
-                        # pass the egress seam BEFORE the body is built —
-                        # the implementer's notes and the whole validator
-                        # report (every L2 finding text, the verdict JSON)
-                        # — scrubbed first, THEN capped (redact-then-cap,
-                        # the F-27 invariant: a cap landing inside a
-                        # credential would leak its other half). The stored
-                        # reports are not touched: this is a projection for
-                        # the body. Scrubbed ONCE, before the shrink loop
-                        # (review round 1, finding 9): compaction only
-                        # shortens already-scrubbed text, so re-scrubbing
-                        # per tail walked and regex-scrubbed the whole
-                        # report up to three times for the same result.
-                        scrubbed_reports = {
-                            key: scrub_session_value(value, egress_secrets)
-                            for key, value in reports.items()
-                        }
-                        scrubbed_notes = scrub_session_text(
-                            impl.result or "", egress_secrets)[:_PR_NOTES_CAP]
-                        for tail in (_PR_OUTPUT_TAIL, 200, 0):  # shrink outputs to fit GitHub
-                            body = build_pr_body(
-                                task, profile, branch=branch, base_sha=base_sha,
-                                head_sha=cast(str, head_sha),
-                                changed_paths=changed,
-                                reports={k: _compact(v, tail)
-                                         for k, v in scrubbed_reports.items()},
-                                l1_report=l1,
-                                extra_flags=cast("Any", l0).risk_flags_added,
-                                implementer_notes=scrubbed_notes,
-                                attempt=attempt_no,
-                                # F-83 AC-1: the implementer's turns —
-                                # the number budget.max_turns bounds —
-                                # against the cap, never the all-seat
-                                # sum that misreported wo21's round.
-                                implementer_turns=_turns_by_seat(
-                                    records).get("implementer"),
-                                # F-100 AC-4: the implementer's model,
-                                # from the parent's resolver record
-                                # (alias-expanded; the final reviewer's
-                                # joins when F-97 lands its seats).
-                                implementer_model=provider_record.get(
-                                    "model"),
-                            )
-                            if len(body) <= _PR_BODY_LIMIT:
-                                break
-                        check_pr_body(body)  # no PR without every section
-                        # F-42 review finding 2: the attribution refusal
-                        # belongs BEFORE the push — raised after it, the
-                        # branch is already public and the task escalates
-                        # pr_create_failed with a stranded branch. Free
-                        # text only (fences skipped): quoted trailers in
-                        # the validator report are evidence, not
-                        # attribution. F-43 AC-2: the same call is the
-                        # literal-token fence — an independent second
-                        # check that assumes the seam above may have
-                        # failed, so the secrets travel with it.
-                        pr_title = f"{task_id}: {task.get('title', '')}"
-                        check_pr_text(pr_title, body, secrets=egress_secrets)
-                        # F-62 AC-2: the PR-text fence covers the PR's
-                        # words; this fence covers the PR's CONTENT —
-                        # every diff line and commit message being
-                        # published, against every secret this run
-                        # holds, in the literal and simple encoded
-                        # forms. Same refusal type as check_pr_text, so
-                        # the same escalation path handles it.
-                        check_push_content(
-                            work.root, base_sha, cast(str, head_sha),
-                            secrets=egress_secrets,
-                        )
-                        if ci_pr_url is None:
-                            push_branch(work.root, repo_cfg["remote"], branch,
-                                        sha=cast(str, head_sha),
-                                        created=created,
-                                        default_branch=default_branch)
-                            pushed = True
-                            url = ctx.open_pr(PullRequest(
-                                remote=repo_cfg["remote"], base=default_branch,
-                                head=branch, title=pr_title, body=body,
-                            ))
-                            opened = True
-                        else:
-                            # F-75 AC-2: the CI fix round's publish
-                            # UPDATES the branch the run's PR sits on —
-                            # no new PR, links.pr unchanged. A
-                            # fast-forward only: the validated head must
-                            # descend from the last pushed SHA. The two
-                            # exceptions re-root the branch on the base
-                            # by design — F-72's integrity squash (a
-                            # guarded change this run converted and a
-                            # later round reverted) and F-73's identity
-                            # repair (a foreign-authored commit in the
-                            # range) — so the ancestry requirement cannot
-                            # hold there — the LEASE carries the whole
-                            # guard in both (the remote ref must still
-                            # equal exactly the last pushed SHA; any
-                            # concurrent push or a force-push under the
-                            # wait refuses instead of overwriting).
-                            # Never a bare --force.
-                            if (not (guard_retried or identity_repaired) and (
-                                    ci_pushed_sha is None or not _is_ancestor(
-                                        work.root, ci_pushed_sha,
-                                        cast(str, head_sha)))):
-                                raise PushRefused(
-                                    f"refusing to update {branch}: the "
-                                    f"validated head {cast(str, head_sha)[:12]} "
-                                    "is not a fast-forward of the pushed "
-                                    "commit — a CI fix round must build on "
-                                    "the pushed head"
-                                )
-                            push_branch(work.root, repo_cfg["remote"], branch,
-                                        sha=cast(str, head_sha),
-                                        created=created,
-                                        default_branch=default_branch,
-                                        lease_sha=ci_pushed_sha)
-                            pushed = True
-                            url = ci_pr_url
-                            # F-83 AC-4: the head this push replaced is
-                            # gone — the sweep's not-ready lines about
-                            # THAT head (its CI read of the old head,
-                            # taken before this round started) are no
-                            # longer true and must never print beside
-                            # the new head's publish. The run's own
-                            # lines (this settle, the ci findings) and
-                            # the NEXT sweep speak for the new head;
-                            # lines about PRs this run never touched
-                            # stay, whatever they say.
-                            if ctx.not_ready is not None:
-                                prefix = f"{url}: "
-                                stale_lines = [line for line in ctx.not_ready
-                                               if line.startswith(prefix)]
-                                if stale_lines:
-                                    ctx.not_ready[:] = [
-                                        line for line in ctx.not_ready
-                                        if not line.startswith(prefix)]
-                                    trace.append({
-                                        "type": "not_ready_dropped",
-                                        "pr": url,
-                                        "dropped": len(stale_lines),
-                                        "reason": "the run replaced the "
-                                                  "head the line read",
-                                    })
-                            # F-82 AC-1: a CI fix round's update REFRESHES
-                            # the PR body to this round's — the findings
-                            # section, the evidence, the head it names.
-                            # The leased push above is the substance; a
-                            # failed edit is traced and the publish goes
-                            # on (the old body stays, naming the round
-                            # before — never a park over a display
-                            # refresh while CI runs on the new head).
-                            try:
-                                gh_pr_edit(url, body)
-                            except PublishError as exc:
-                                trace.append({
-                                    "type": "pr_body_refresh_failed",
-                                    "pr": url,
-                                    "reason": str(exc)[:300],
-                                })
-                        attempt = attempt_record(attempt_no, started, "pass", records, path,
-                                                 pr=url,
-                                                 sentinels=list(cast("Any", l0).sentinel_results),
-                                                 review_drops=_review_drops(l2),
-                                                 review_rerates=_review_rerates(l2),
-                                                 final_review=final_field,
-                                                 note=(
-                                                     "published under the factory "
-                                                     "identity: the round's history "
-                                                     "carried foreign author/committer "
-                                                     "identities ("
-                                                     + "; ".join(_esc(f) for f in foreign)
-                                                     + "); the branch was rebuilt as one "
-                                                     "commit on the base, the validated "
-                                                     "tree unchanged (F-73)"
-                                                 ) if identity_repaired else None)
-                        queue.append_attempt(task_id, attempt)
-                        last_reason["v"] = attempt.get("reason")
-                        # A passed round's findings were accepted as non-blocking:
-                        # recording their keys would poison a later fix round
-                        # after a rejected PR (only failed reviews seed).
-                        _progress_best_effort(
-                            log,
-                            {"run_id": work.run_id, "attempt": attempt_no,
-                             "outcome": "pass", "pr": url, "findings": findings},
-                            task_id,
-                        )
-                        task = queue.get(task_id)
-                        old_links = dict(task.get("links") or {})
-                        # the validated PR is a normal factory PR: any
-                        # escalation marker from an earlier park clears
-                        # (the sweep must re-validate and report it).
-                        # R1-B1: pushed_head records the head THIS run
-                        # pushed (the open push or F-75's leased update)
-                        # — the one SHA the sweep's CI fix round may
-                        # later build on. The sweep's own stamps never
-                        # write it; a crash before this save leaves it
-                        # absent and the fix round refuses (fail closed).
-                        new_links = {**old_links, "pr": url, "branch": branch,
-                                     "pushed_head": cast(str, head_sha)}
-                        new_links.pop("escalation_pr", None)
-                        # F-79: the kept work is published (it is in
-                        # this very range) — the record goes with the
-                        # same save, the files right after.
-                        new_links.pop("wip", None)
-                        round_wip = None
-                        task["links"] = new_links
-                        if ci_pr_url is None:
-                            queue.transition(task_id, "in_review")
-                            # R1-F7: a validated PR supersedes any
-                            # escalation draft PR the task still holds
-                            # from an earlier park (the recover exits
-                            # keep the links) — close it, best-effort,
-                            # once the new state is durable.
-                            _close_superseded_escalation(
-                                queue, task_id, old_links, log,
-                                run_id=work.run_id)
-                        else:
-                            # the fix round's task was moved back to
-                            # in_progress for the round (below); its
-                            # publish returns it to in_review. The links
-                            # rewrite above is a no-op (same pr/branch)
-                            # but re-saves the queue atomically.
-                            queue.transition(task_id, "in_review")
-                        # F-82 AC-2: the publish's follow-up draft — the
-                        # round's still-open findings as ONE draft task,
-                        # written (or replaced/removed/kept) through the
-                        # dedicated state-layer writer. After the
-                        # transitions above: the publish is durable, so
-                        # this is best-effort (see the helper).
-                        followup_out = _record_publish_followup(
-                            queue, task_id, l2, profile, log, trace.append,
-                            egress_secrets, work.run_id,
-                            repo=work.root, base_ref=base_sha,
-                            carried_siblings=list(sibling_pool.values()),
-                            # Round 5: re-rule every pool entry against
-                            # the FINAL diff — a sibling whose file a
-                            # later round edited is stale, not carried.
-                            # work.root, not the gate clone: by publish
-                            # time the publish path itself has run git
-                            # in clean.root and its diff can refuse —
-                            # the run clone holds the same two refs in a
-                            # quiet state (the same repo the push
-                            # leaves from).
-                            outside_diff=_outside_diff(
-                                work.root, base_sha,
-                                cast(str, head_sha)))
-                        wipstore.discard(ctx.factory_root, project, task_id)
-                        # ---- F-75 AC-1/AC-2: CI is part of done ----
-                        # The bookkeeping above is durable (attempt,
-                        # links, in_review): a crash from here leaves the
-                        # sweep owning the PR — it re-validates and
-                        # CI-gates the ready line (AC-3). Now wait for
-                        # the checks on the EXACT pushed SHA.
-                        # ci_wait_min=0 keeps the pre-F-75 behaviour: no
-                        # CI read in the publish path at all.
-                        ci_pr_url = url
-                        ci_pushed_sha = cast(str, head_sha)
-                        ci_note: str | None = None
-                        if ctx.config.ci_wait_min > 0:
-                            remaining_wall = (
-                                budget["wall_clock_min"] * 60.0
-                                - session_seconds)
-                            settled = ci_settle(
-                                repo_cfg["remote"], cast(str, head_sha),
-                                ci_state=ctx.ci_state, actions=CIActions(),
-                                window_sec=min(
-                                    ctx.config.ci_wait_min * 60.0,
-                                    max(0.0, remaining_wall)),
-                                clock=ci_clock, sleep=ci_sleep,
-                                rerun_heads=ci_rerun_heads,
-                                sink=trace.append)
-                            # the wait is parent-measured wall time: it
-                            # counts against the budget and never turns.
-                            session_seconds += settled.elapsed_sec
-                            trace.append({
-                                "type": "ci_settled", "sha": head_sha,
-                                "outcome": settled.outcome,
-                                "detail": settled.detail[:400],
-                                "polls": settled.polls,
-                            })
-                            if settled.outcome == "red":
-                                ci_store = (reports_dir /
-                                            f"{work.run_id}-a{attempt_no}-ci.json")
-                                # The stored report crosses the egress
-                                # seam too (the F-27 invariant — the
-                                # sentinel precedent redacts output
-                                # before any record, not only before
-                                # prompts): every string in it is
-                                # scrubbed of this run's secrets,
-                                # structure kept.
-                                ci_store.write_text(
-                                    json.dumps(
-                                        scrub_session_value(
-                                            settled.report, egress_secrets),
-                                        indent=2, ensure_ascii=False) + "\n",
-                                    encoding="utf-8")
-                                ci_fix_findings = _ci_finding_lines(
-                                    settled, egress_secrets)
-                                if settled.partial:
-                                    # R1-F1: the window ended with sibling
-                                    # checks still running — the findings
-                                    # must say their logs are missing, not
-                                    # present an empty tail as the whole
-                                    # story.
-                                    ci_fix_findings.append(
-                                        f"- {settled.partial} check(s) were "
-                                        "still running when the wait window "
-                                        "ended — their logs are missing from "
-                                        "this report; re-run them on GitHub "
-                                        "if their failures matter.")
-                                names = ", ".join(
-                                    _esc(f.name) for f in settled.failing
-                                ) or "unknown checks"
-                                remaining_min = (
-                                    budget["wall_clock_min"]
-                                    - session_seconds / 60.0)
-                                if attempt_no + 1 > max_attempts:
-                                    why = (f"the attempt budget is spent "
-                                           f"({attempt_no} of {max_attempts})")
-                                elif _impl_window_refusal(
-                                        round_no + 1, remaining_min,
-                                        budget["wall_clock_min"]) is not None:
-                                    # F-117 AC-1: the SAME rule the round
-                                    # loop refuses by — a window the loop
-                                    # would refuse (nothing beyond the
-                                    # reserve, or — the fix round's case —
-                                    # under the fix-round floor) is never
-                                    # promised here.
-                                    why = ("the remaining wall clock cannot "
-                                           "fund another round")
-                                elif in_peak_window(ctx.now(),
-                                                     ctx.config.peak_window):
-                                    why = "the peak window stops the fix round"
-                                else:
-                                    why = None
-                                if why is not None:
-                                    # Exhausted: the PR is the owner's —
-                                    # converted to draft, kept open, its
-                                    # failing checks and the stored log
-                                    # tails named in the note.
-                                    note = (
-                                        f"the PR's CI is red on "
-                                        f"{cast(str, head_sha)[:12]} and no "
-                                        f"fix round can run ({why}); failing "
-                                        f"checks: {names}; the capped "
-                                        f"failing-log tails are stored at "
-                                        f"{ci_store}"
-                                        + (f"; {settled.partial} check(s) were "
-                                           "still running when the window "
-                                           "ended — their logs may be missing"
-                                           if settled.partial else "")
-                                    )
-                                    try:
-                                        gh_pr_draft(url)
-                                    except PublishError as exc:
-                                        note += (f" (converting the PR to a "
-                                                 f"draft failed: {exc})")
-                                    else:
-                                        note += ("; the PR was converted to "
-                                                 "a draft and stays open")
-                                    attempt = attempt_record(
-                                        attempt_no, started, "escalated", [],
-                                        ci_store,
-                                        escalation="ci_failed", note=note,
-                                        pr=url)
-                                    finish(attempt, "needs_human", findings,
-                                           finding_keys=round_keys)
-                                    return _result(
-                                        "needs_human", task_id,
-                                        escalation="ci_failed", pr=url,
-                                        reports=reports,
-                                        followup=followup_out)
-                                # The fix round: same clone (the branch
-                                # holds the pushed head), same branch,
-                                # same PR. The task hops back to
-                                # in_progress — the fix-round edge — so
-                                # every later abort/escalation path
-                                # behaves exactly as any round's, and
-                                # the round counts against the budget.
-                                queue.transition(task_id, "in_progress")
-                                used += 1
-                                prev_findings = None  # the round passed validation
-                                continue
-                            ci_fix_findings = None
-                            ci_note = settled.note
-                    trace.run_end("published")  # after phase_end: the last line
-                    return _result("pr_opened", task_id, pr=url,
-                                     reports=reports, note=ci_note,
-                                     followup=followup_out)
-
-                # F-65 AC-3: the SAME out-of-scope path flagged in two
-                # rounds of this run — the implementer had a fix round
-                # carrying "revert it, or request the wider scope" and
-                # kept the file anyway. Escalate now, before any more
-                # rounds (and before review_not_converging, which a
-                # L0-blocked round can never reach): the move is the
-                # owner's — widen the contract or drop the task.
-                repeated_scope = sorted(
-                    path_ for path_, count in scope_repeats.items() if count >= 2
-                )
-                if repeated_scope:
-                    # The path is a git path the implementer NAMED — it
-                    # goes into the durable attempt note, so it passes
-                    # the F-43 seam with this run's secrets before the
-                    # display escape (R1-2's class: a drift file named
-                    # after the seat token must not land raw in the
-                    # queue).
-                    shown = ", ".join(
-                        escape_approval_text(
-                            scrub_session_text(path_, egress_secrets))
-                        for path_ in repeated_scope
-                    )
-                    note = (
-                        "the same out-of-scope path(s) in two rounds of "
-                        f"this run: {shown} — the implementer will not "
-                        "revert them; widen scope.paths in the queue, "
-                        "record the re-approval (`factory approve "
-                        "--adopt`), then "
-                        "`factory recover --evidence`, or drop the task "
-                        "(the fix round told it to revert or request)"
-                    )
-                    url, escalation, note = _keep_work(
-                        "scope_change_needed", note)
-                    attempt = attempt_record(
-                        attempt_no, started, "escalated", records, path,
-                        escalation=escalation, note=note,
-                        sentinels=list(l0.sentinel_results) if l0 is not None else None,
-                        review_drops=_review_drops(l2),
-                        review_rerates=_review_rerates(l2),
-                        final_review=final_field,
-                        pr=url,
-                    )
-                    finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return _result("needs_human", task_id,
-                                     escalation=escalation,
-                                     pr=url, reports=reports)
-
-                # F-23 no-progress stop: apply_convergence decided, where
-                # the prior set was in hand, that this FAIL gives the next
-                # round nothing it can fix — every finding is a carried
-                # repeat from this run on untouched code (the bounce the
-                # stop exists for; a carry seeded from an earlier run does
-                # not count, and a repeat on a file the fix touched is an
-                # attempt in progress), or every finding was dropped as
-                # out of scope and the declared fail stands with nothing
-                # left. Escalate instead of spending the round — and only
-                # when the round's own L0/L1 passed (_round_stuck): fresh
-                # deterministic findings are actionable work, whatever the
-                # review repeats. F-72: an arbiter already granted this
-                # round (arbiter_fix), so the stop is spent.
-                if not arbiter_fix and _round_stuck(l0, l1, l2):
-                    note = _NO_PROGRESS_NOTES[
-                        cast("Any", l2).no_progress_reason]
-                    url, escalation, note = _keep_work(
-                        "review_not_converging", note)
-                    attempt = attempt_record(
-                        attempt_no, started, "escalated", records, path,
-                        escalation=escalation, note=note,
-                        sentinels=list(l0.sentinel_results) if l0 is not None else None,
-                        review_drops=_review_drops(l2),
-                        review_rerates=_review_rerates(l2),
-                        final_review=final_field,
-                        pr=url,
-                    )
-                    finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return _result("needs_human", task_id,
-                                     escalation=escalation, pr=url,
-                                     reports=reports)
-
-                # F-41 AC-3: a failed final review whose repeat budget is
-                # spent escalates here — before the attempt accounting,
-                # because another implementer round is exactly what the
-                # bound exists to refuse. Nothing is published with an
-                # unresolved blocking or major finding. F-72: the arbiter
-                # may have granted the round above (arbiter_fix).
-                if not arbiter_fix and final_exhausted:
-                    url, escalation, note = _keep_work(
-                        "review_not_converging",
-                        "the final full review failed and its repeat budget "
-                        f"is spent (final_review_repeats="
-                        f"{ctx.config.final_review_repeats}): an unresolved "
-                        "blocking or major finding stands, so nothing was "
-                        "published")
-                    attempt = attempt_record(
-                        attempt_no, started, "escalated", records, path,
-                        escalation=escalation,
-                        note=note,
-                        sentinels=list(l0.sentinel_results) if l0 is not None else None,
-                        review_drops=_review_drops(l2),
-                        review_rerates=_review_rerates(l2),
-                        final_review=final_field,
-                        pr=url,
-                    )
-                    finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return _result("needs_human", task_id,
-                                     escalation=escalation, pr=url,
-                                     reports=reports)
-
-                used += 1
-                if attempt_no >= max_attempts:
-                    url, escalation, exhaust_note = _keep_work(
-                        "attempts_exhausted",
-                        "attempt budget spent without a passing round")
-                    attempt = attempt_record(
-                        attempt_no, started, "escalated", records, path,
-                        escalation=escalation,
-                        note=exhaust_note,
-                        sentinels=list(l0.sentinel_results) if l0 is not None else None,
-                        review_drops=_review_drops(l2),
-                        review_rerates=_review_rerates(l2),
-                        final_review=final_field,
-                        pr=url,
-                    )
-                    finish(attempt, "needs_human", findings, finding_keys=round_keys)
-                    return _result("needs_human", task_id,
-                                     escalation=escalation, pr=url,
-                                     reports=reports)
-                attempt = attempt_record(
-                    attempt_no, started, "fail", records, path,
-                    sentinels=list(l0.sentinel_results) if l0 is not None else None,
-                    review_drops=_review_drops(l2),
-                    review_rerates=_review_rerates(l2),
-                    final_review=final_field,
-                )
-                finish(attempt, None, findings, finding_keys=round_keys)
-                prev_findings = _fix_findings(
-                    reports, extra_findings, l2, reviewed, last_valid_l2,
-                    secrets=egress_secrets)
-                task = queue.get(task_id)
+                        # F-86: ``st.clean`` is created before the
+                        # try and rebound only after the previous
+                        # clone was cleaned, so this always owns the
+                        # round's CURRENT clone — whichever pass died.
+                        cleanup_run(st.clean)
+                result = _phase_review(ctx, st)
+                if result is not None:
+                    return result
+                _phase_verdict(ctx, st)
+                if st.passed:
+                    result = _phase_publish(ctx, st)
+                    if result is not None:
+                        return result
+                    continue  # the CI fix round: same loop, next round
+                result = _phase_round_end(ctx, st)
+                if result is not None:
+                    return result
             except Exception as exc:
-                # The orchestrator itself failed mid-round (gh after the push,
-                # a gate crash, a reviewer timeout, ...). The attempt is
-                # recorded so the budget is spent and a persistent failure
-                # escalates instead of re-running both seats forever (PR #22
-                # review finding 2). Once the branch is public the failure is
-                # the owner's to resolve: needs_human with the branch kept.
-                if opened:
-                    # The PR is open and its pass attempt is saved; run_once
-                    # re-queues and the next run finishes the bookkeeping
-                    # (_finish_unrecorded_publish) without a second PR.
-                    raise
-                deterministic = not pushed and isinstance(exc, (PushRefused, PRBodyError))
-                path = None
-                with contextlib.suppress(Exception):
-                    # F-118 AC-3: the crash's own report explains its
-                    # emptiness when no gate had run (best-effort, like
-                    # the store itself).
-                    error_stopped = None
-                    if all(reports.get(_layer) is None
-                           for _layer in ("L0", "L1", "L2")):
-                        error_stopped = _stopped_entry(
-                            step="orchestrator error",
-                            reason=f"{type(exc).__name__}: {exc}",
-                            secrets=egress_secrets)
-                    path = _store(reports_dir, work.run_id, attempt_no, reports,
-                        judged_tree=_judged_tree(work.root, head_sha),
-                        stopped=error_stopped)
-                note = f"{type(exc).__name__}: {exc}"[:500]
-                # A fence or PR-body refusal can't pass on retry (like L0's
-                # protected-path class): escalate at once instead of
-                # spending the budget re-running both seats.
-                if pushed:
-                    escalation = "pr_create_failed"
-                elif deterministic:
-                    escalation = "publish_refused"
-                else:
-                    escalation = "orchestrator_error"
-                if not round_attempt_landed:
-                    # F-45 AC-4 (m-13): the round's own finish() did NOT
-                    # record an attempt (it failed at or before
-                    # append_attempt) — the error is this round's one
-                    # attempt. When the flag IS set, finish() already
-                    # recorded it, and a second append here would
-                    # double-spend the budget for one failure.
-                    attempt = attempt_record(attempt_no, started, "escalated", records,
-                                             path, escalation=escalation, note=note)
-                    findings = _numbered_findings(
-                        reports, [f"[{escalation}] {note}"],
-                        secrets=egress_secrets)
-                    queue.append_attempt(task_id, attempt)
-                    last_reason["v"] = attempt.get("reason")
-                    _progress_best_effort(
-                        log,
-                        {"run_id": work.run_id, "attempt": attempt_no,
-                         "outcome": attempt["outcome"], "escalation": escalation,
-                         "findings": findings},
-                        task_id,
-                    )
-                trace.run_end("failed", escalation=escalation)  # F-30
-                if pushed:
-                    task = queue.get(task_id)
-                    task["links"] = {**(task.get("links") or {}), "branch": branch}
-                    queue.transition(task_id, "needs_human")
-                    return _result("needs_human", task_id,
-                                     escalation="pr_create_failed", reports=reports)
-                if deterministic:
-                    # F-79: the push fence or the PR-body gate refused
-                    # this range, and retrying cannot change that — kept
-                    # work is IN the range, so resuming from it would
-                    # meet the same refusal forever. It goes (and with
-                    # it whatever the fence objected to, off the disk).
-                    with contextlib.suppress(Exception):
-                        _forget_wip(queue, ctx.factory_root, project, task_id)
-                    queue.transition(task_id, "needs_human")
-                    return _result("needs_human", task_id,
-                                     escalation="publish_refused", reports=reports)
-                # R1-B2: a fix round on an already-open PR returns to
-                # in_review (the sweep owns the PR again), never ready.
-                queue.transition(
-                    task_id, _abort_requeue_status(queue.get(task_id)))
-                return _result("error", task_id,
-                                 escalation="orchestrator_error", reports=reports)
+                result = _phase_round_error(ctx, st, exc)
+                if result is not None:
+                    return result
+                raise
     except BaseException as exc:
         # F-30: a run that ends without a recorded outcome still gets its
         # terminal marker — idempotent, so a re-raise after a recorded
         # outcome (the opened-PR path above) never rewrites it. Operator
         # stops (Ctrl-C, SystemExit) are aborts, not failures: metrics
         # read "failed" as "the factory or the agent broke".
-        trace.run_end(
+        st.trace.run_end(
             "aborted" if isinstance(exc, (KeyboardInterrupt, SystemExit))
             else "failed")
         raise
     finally:
-        cleanup_run(work)
+        cleanup_run(st.work)
+
+
+
+
 
 
 def _judged_tree(repo: Path, head_sha: "str | None") -> "str | None":

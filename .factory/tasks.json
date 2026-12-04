@@ -4449,7 +4449,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "(A-1) `_run_task` becomes phase functions over `_Ctx` (prepare, implement, gates, review, publish); no function in `orchestrator.py` exceeds 150 lines, enforced by a test.",
+          "text": "(A-1, amended 2026-12-04) `_run_task` is a driver over phase functions (prepare, implement, gates, review, publish) taking `_Ctx` and one run-state object, and it defines no nested function. No function in `factory/orchestrator.py` (nested functions included, measured as AST `end_lineno - lineno + 1`) exceeds 150 lines, except the six functions over that limit at 049a3aa (`_sweep_stale_prs` 346, `run_once` 331, `_recover_accept_leased` 311, `run_verifier_fanout` 204, `_record_publish_followup` 170, `revalidate_pr_base` 164) — each allowlisted with that length as a ceiling: it may shrink, never grow (F-55's to split). Enforced by a test.",
           "check": {
             "type": "test",
             "ref": "tests/test_f53.py::test_ac_1"
@@ -4457,7 +4457,7 @@
         },
         {
           "id": "AC-2",
-          "text": "(A-1) The existing test suite passes with no test file changed in this WO's diff.",
+          "text": "(A-1, amended 2026-12-04) The existing test suite passes unchanged. The F-53 commit (subject ending `(F-53)`, or `(F-53) (#N)` once squash-merged) touches no file under `tests/` except `tests/test_f53.py` and `tests/_support/f53.py`. Enforced by a test that reads `git log` and fails, naming the reason, when no F-53 commit exists.",
           "check": {
             "type": "test",
             "ref": "tests/test_f53.py::test_ac_2"
@@ -4471,6 +4471,19 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/orchestrator.py",
+          "tests/test_f53.py",
+          "tests/_support/f53.py",
+          "BUILD-ORDER.md",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "docs/run-loop.md",
+          "VALIDATOR-SPEC.md"
+        ]
       }
     },
     {
