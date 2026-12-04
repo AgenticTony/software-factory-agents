@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-03T20:38:52Z",
+  "updated_at": "2026-12-04T13:59:49Z",
   "tasks": [
     {
       "id": "F-00",
@@ -4430,7 +4430,7 @@
       "source": "BUILD-ORDER.md#f-53--split-_run_task-into-phase-functions",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-43",
         "F-44",
@@ -4484,7 +4484,10 @@
           "docs/run-loop.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "d509dc02abddca478dcec517ced88b6d12b687419a3dc7d53b1a6ba5dd7aeeb8",
+      "approved_at": "2026-12-04T13:59:49Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-54",
