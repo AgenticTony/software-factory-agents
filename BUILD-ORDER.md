@@ -1253,7 +1253,7 @@ The credential sentinel checks every commit a push publishes, not only the net d
 Acceptance: see `.factory/tasks.json` F-121 (AC-1 one per-commit scan in sentinels, added-lines semantics, fail closed; AC-2 L0 escalates `credential_added` from any commit; AC-3 the push fence runs it before pushing; AC-4 no new false positives on the F-33 corpora).
 
 ### F-122 — A provider's out-of-balance error stops like quota
-Quota is classified from the provider's error status as data, not from the message text, so an empty balance requeues the task instead of spending its attempts on sessions that cannot run. From the 2026-12-04 project review. Owner-approved draft 2026-12-04.
+Quota is classified from the provider's error status as data, not from the message text, so an empty balance requeues the task instead of spending its attempts on sessions that cannot run. From the 2026-12-04 project review. Owner-approved draft 2026-12-04. **Amended 2026-12-04 (owner-approved through the reviewer session):** the queue stores no session records — attempts are aggregates — so AC-1's "the task schema gains it as optional" named nothing that exists. It reads "Old record files load (the field defaults to None)", and the field lives where records are stored and validated: the session record, its file, the trace and the failure reports. The declared scope gains `factory/trace.py` and `tests/test_reconcile_ledger.py`, the two files the criteria need.
 
 Acceptance: see `.factory/tasks.json` F-122 (AC-1 `api_status` on the session record; AC-2 `is_quota` reads the status first, text only as fallback, one classifier; AC-3 a 402 ends the run as quota, end to end; AC-4 owner records Z.ai's exact out-of-balance response).
 

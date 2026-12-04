@@ -5061,7 +5061,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "The session record carries the provider's error status as data: `SessionRecord` gains `api_status` (the SDK's `api_error_status`, a validated int or None), set whatever the result subtype is, beside the unchanged `reason`. The task schema gains it as optional so old records load. A scripted result with subtype `error_during_execution` and `api_error_status` 402 records `api_status` 402 and today's `reason`; a non-int status records None.",
+          "text": "The session record carries the provider's error status as data: `SessionRecord` gains `api_status` (the SDK's `api_error_status`, a validated int or None), set whatever the result subtype is, beside the unchanged `reason`. Old record files load (the field defaults to None). A scripted result with subtype `error_during_execution` and `api_error_status` 402 records `api_status` 402 and today's `reason`; a non-int status records None.",
           "check": {
             "type": "test",
             "ref": "tests/test_f122.py::test_ac_1"
@@ -5104,9 +5104,11 @@
         "paths": [
           "factory/session.py",
           "factory/orchestrator.py",
+          "factory/trace.py",
           "factory/data/schema/tasks.schema.json",
           "factory/data/schema/epochs.json",
           "tests/test_f122.py",
+          "tests/test_reconcile_ledger.py",
           ".factory/tasks.json",
           ".factory/project.yaml",
           ".factory/BOOTSTRAP.md",

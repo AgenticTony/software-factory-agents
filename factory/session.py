@@ -74,7 +74,9 @@ cut off at the deadline and reported ``aborted``.
 Failure handling: error results (``error_max_turns``,
 ``error_during_execution``, ``is_error`` with an ``api_error_status``)
 and SDK exceptions are recorded as failed attempts with the reason —
-the runner never crashes on a session outcome. A bug in *this* code
+the runner never crashes on a session outcome. F-122: the provider's
+HTTP status rides the same record as data (``api_status``, an int or
+None), whatever the reason says. A bug in *this* code
 still raises: only :class:`claude_agent_sdk.ClaudeSDKError` and session
 outcomes are recorded.
 
@@ -1982,6 +1984,20 @@ class SessionRecord:
     and a request can only ESCALATE (``scope_change_needed``), never
     widen. Empty on every record built before F-65 and on every seat
     that ran no scope collector (``from_dict`` defaults it).
+
+    ``api_status`` (F-122) is the provider's HTTP error status as DATA:
+    the SDK's ``api_error_status`` of the call that ended the session,
+    set whatever the result subtype is, beside the unchanged ``reason``
+    (which names the subtype first and the status only when there is
+    none). An int or None and nothing else — the dataclass renders any
+    other shape None at construction, so no reader of a record, the file
+    boundary's validator included, ever sees a forged string, bool or
+    object here. None on every record built before F-122 (``from_dict``
+    defaults it) and on every session that ended without an HTTP status
+    (a wall-clock abort, a crash before any result). Where the record
+    file is session-written the field is as forgeable as ``reason``; the
+    quota requeue either can grant is bounded by F-64's free-requeue
+    allowances.
     """
 
     seat: str
@@ -2032,6 +2048,23 @@ class SessionRecord:
     # NEVER a credential on either field (asserted by test_f59).
     provider: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
+    # F-122: the provider's HTTP error status (the SDK's
+    # ``api_error_status``), whatever the result subtype is. An int or
+    # None — enforced HERE, at the type's own boundary, so every
+    # constructor path (the record built from a ResultMessage, the
+    # record file, a stub) yields the same shape and the one record
+    # validator below has nothing left to refuse on this field.
+    api_status: int | None = None
+
+    def __post_init__(self) -> None:
+        # F-122: the status is data, never prose. A non-int (a forged
+        # record file, an SDK shape nobody validated) is an UNKNOWN
+        # status — None, never raw and never a crash — so a quota
+        # decision falls back to today's text match exactly as if the
+        # session had reported no status.
+        if (isinstance(self.api_status, bool)
+                or not isinstance(self.api_status, int)):
+            self.api_status = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -2051,6 +2084,9 @@ class SessionRecord:
 # not just the importer's) and, as defence in depth, wherever a caller
 # consumes a record object it did not build itself (the importer's two
 # session calls). ``num_turns``-style counts are non-bool ints >= 0.
+# F-122: ``api_status`` has no row here on purpose — the dataclass itself
+# renders a non-int None at construction (``SessionRecord.__post_init__``),
+# so no constructed record can break that field's declared type.
 _RECORD_STATUSES = ("completed", "failed", "aborted")
 _RECORD_STR_OR_NONE = ("reason", "subtype", "terminal_reason", "session_id",
                        "model", "result")
@@ -2312,6 +2348,11 @@ def _record_from(
         total_cost_usd=message.total_cost_usd,
         result=message.result,
         permission_denials=getattr(message, "permission_denials", None),
+        # F-122: the HTTP status as data, read off the message whatever
+        # its subtype or is_error says (the pinned CLI sets it only on a
+        # success-shaped error result; the Python SDK passes it through
+        # on any shape). The dataclass keeps an int or None.
+        api_status=getattr(message, "api_error_status", None),
     )
 
 
@@ -2892,6 +2933,10 @@ async def run_session(
                     status="failed",
                     reason=f"{type(exc).__name__}: {exc}",
                     duration_ms=duration,
+                    # F-122: a ResultError is the SDK's second carrier of
+                    # the same status (its own ``api_error_status`` when
+                    # the result frame never reached the stream).
+                    api_status=getattr(exc, "api_error_status", None),
                 ))
             finally:
                 # Every exit path closes the stream (review round 2): the
