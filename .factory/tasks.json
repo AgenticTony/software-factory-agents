@@ -4963,6 +4963,159 @@
       ]
     },
     {
+      "id": "F-121",
+      "title": "Every published commit gets the credential check",
+      "source": "BUILD-ORDER.md#f-121--every-published-commit-gets-the-credential-check",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-33",
+        "F-62"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "One function in `factory/sentinels.py` scans every commit in `base..head` (merge parents' sides included: the commit set `rev-list base..head` publishes), reading each commit's added lines against its own parent(s) and each commit message with the credential shapes the net-diff `credential_added` sentinel uses (same env-read exemption, same redaction). Added-lines semantics: a credential-shaped string already present in base never flags. Findings are `credential_added`, naming the commit (short sha), path and line with the echo redacted. Fails closed: a git failure is a refusal, never an empty scan. Real-git fixtures: an add-then-delete pair across two commits flags, naming the first commit; a credential present in base and only moved inside a modified file does not flag; one carried only in a merged side branch's commit flags; one in a commit message flags; a git failure refuses.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f121.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "L0 runs the per-commit scan: a `credential_added` from any commit in the range escalates exactly as a net-diff hit does today (no retry, needs_human), before any review session starts. A scripted run whose implementer commits and then removes a planted third-party key escalates `credential_added` at L0 with nothing pushed.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f121.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "The push fence runs the same scan right before `push_branch`, so a push made outside a round (the sweep's CI fix round, the accept round) is covered too. A hit raises `PushRefused` naming the commit and path, never the value. The add-then-delete fixture is refused with no run secrets configured; a clean multi-commit branch pushes.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f121.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "No new false positives: the F-33 benign corpus committed across several commits (including edits that move, not add, credential-shaped fixture lines) raises nothing, and the F-33 attack corpus spread across commits flags every entry.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f121.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 120
+      },
+      "scope": {
+        "paths": [
+          "factory/sentinels.py",
+          "factory/l0.py",
+          "factory/publish.py",
+          "factory/orchestrator.py",
+          "tests/test_f121.py",
+          "tests/_support/f121.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-122",
+      "title": "A provider's out-of-balance error stops like quota",
+      "source": "BUILD-ORDER.md#f-122--a-providers-out-of-balance-error-stops-like-quota",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-59",
+        "F-64"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "The session record carries the provider's error status as data: `SessionRecord` gains `api_status` (the SDK's `api_error_status`, a validated int or None), set whatever the result subtype is, beside the unchanged `reason`. The task schema gains it as optional so old records load. A scripted result with subtype `error_during_execution` and `api_error_status` 402 records `api_status` 402 and today's `reason`; a non-int status records None.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f122.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "`is_quota` classifies from data first: true when `api_status` is in a named set (429, 402, plus each provider's documented balance or overload status, the source cited in BOOTSTRAP), with today's message-text match kept only as the fallback for records without a status. Every consumer (round, verifier fan-out, reviewer repair, importer, eval, bench) uses `is_quota`; no second classifier. 402 with an unrelated reason is quota; 429 is quota; 500 is not; no status plus rate-limit text is quota; a completed session never is; `error_max_turns` with no status stays a normal failure.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f122.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "An out-of-balance implementer stops the run as quota: a scripted implementer returning 402 ends with outcome `quota_exhausted`, the task requeued, one attempt recorded as aborted (not fail), `loop` stopping, and no second session started. The same holds for 402 reached through the verifier fan-out and the reviewer repair.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f122.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "The exact response Z.ai returns for an exhausted balance (HTTP status and body code) is recorded in BOOTSTRAP from a real record or Z.ai's docs, and added to AC-2's set if it is not 402 or 429. The owner confirms it.",
+          "check": {
+            "type": "manual",
+            "expect": "owner tick evidence: the Z.ai out-of-balance status and code, with its source"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "S",
+        "max_attempts": 3,
+        "max_turns": 120,
+        "wall_clock_min": 90
+      },
+      "scope": {
+        "paths": [
+          "factory/session.py",
+          "factory/orchestrator.py",
+          "factory/data/schema/tasks.schema.json",
+          "factory/data/schema/epochs.json",
+          "tests/test_f122.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
       "id": "F-60",
       "title": "Project memory store",
       "source": "BUILD-ORDER.md#f-60--project-memory-store",
