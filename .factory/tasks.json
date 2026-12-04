@@ -4872,14 +4872,6 @@
             "type": "test",
             "ref": "tests/test_f59.py::test_ac_6"
           }
-        },
-        {
-          "id": "AC-7",
-          "text": "One real session per newly supported kind the owner has provisioned (at minimum `bedrock`, EU region, Sonnet 5.5) runs against the rehearsal fixture (F-24); its record shows the provider, region and token usage, and egress logs show no other model host. The owner runs it (paid) and records the evidence.",
-          "check": {
-            "type": "manual",
-            "expect": "owner tick evidence: the real session's record (provider, region, token usage) and its egress log"
-          }
         }
       ],
       "attempts": [],
@@ -4890,6 +4882,53 @@
         "max_turns": 200,
         "wall_clock_min": 150
       }
+    },
+    {
+      "id": "F-120",
+      "title": "Bedrock client-path proof (F-59's AC-7, moved)",
+      "source": "BUILD-ORDER.md#f-120--bedrock-client-path-proof",
+      "kind": "owner_only",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-59"
+      ],
+      "risk": [
+        "external_service",
+        "privacy"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [],
+      "budget": {
+        "size": "S",
+        "max_attempts": 1,
+        "max_turns": 80,
+        "wall_clock_min": 60
+      },
+      "attempts": [],
+      "links": {},
+      "owner_steps": [
+        {
+          "text": "Provision Bedrock in eu-north-1 for the SoloAdventurer account: model access to Sonnet 5.5 or Haiku 5.5, a scoped bearer token, stored with `security add-generic-password -s factory-bedrock -w '<token>'` (BOOTSTRAP §F-59 AC-7 runbook, step 1).",
+          "done": false
+        },
+        {
+          "text": "Point the rehearsal fixture's profile (F-24) at `data_owner: client` and a `bedrock` provider in eu-north-1 (Sonnet 5.5 or Haiku 5.5 for every seat), then `factory approve --profile` for it (runbook step 2).",
+          "done": false
+        },
+        {
+          "text": "Run the fixture's one task: `factory run --queue <fixture>/.factory/tasks.json --factory-root <a fresh root>` (runbook step 3). This is a paid run.",
+          "done": false
+        },
+        {
+          "text": "Record the evidence: the attempt's provider record names bedrock, eu-north-1 and the model; token usage is non-null; the egress log shows no other model host; the token literal appears nowhere in the queue, the trace or the PR body (runbook step 4).",
+          "done": false
+        }
+      ]
     },
     {
       "id": "F-60",
