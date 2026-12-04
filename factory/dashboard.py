@@ -1072,9 +1072,11 @@ def _render_attempt(
     its run below."""
     summary = lifecycle.attempt_summary(number, attempt)
     verdicts = lifecycle.layer_verdicts(root, project_id, attempt)
+    # F-54: the chips follow the record's layers — the built-ins, then
+    # any extra layer the stored report carries.
     chips = _chips_html([
         (layer, verdicts.get(layer) or "not recorded")
-        for layer in ("L0", "L1", "L2")
+        for layer in verdicts
     ])
     rows = []
     for source_name, finding in lifecycle.attempt_findings(

@@ -1138,12 +1138,12 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     # quota: Bedrock's throttle shape still classifies as quota (so
     # F-64's requeue works on the SAME provider) — and the requeue
     # re-resolves the same provider, never Z.ai.
-    from factory.orchestrator import _is_quota
+    from factory.orchestrator import is_quota
     from factory.session import SessionRecord
     for reason in ("api_error_429: too many requests",
                    "error_throttlingexception: ThrottlingException",
                    "rate limit exceeded"):
-        assert _is_quota(SessionRecord(
+        assert is_quota(SessionRecord(
             seat="implementer", status="failed", reason=reason)), reason
     for spec_seat in (None, "implementer", "reviewer", "verifier",
                       "importer"):
@@ -1155,7 +1155,7 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     # error: an unknown-error record changes no resolution either.
     failing = SessionRecord(seat="implementer", status="failed",
                             reason="api_error_500")
-    assert not _is_quota(failing)
+    assert not is_quota(failing)
     after_error = resolve_provider(client_profile, "implementer", config=FactoryConfig())
     assert after_error.kind == "bedrock"
 

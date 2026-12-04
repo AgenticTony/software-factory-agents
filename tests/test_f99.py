@@ -272,7 +272,7 @@ def test_ac_1(tmp_path: Path):
     finding = L2Finding(id="U-1", text="x", axis="spec",
                         severity="major", file="app/report.py")
     for prompt in (
-            orchestrator._review_prompt(real, diff, {}, {}),
+            orchestrator.review_prompt(real, diff, {}, {}),
             *orchestrator._verifier_finding_prompts(real, diff, [finding])):
         assert '"title": "Wire the packing summary report"' in prompt
 

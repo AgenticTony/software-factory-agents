@@ -1231,7 +1231,7 @@ def run_l2_review(
                 f"{base_ref}...{head_ref}")
     l0_dict = l0.to_dict() if l0 is not None else {}
     l1_dict = l1.to_dict() if l1 is not None else {}
-    review_prompt = orchestrator._review_prompt(task, diff, l0_dict, l1_dict)
+    prompt_text = orchestrator.review_prompt(task, diff, l0_dict, l1_dict)
     retry_records: list = []
     # F-94 (F-48 parity): the run's seat lenses, seat for seat — and a
     # re-run of seat N keeps seat N's lens, exactly as production's.
@@ -1246,7 +1246,7 @@ def run_l2_review(
         trace to name the seat) and decides whether the retry's verdict
         is used."""
         record = complete_records(run_sessions_parallel(
-            [("reviewer", review_prompt)],
+            [("reviewer", prompt_text)],
             repo, profile,
             runner=session_runner,
             factory_root=factory_root,
@@ -1261,7 +1261,7 @@ def run_l2_review(
         return record
 
     reviews = complete_records(run_sessions_parallel(
-        [("reviewer", review_prompt)] * reviewers,
+        [("reviewer", prompt_text)] * reviewers,
         repo, profile,
         runner=session_runner,
         factory_root=factory_root,
@@ -1277,11 +1277,11 @@ def run_l2_review(
     # m-12: quota BEFORE parsing, production's order — a quota-hit
     # first-run seat is never parsed, never re-run (no tokens burned
     # against a dead quota), never counted as a retry.
-    if any(orchestrator._is_quota(r) for r in reviews):
+    if any(orchestrator.is_quota(r) for r in reviews):
         return None, 0
     reports, retries = parse_reviews_with_retry(
-        reviews, _rerun_review_seat, stop=orchestrator._is_quota)
-    if any(orchestrator._is_quota(r) for r in retry_records):
+        reviews, _rerun_review_seat, stop=orchestrator.is_quota)
+    if any(orchestrator.is_quota(r) for r in retry_records):
         return None, retries
     union = merge_reviews(reports)
     vote = None
@@ -1309,7 +1309,7 @@ def run_l2_review(
             protected=list((profile.get("paths") or {}).get("protected") or []),
             system_prompt=assemble_verifier_prompt(profile),
             srt_bin_path=None, run_id=None, task_id=None, toolkit=None,
-            parallel=orchestrator._verifier_parallel(profile),
+            parallel=orchestrator.verifier_parallel(profile),
             remaining_min=lambda: SEAT_TIMEOUT_MIN * max(1, session_count),
             timeout_cap_min=SEAT_TIMEOUT_MIN,
             max_turns=SEAT_MAX_TURNS,
@@ -1331,7 +1331,7 @@ def run_l2_review(
     return settle_review_verdict(
         union, {}, frozenset(), delta_mode=False,
         vote=vote, reviewers=reviewers,
-        outside_diff=orchestrator._outside_diff(repo, base_ref, head_ref),
+        outside_diff=orchestrator.outside_diff(repo, base_ref, head_ref),
     ), retries
 
 
@@ -2000,14 +2000,14 @@ def run_on_demand_eval(
     Returns:
         ``{"report", "report_path", "rendered_path"}``.
     """
-    from factory.orchestrator import _gate_settings, sandboxed_runner
+    from factory.orchestrator import gate_settings, sandboxed_runner
     from factory.runs import FACTORY_ROOT_DEFAULT, RunDir, project_component
-    # The reach-ins above (with run_l2_review's _review_prompt /
-    # run_verifier_fanout) are deliberate: AC-3 measures the pipeline the
-    # queue actually runs, so the eval calls the orchestrator's own
-    # prompt builders and gate settings rather than a copy that could
-    # drift. Promoting them to public entry points means editing
-    # factory/orchestrator.py — a protected path, so an owner change.
+    # F-54 (A-6): the names above are PUBLIC orchestrator entry points
+    # (review_prompt, run_verifier_fanout, gate_settings,
+    # sandboxed_runner) — the eval measures the pipeline the queue
+    # actually runs, so it calls the orchestrator's own functions, never
+    # a copy that could drift. tests/test_f54.py::test_ac_2 holds this:
+    # no orchestrator private is reachable from this module.
 
     factory_root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT
     eval_root = factory_root / "eval"
@@ -2032,7 +2032,7 @@ def run_on_demand_eval(
     # safe; an explicit, reported code path, never a silent exemption.
     ensure_fixture_profile_approval(factory_root, profile)
     if command_runner is None:
-        _gate_settings(profile, RunDir(fixture_project, stamp, fixture,
+        gate_settings(profile, RunDir(fixture_project, stamp, fixture,
                                        settings_path), factory_root)
         command_runner = sandboxed_runner(fixture, settings_path,
                                           profile=profile)

@@ -123,7 +123,7 @@ from factory.l1 import DEFAULT_TEST_REF, _ref_command, not_collected_evidence
 # through the sandboxed GATE runner — the replay head is agent code
 # (gates.run_command is the fixtures-only shape its own docstring
 # disclaims for production).
-from factory.orchestrator import _gate_settings, sandboxed_runner
+from factory.orchestrator import gate_settings, sandboxed_runner
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
     GIT_HARDENING,
@@ -1299,7 +1299,7 @@ def bench_add(factory_root: Path | str | None, project: str, source: str,
         val = _proof_clone(repo, add_root / "val", head)
         gate = RunDir(project=project, run_id=stamp, root=val,
                       settings_path=settings_path)
-        _gate_settings(profile, gate, bench_dir(factory_root).parent)
+        gate_settings(profile, gate, bench_dir(factory_root).parent)
         proof_runner = runner or sandboxed_runner(
             val, settings_path, srt_bin_path=None, profile=profile)
         # F-110 AC-5: the BASE's own setup must build. The replay
@@ -2143,7 +2143,7 @@ def _score_hidden(origin: Path, head: "str | None", hidden: dict,
     the replay head is agent-written code, and ``gates.run_command`` is
     the fixtures-only shape its own docstring disclaims for production.
     The clone is built the merge-time re-validation's way (create_run +
-    _gate_settings + sandboxed_runner), inside the replay's scratch so
+    gate_settings + sandboxed_runner), inside the replay's scratch so
     it dies with it."""
     if not head:
         return False, "no replay head (nothing was pushed)", []
@@ -2273,10 +2273,10 @@ def _write_evidence(folder: Path, origin: Path, item: BenchItem,
 def _sandbox_gate_runner(profile: dict, run: RunDir, factory_root: Path,
                          project: str):
     """The merge-time re-validation's gate shape (orchestrator's
-    ``create_run`` → ``_gate_settings`` → ``sandboxed_runner``), for
+    ``create_run`` → ``gate_settings`` → ``sandboxed_runner``), for
     parent-run project commands over the replay's code. ``project`` is
     the validated slug the settings path already carries."""
-    _gate_settings(profile, run, factory_root)
+    gate_settings(profile, run, factory_root)
     return sandboxed_runner(run.root, run.settings_path,
                             srt_bin_path=None, profile=profile)
 

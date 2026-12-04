@@ -3658,7 +3658,7 @@ def _repair_refused_proposal(
     answer goes through the SAME :func:`parse_proposal` → egress scrub →
     :func:`plan_import` chain the original faced — a repair is a second
     chance to be valid, never a second door. A still-refused repair (or
-    one that dies, or hits quota — :func:`factory.orchestrator._is_quota`,
+    one that dies, or hits quota — :func:`factory.orchestrator.is_quota`,
     the one quota seam, reused here as F-48 reused it) names BOTH saved
     files. Never a repair of the repair: this function is called once
     per import, from one place.
@@ -3671,7 +3671,7 @@ def _repair_refused_proposal(
     """
     # Deferred like eval.py's (F-48): the orchestrator is the seam's
     # owner; F-54 owns promoting it. Recorded in the F-57 ledger.
-    from factory.orchestrator import _is_quota
+    from factory.orchestrator import is_quota
 
     secrets = check_secrets(secrets)
     root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT
@@ -3818,7 +3818,7 @@ def _repair_refused_proposal(
                     f"output is saved at {original}; review it with "
                     f"{_import_fix_command(original, repo, queue_path, docs_dir)}"
                 )
-            elif _is_quota(record):
+            elif is_quota(record):
                 turns = _record_turns(record)
                 writer.append({
                     "type": "import_repair", "outcome": "quota_stopped",

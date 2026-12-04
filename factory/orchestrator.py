@@ -96,7 +96,7 @@ from factory.ci import settle as ci_settle
 from factory.config import CONFIG_FILE, FactoryConfig, in_peak_window, load_config
 from factory.contract import ContractError, budget_floor, contract_hash, load_profile
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
-from factory.gates import CommandResult, GateError, diff_name_status, git_rc
+from factory.gates import BUILTIN_REPORT_KEYS, CommandResult, GateError, diff_name_status, git_rc
 from factory.gates import git as hardened_git
 from factory.l0 import run_l0
 from factory.l1 import run_l1
@@ -635,7 +635,7 @@ def sandboxed_runner(
 
     ``profile`` (F-40): the project profile, so a listed
     ``sandbox.toolchain`` entry's dir survives the child PATH filter —
-    the same list ``_gate_settings`` put in the settings at
+    the same list ``gate_settings`` put in the settings at
     ``settings_path`` (one source). None is the pre-F-40 shape.
 
     ``on_escapee`` (F-47, I-9): where a command whose drain force-closed
@@ -690,7 +690,7 @@ def sandboxed_runner(
     return run
 
 
-def _gate_settings(profile: dict, clean: RunDir, factory_root: Path) -> None:
+def gate_settings(profile: dict, clean: RunDir, factory_root: Path) -> None:
     """srt settings for the gate commands: clones only, no token.
 
     Written for L0's clean clone and — F-73 — for the run clone's own
@@ -1016,7 +1016,7 @@ def _record_publish_followup(queue: TaskQueue, task_id: str, l2, profile: dict,
     return None
 
 
-def _is_quota(record: SessionRecord) -> bool:
+def is_quota(record: SessionRecord) -> bool:
     return record.status != "completed" and bool(_QUOTA.search(record.reason or ""))
 
 
@@ -1238,11 +1238,16 @@ def _reason_flat(text: Any, secrets: "Sequence[str]" = (),
 
 def _decider_layer(reports: dict) -> "str | None":
     """The gate that DECIDED a failed round: the failing layer of the
-    chain, deepest first — at most one layer can hold ``fail`` (a
-    failing L0 stops the chain before L1; a failing L2 means L0 and L1
-    passed, warnings or not), so this names the one that ended it,
-    never an earlier layer's noise."""
-    for layer in ("L2", "L1", "L0"):
+    chain, deepest first. Among the built-ins at most one holds
+    ``fail`` (a failing L0 stops the chain before L1; a failing L2
+    means L0 and L1 passed, warnings or not) — but a REGISTERED layer
+    may fail beside a failing built-in (its precondition is its own;
+    a failing layer after a failed L2 does not un-run the L2), and the
+    registered one is named: F-54 reads the registered sequence
+    backwards, so a registered layer outranks the built-ins under it
+    as the round's decider — its finding is the reason the owner
+    reads. Never an earlier layer's noise."""
+    for layer in reversed(gate_layer_names()):
         block = reports.get(layer)
         if isinstance(block, dict) and block.get("verdict") == "fail":
             return layer
@@ -1545,8 +1550,11 @@ def _numbered_findings(reports: dict, extra: list[str],
     lines: list[str] = [_line(text) for text in extra]
     # F-41: a round that ran the final review stores its delta review as
     # "L2-delta" (empty findings by then — it passed — but its drops are
-    # the record's to keep, exactly like the L2 list).
-    for layer in ("L0", "L1", "L2", "L2-delta"):
+    # the record's to keep, exactly like the L2 list). F-54: the layers
+    # come from the registered sequence, in run order — a registered
+    # layer's findings reach the record and the fix prompt through this
+    # same loop — with "L2-delta" last as today.
+    for layer in (*gate_layer_names(), "L2-delta"):
         report = reports.get(layer) or {}
         for finding in report.get("findings") or []:
             where = ""
@@ -1638,7 +1646,7 @@ def _final_review_field(l2, repeat: bool) -> dict:
     return {"verdict": l2.verdict, "repeat": repeat, "findings": findings}
 
 
-def _outside_diff(root: Path, base_ref: str, head_ref: str
+def outside_diff(root: Path, base_ref: str, head_ref: str
                   ) -> "Callable[[str | None], bool] | None":
     """F-94 AC-3: the parent's sibling rule for one reviewed diff — the
     :meth:`factory.siblings.DiffFiles.is_sibling` of ``base...head`` in
@@ -1964,7 +1972,7 @@ def _lint_repair_prompt(task: dict, attempt: int, commands: "list[str]",
     return "\n".join(parts)
 
 
-def _review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None = None,
+def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None = None,
                    carried: list[dict] | None = None) -> str:
     contract = {
         "id": task["id"],
@@ -2137,7 +2145,7 @@ def _verifier_finding_prompts(task: dict, diff: str, sessions: list,
     return prompts
 
 
-def _verifier_parallel(profile: dict) -> int:
+def verifier_parallel(profile: dict) -> int:
     """F-96 AC-4: the profile's cap on CONCURRENT verifier sessions
     (``verification.parallel``, default 6). The schema guarantees a
     whole number >= 1; this stays total for hand-built profiles (never
@@ -2193,7 +2201,7 @@ def run_accept_verifier_fanout(
         factory_root=factory_root, config=config, protected=protected,
         system_prompt=system_prompt, srt_bin_path=srt_bin_path,
         run_id=run_id, task_id=task_id, toolkit=toolkit,
-        parallel=_verifier_parallel(profile),
+        parallel=verifier_parallel(profile),
         remaining_min=lambda: (deadline - time.monotonic()) / 60.0,
         # Round 3: the repair draws on the SAME window the waves did.
         collect_vote=lambda session, one, ordinal: accept_collect_vote(
@@ -2282,7 +2290,7 @@ def accept_collect_vote(
     except Exception:  # noqa: BLE001 — keep today's outcome
         return one_vote, None
     if (repaired is not None and repaired.status == "completed"
-            and not _is_quota(repaired)):
+            and not is_quota(repaired)):
         candidate = parse_verifier_vote(repaired.result, one)
         if (candidate.error is None
                 and _repair_vote_usable(session.result or "", candidate)):
@@ -2407,7 +2415,7 @@ def run_verifier_fanout(
                 and remaining_min() - _pool_elapsed_min() > 0)
 
     def stop_on(record) -> bool:
-        if _is_quota(record):
+        if is_quota(record):
             quota_hit.append(record)
             return True
         return False
@@ -3136,9 +3144,11 @@ def _escalation_pr_body(task: dict, escalation: str, note: str, *,
         "",
     ]
     stored = _run_stored_reports(Path(reports_dir), run_id)
+    # F-54: any registered layer's report counts as content — a stored
+    # report from a run with extra layers never reads as empty.
     content = [(n, p, d) for n, p, d in stored
                if any(d.get(layer) is not None
-                      for layer in ("L0", "L1", "L2"))]
+                      for layer in gate_layer_names())]
     empty = [(n, p, d) for n, p, d in stored
              if n not in {c[0] for c in content}]
     for attempt_no, path, data in empty:
@@ -4217,12 +4227,20 @@ def _revalidate_gate_pass(
     (escalations all owner-waived). The clone, its venv and its sandbox
     settings are created here and cleaned up here: nothing about one
     pass is visible to the next (the F-76 re-run rule).
+
+    F-54: this path runs the built-ins directly (no ``_RunState``, no
+    round sequence), so a registered layer beyond L0/L1/L2 makes it
+    REFUSE up front — a named note, no gate run, the PR left as this
+    path's failed re-validation leaves it.
     """
+    refusal = _unrun_layer_refusal("stale-base re-validation path")
+    if refusal is not None:
+        return refusal, None, None
     project = profile["name"]
     clean = create_run(project, work.root, factory_root=factory_root,
                        ref=merged_sha)
     try:
-        _gate_settings(profile, clean, factory_root)
+        gate_settings(profile, clean, factory_root)
         # F-47: the sweep owns no attempt trace; an escapee here opens
         # this re-validation's own trace file — the store `factory
         # status` counts from — only when it fires.
@@ -5255,8 +5273,10 @@ class _RunState:
     attempt_no: int = 0
     started: str = ""
     records: list = field(default_factory=list)
-    reports: dict = field(default_factory=lambda: {"L0": None, "L1": None,
-                                                   "L2": None})
+    # F-54: the registered sequence's keys, all None — the same empties
+    # the entry refusals record against (F-118), whatever is registered.
+    reports: dict = field(default_factory=lambda: {
+        name: None for name in gate_layer_names()})
     extra_findings: list = field(default_factory=list)
     l0: "Any" = None
     l1: "Any" = None
@@ -5687,7 +5707,7 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
     _log_vents(st.log, record, "reviewer", st.work.run_id, st.task_id,
                st.egress_secrets)
     st.trace.session_end(record, "reviewer")
-    if _is_quota(record):
+    if is_quota(record):
         st.trace.append({
             "type": "reviewer_repair", "seat": "reviewer",
             "seat_no": seat_no, "status": record.status,
@@ -5822,7 +5842,7 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
     with contextlib.suppress(Exception):
         quota_stopped = None
         if all(st.reports.get(_layer) is None
-               for _layer in ("L0", "L1", "L2")):
+               for _layer in gate_layer_names()):
             quota_stopped = _stopped_entry(
                 seat=getattr(quota_record, "seat", None),
                 status=getattr(quota_record, "status", None),
@@ -5863,9 +5883,9 @@ def _collect_verdicts(ctx: _Ctx, st: _RunState, reviews, prompt, spend,
             seat_no, session, parse_error)
 
     verdicts, _ = parse_reviews_with_retry(
-        reviews, rerun, stop=_is_quota)
+        reviews, rerun, stop=is_quota)
     quota = next(
-        (r for r in retry_records if _is_quota(r)), None
+        (r for r in retry_records if is_quota(r)), None
     )
     if quota is not None:
         return [], _quota_exhausted(ctx, st, quota)
@@ -5970,7 +5990,7 @@ def _collect_vote(ctx: _Ctx, st: _RunState, session, findings, spend,
     _log_vents(st.log, record, "verifier", st.work.run_id, st.task_id,
                st.egress_secrets)
     st.trace.session_end(record, "verifier")
-    if _is_quota(record):
+    if is_quota(record):
         st.trace.append({
             "type": "reviewer_repair", "seat": "verifier",
             "seat_no": ordinal, "status": record.status,
@@ -6099,7 +6119,7 @@ def _full_l0(ctx: _Ctx, st: _RunState, clean_, head: str):
     one, and never leaves the cleanup reading a name that was
     never bound (review R1's GateError probe).
     """
-    _gate_settings(st.profile, clean_, ctx.factory_root)
+    gate_settings(st.profile, clean_, ctx.factory_root)
     runner_ = sandboxed_runner(
         clean_.root, clean_.settings_path,
         srt_bin_path=ctx.srt_bin_path,
@@ -6497,7 +6517,7 @@ def _phase_setup(ctx: _Ctx, st: _RunState) -> None:
     st.setup_command = (st.profile.get("commands") or {}).get("setup")
     st.setup_runner = None
     if st.setup_command:
-        _gate_settings(st.profile, st.work, ctx.factory_root)
+        gate_settings(st.profile, st.work, ctx.factory_root)
         st.setup_runner = sandboxed_runner(
             st.work.root, st.work.settings_path,
             srt_bin_path=ctx.srt_bin_path, on_escapee=st.trace.append,
@@ -6576,7 +6596,7 @@ def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         # The gate settings again, every attempt: a session of
         # this run wrote ITS settings (no package registries,
         # F-84) to the same file, and setup installs packages.
-        _gate_settings(st.profile, st.work, ctx.factory_root)
+        gate_settings(st.profile, st.work, ctx.factory_root)
     setup_refusal = _ready_clone(st.work, st.setup_runner,
                                  st.setup_command, ctx.gate_timeout_sec)
     if setup_refusal is not None:
@@ -6618,7 +6638,10 @@ def _round_reset(st: _RunState) -> None:
     st.round_wip = None  # F-79: what this round kept, if anything
     st.round_lint_repair = None  # F-86: this round's repair, if any
     st.records = []
-    st.reports = {"L0": None, "L1": None, "L2": None}
+    # F-54: seeded from the registered sequence — same all-None shape
+    # for the built-ins, and a registered layer's key starts the round
+    # null exactly like L0's does.
+    st.reports = {name: None for name in gate_layer_names()}
     st.extra_findings = []
     st.l0 = st.l1 = st.l2 = None
     st.head_sha = None
@@ -6681,7 +6704,7 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         _log_vents(st.log, impl, "implementer", st.work.run_id,
                    st.task_id, st.egress_secrets)
         st.trace.session_end(impl, "implementer")  # F-30
-        if _is_quota(impl):
+        if is_quota(impl):
             # F-118 AC-3: the implementer died on quota
             # before any gate — the attempt still links a
             # stored report, its emptiness explained.
@@ -6858,7 +6881,7 @@ def _gates_lint_repair(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                        st.work.run_id, st.task_id,
                        st.egress_secrets)
             st.trace.session_end(repair, "implementer")
-            if _is_quota(repair):
+            if is_quota(repair):
                 st.round_lint_repair = {
                     "commands": repair_commands,
                     "turns": _session_turns(repair),
@@ -7047,7 +7070,7 @@ def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
         # — the same read-only evidence
         # surface the reviewers had.
         toolkit=st.toolkit_reviewer,
-        parallel=_verifier_parallel(st.profile),
+        parallel=verifier_parallel(st.profile),
         remaining_min=lambda: (
             st.budget["wall_clock_min"]
             - st.session_seconds / 60.0),
@@ -7140,7 +7163,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                 if path
             )
         t0 = time.monotonic()
-        review_prompt = _review_prompt(
+        prompt_text = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
             delta=st.delta, carried=st.raised)
         # F-64 AC-1: every reviewer seat runs at the
@@ -7153,7 +7176,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         # is superseded by this; the wall-clock
         # backstop above stays the total bound.)
         reviews = complete_records(run_sessions_parallel(
-            [("reviewer", review_prompt)]
+            [("reviewer", prompt_text)]
             * ctx.config.reviewers,
             st.clean.root, st.profile,
             runner=ctx.session_runner,
@@ -7188,7 +7211,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                        st.work.run_id, st.task_id, st.egress_secrets)
             st.trace.session_end(review, "reviewer")  # F-30
         quota = next(
-            (r for r in reviews if _is_quota(r)), None
+            (r for r in reviews if is_quota(r)), None
         )
         if quota is not None:
             return _quota_exhausted(ctx, st, quota)
@@ -7199,7 +7222,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         # rule, unchanged), and the verifier only
         # runs when there are findings to vote on.
         verdicts, quota_result = _collect_verdicts(
-            ctx, st, reviews, review_prompt, review_spend,
+            ctx, st, reviews, prompt_text, review_spend,
             "reviewer")
         if quota_result is not None:
             return quota_result
@@ -7302,7 +7325,7 @@ def _settle_round_l2(ctx: _Ctx, st: _RunState, union, vote,
         # F-94 AC-3: the parent's half of the
         # sibling rule for base...head (the
         # reviewer's flag is the other half).
-        outside_diff=_outside_diff(
+        outside_diff=outside_diff(
             st.clean.root, st.base_sha,
             cast(str, st.head_sha)),
     )
@@ -7372,7 +7395,7 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         # delta section, no carried-findings
         # suppression. This is the round-one prompt
         # shape, in fresh contexts, at the end.
-        final_prompt = _review_prompt(
+        final_prompt = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"])
         # F-64 AC-1: the final review's seats run at
         # the SAME fixed caps as the round review's —
@@ -7413,7 +7436,7 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                        st.work.run_id, st.task_id, st.egress_secrets)
             st.trace.session_end(review, "reviewer")  # F-30
         quota = next(
-            (r for r in final_reviews if _is_quota(r)), None
+            (r for r in final_reviews if is_quota(r)), None
         )
         if quota is not None:
             return _quota_exhausted(ctx, st, quota)
@@ -7533,7 +7556,7 @@ def _settle_final_l2(ctx: _Ctx, st: _RunState, union, vote,
         union, st.prior, frozenset(),
         delta_mode=False, vote=vote,
         reviewers=ctx.config.reviewers, final=True,
-        outside_diff=_outside_diff(
+        outside_diff=outside_diff(
             st.clean.root, st.base_sha,
             cast(str, st.head_sha)),
     )
@@ -7593,9 +7616,51 @@ def _settle_final_l2(ctx: _Ctx, st: _RunState, union, vote,
 
 def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     """The gates on the round's clean clone (``st.clean``, created and
-    finally-cleaned by the driver): the full L0, the one mechanical
-    repair, the guarded-strike policy, L1, the round's delta review
-    and the F-41 final review — in today's order."""
+    finally-cleaned by the driver) — the registered gate sequence
+    (:data:`GATE_LAYERS`, F-54), one entry per validator layer, run in
+    list order. The loop itself carries no layer-specific branch: each
+    entry's callable keeps its own preconditions (L1 only after L0
+    passed, the final review only when owed) and returns a ``RunResult``
+    only to end the round. L3 (F-14) and L4 (F-15) land as one list
+    entry each, not as another round of edits through this module."""
+    for layer in GATE_LAYERS:
+        result = layer.run(ctx, st)
+        if result is not None:
+            return result
+    st.changed = [c.path for c in diff_name_status(
+        st.clean.root, st.base_sha, cast(str, st.head_sha))]
+    return None
+
+
+@dataclass(frozen=True)
+class GateLayer:
+    """One validator layer in the round's gate sequence (F-54).
+
+    A layer is a name and a callable over ``(ctx, st)`` — registered by
+    appending to :data:`GATE_LAYERS`, never by editing the loop or its
+    readers. The callable keeps its own preconditions and returns a
+    ``RunResult`` ONLY to end the round (an escalation); ``None`` means
+    the sequence goes on.
+
+    A layer reports by writing ``st.reports[name]``: a dict with at
+    least ``verdict`` (``pass``/``fail``) and ``findings`` (the finding
+    shape the layer reports already carry). That one write is what
+    every reader keys off — the round's verdict, the numbered findings,
+    the next round's fix prompt, the stored report, the attempt record
+    and the PR body. A layer that wrote no report blocks a pass exactly
+    the way a missing L2 report does; a layer that raises ends the
+    round through the driver's error path like any gate crash.
+    """
+
+    name: str
+    run: "Callable[[_Ctx, _RunState], 'RunResult | None']"
+
+
+def _layer_l0(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The built-in L0 entry: the full gate on the clean clone, the one
+    mechanical repair (F-86), the guarded-strike state and the
+    escalation exit — today's exact order, kept inside the callable so
+    the sequence loop stays uniform."""
     st.runner, st.l0 = _full_l0(ctx, st, st.clean, cast(str, st.head_sha))
     result = _gates_lint_repair(ctx, st)
     if result is not None:
@@ -7608,6 +7673,13 @@ def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         result = _gates_l0_escalation(ctx, st)
         if result is not None:
             return result
+    return None
+
+
+def _layer_l1(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The built-in L1 entry: only when L0 passed (the precondition
+    lives here, not in the loop), then F-79's validated-kept stamp once
+    L1 passed too — nothing this entry does can end the round."""
     if st.l0.verdict == "pass":
         with st.trace.phase("L1"):
             st.l1 = run_l1(st.profile, st.clean.root, st.base_sha,
@@ -7621,6 +7693,12 @@ def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             # review (or anything else) can end the
             # round without a publish.
             _keep_wip(ctx, st, cast(str, st.head_sha))
+    return None
+
+
+def _layer_l2(ctx: _Ctx, st: _RunState) -> "RunResult | None":
+    """The built-in L2 entry: the round's delta review, then the F-41
+    final full review when one is owed."""
     # A round that owes a final-review repeat (F-41 AC-3)
     # skips its regular review entirely: the repeat is
     # the round's review, over the full diff.
@@ -7636,9 +7714,76 @@ def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         result = _review_final(ctx, st)
         if result is not None:
             return result
-    st.changed = [c.path for c in diff_name_status(
-        st.clean.root, st.base_sha, cast(str, st.head_sha))]
     return None
+
+
+# The round's validator sequence, in run order (F-54). Module-level and
+# read at call time: a test (or F-14/F-15) registers a layer by editing
+# this list, and the loop, the verdict and every reader follow.
+GATE_LAYERS: "list[GateLayer]" = [
+    GateLayer("L0", _layer_l0),
+    GateLayer("L1", _layer_l1),
+    GateLayer("L2", _layer_l2),
+]
+
+
+def _validated_gate_layers() -> "list[GateLayer]":
+    """F-54 round 2 (nit 2): :data:`GATE_LAYERS` validated before any
+    reader uses it — a duplicate name would silently overwrite another
+    layer's report (one ``st.reports[name]`` write clobbering the
+    other's), and a reserved report key (the shared
+    ``BUILTIN_REPORT_KEYS`` — "L2-delta" beside the built-ins' own
+    names) would be filtered out of the PR body and the lifecycle
+    reads while still deciding the round. The built-ins' own entries
+    are exempt: their names ARE the built-in report keys. Fail-closed
+    at the first read — a bad registration refuses the round, never
+    renders half-read."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    builtin_runs = (_layer_l0, _layer_l1, _layer_l2)
+    for layer in GATE_LAYERS:
+        if layer.run not in builtin_runs \
+                and layer.name in BUILTIN_REPORT_KEYS:
+            problems.append(
+                f"{layer.name!r} collides with a built-in report key")
+        if layer.name in seen:
+            problems.append(f"{layer.name!r} registered twice")
+        seen.add(layer.name)
+    if problems:
+        raise ValueError(
+            "GATE_LAYERS is invalid: " + "; ".join(problems)
+            + " — one layer's report write would silently overwrite "
+            "another's")
+    return list(GATE_LAYERS)
+
+
+def gate_layer_names() -> "list[str]":
+    """The registered gate layers' names, in sequence order (F-54) —
+    the order the round runs them in and every reader reads them in.
+    Read at call time, off :data:`GATE_LAYERS` (validated: unique
+    names, no reserved report keys), so a registered layer is what the
+    readers see without any code change."""
+    return [layer.name for layer in _validated_gate_layers()]
+
+
+def _unrun_layer_refusal(path_name: str) -> "str | None":
+    """F-54 review round 1 (A-1): the note that refuses a gate-runner
+    path which runs the built-ins directly — the stale-base
+    re-validation and the owner's accept round — while any layer beyond
+    the built-in L0/L1/L2 is registered. They hold no ``_RunState`` to
+    thread a layer through, and silently skipping one is exactly the
+    decorative seam this WO exists to close: a PR re-validated on a
+    moved base, or accepted through ``factory recover --accept``,
+    would publish without the registered layer ever running. None when
+    only the built-ins are registered (today, always); F-14/F-15 lift
+    the refusal by teaching their paths when they register."""
+    unbuilt = [layer.name for layer in GATE_LAYERS
+               if layer.name not in ("L0", "L1", "L2")]
+    if not unbuilt:
+        return None
+    return ("registered gate layer " + ", ".join(unbuilt)
+            + " is not run on the " + path_name
+            + " — run the task through a normal round")
 
 
 def _phase_review(ctx: _Ctx, st: _RunState) -> "RunResult | None":
@@ -7876,7 +8021,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
     # audit's silent {"L0": null, "L1": null, "L2": null}.
     round_stopped = None
     if all(st.reports.get(_layer) is None
-           for _layer in ("L0", "L1", "L2")):
+           for _layer in gate_layer_names()):
         decider = _session_decider_record(st.records)
         if decider is not None:
             round_stopped = _stopped_entry(
@@ -7900,8 +8045,13 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
                      stopped=round_stopped)
     st.findings = _numbered_findings(st.reports, st.extra_findings,
                                      secrets=(*st.egress_secrets,))
-    st.passed = all(x is not None and x.verdict == "pass"
-                    for x in (st.l0, st.l1, st.l2))
+    # F-54: the verdict reads the registered sequence's reports — every
+    # layer, in registration order. A registered layer's ``fail`` fails
+    # the round; a registered layer that wrote no report blocks a pass
+    # exactly the way a missing L2 report does today.
+    st.passed = all(
+        (st.reports.get(_layer) or {}).get("verdict") == "pass"
+        for _layer in gate_layer_names())
 
 
 def _publish_body(ctx: _Ctx, st: _RunState) -> "tuple[str, str, list, bool]":
@@ -8189,7 +8339,7 @@ def _publish_record(ctx: _Ctx, st: _RunState, url: str,
         # the run clone holds the same two refs in a
         # quiet state (the same repo the push
         # leaves from).
-        outside_diff=_outside_diff(
+        outside_diff=outside_diff(
             st.work.root, st.base_sha,
             cast(str, st.head_sha)))
     wipstore.discard(ctx.factory_root, st.project, st.task_id)
@@ -8547,7 +8697,7 @@ def _phase_round_error(ctx: _Ctx, st: _RunState, exc: Exception
         # the store itself).
         error_stopped = None
         if all(st.reports.get(_layer) is None
-               for _layer in ("L0", "L1", "L2")):
+               for _layer in gate_layer_names()):
             error_stopped = _stopped_entry(
                 step="orchestrator error",
                 reason=f"{type(exc).__name__}: {exc}",
@@ -8742,7 +8892,7 @@ def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
             given.
     """
     if all(reports.get(layer) is None
-           for layer in ("L0", "L1", "L2")):
+           for layer in gate_layer_names()):
         if not isinstance(stopped, dict):
             raise ValueError(
                 "_store refuses an all-empty report (L0, L1 and L2 all "
@@ -8807,6 +8957,13 @@ def recover_accept_round(
             "risk_path_touched and which holds an escalation draft PR — "
             "the supported reasons are exactly those two"
         )
+    # F-54: the accept round runs the built-ins directly (no run
+    # state, no sequence) — refuse before anything is recorded while a
+    # layer beyond L0/L1/L2 is registered, naming it.
+    refusal = _unrun_layer_refusal("accept round path")
+    if refusal is not None:
+        raise RunError(refusal + "; the task stays needs_human and the "
+                       "PR stays draft")
     # accept-eligible ⇒ the park class is one of the two accept classes.
     escalation = cast(str, park_class(task))
     chash = contract_hash(task)
@@ -8943,7 +9100,7 @@ def _recover_accept_leased(
             reports_dir.mkdir(parents=True, exist_ok=True)
             stopped = None
             if all(accept_reports.get(_layer) is None
-                   for _layer in ("L0", "L1", "L2")):
+                   for _layer in gate_layer_names()):
                 stopped = _stopped_entry(
                     step="accept round", reason=message,
                     secrets=run_secrets(profile, config=config))
@@ -8955,7 +9112,7 @@ def _recover_accept_leased(
                 f"draft — accept round report: {report_path}")
 
         try:
-            _gate_settings(profile, clean, factory_root)
+            gate_settings(profile, clean, factory_root)
             escapee_sink = _sweep_trace_sink(
                 factory_root, project, work.run_id, task_id, profile=profile,
                 config=config)
@@ -8992,7 +9149,7 @@ def _recover_accept_leased(
             toolkit_reviewer = resolve_toolkit(profile, "reviewer")
             diff = hardened_git(clean.root, "diff", "--no-color",
                                 "--no-ext-diff", f"{base}...{sha}")
-            prompt = _review_prompt(live, diff, l0.to_dict(), l1.to_dict())
+            prompt = review_prompt(live, diff, l0.to_dict(), l1.to_dict())
             accept_base = run_settings_base(clean.root, factory_root)
 
             def repair(seat_no, session, parse_error):
@@ -9026,7 +9183,7 @@ def _recover_accept_leased(
                     )
                 except Exception:  # noqa: BLE001 — the re-run is the fallback
                     return None
-                if _is_quota(record):
+                if is_quota(record):
                     return record  # parse_reviews_with_retry stops on it
                 if record.status != "completed":
                     return None
@@ -9076,7 +9233,7 @@ def _recover_accept_leased(
                 declared_dependencies=bool(task.get("dependencies")),
                 keep_scratch=True,  # F-85: repairs resume in-seat
             ))
-            verdicts, _ = parse_reviews_with_retry(reviews, rerun, stop=_is_quota)
+            verdicts, _ = parse_reviews_with_retry(reviews, rerun, stop=is_quota)
             sweep_fanout_scratch(accept_base)  # F-85: repairs are done
             union = merge_reviews(verdicts)
             vote = None
@@ -9104,7 +9261,7 @@ def _recover_accept_leased(
             l2 = settle_review_verdict(
                 union, {}, frozenset(), delta_mode=False, vote=vote,
                 reviewers=config.reviewers, final=True,
-                outside_diff=_outside_diff(clean.root, base, sha),
+                outside_diff=outside_diff(clean.root, base, sha),
             )
             accept_reports["L2"] = l2.to_dict()
             if l2.verdict != "pass":

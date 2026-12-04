@@ -579,11 +579,11 @@ Acceptance:
 - AC-2 (A-1, amended) The existing test suite passes unchanged; the F-53 commit (subject ending `(F-53)`, or `(F-53) (#N)` once squash-merged) touches no file under `tests/` except `tests/test_f53.py` and `tests/_support/f53.py`. Enforced by `tests/test_f53.py::test_ac_2`, which fails — naming that reason — while no F-53 commit exists.
 
 ### F-54 — Validation-pipeline seam
-CODE-REVIEW-2026-11-05.md §5.2 OCP, A-2, A-6: adding a validator layer means editing an inline sequence plus prbody, state and cli; the eval reaches into orchestrator privates, which is where M-3 crept in.
+CODE-REVIEW-2026-11-05.md §5.2 OCP, A-2, A-6: adding a validator layer means editing an inline sequence plus prbody, state and cli; the eval reaches into orchestrator privates, which is where M-3 crept in. **Amended by the owner, 2026-12-04:** the original AC-1 let a decorative seam pass (a layer that runs and renders but never fails a round); the amended wording pins the verdict, the fix prompt and the absent-layer control.
 
 Acceptance:
-- AC-1 (A-2) The per-round gate sequence is a data list of `(name, callable)`; a test registers a dummy layer and sees it run, record and render in the PR body without editing the orchestrator.
-- AC-2 (A-6) `eval.py` imports only public orchestrator functions; a test asserts no `orchestrator._*` import in `eval.py`.
+- AC-1 (A-2, amended 2026-12-04) The per-round gate sequence is a data list of `(name, callable)`. `tests/test_f54.py::test_ac_1` registers a dummy layer (without editing `orchestrator.py`) and proves, through a scripted run: (a) it runs after L1 in sequence order; (b) its report lands in the stored report file and the attempt record; (c) it renders in the PR body; (d) a dummy `fail` with one finding fails the round, and that finding is in the next round's implementer prompt; (e) with the dummy absent, nothing changes.
+- AC-2 (A-6) `eval.py` imports only public orchestrator functions; a test asserts no `orchestrator._*` import in `eval.py`. The five privates eval reached (`_review_prompt`, `_is_quota`, `_verifier_parallel`, `_outside_diff`, `_gate_settings`) become public names production itself calls; a test catches every reach shape (attribute, from-import, aliased from-import, literal `getattr`, function-local import) and proves at runtime that eval calls the orchestrator's own objects.
 
 ### F-55 — Module hygiene
 CODE-REVIEW-2026-11-05.md §5.1, A-3 to A-5: misplaced primitives, one import cycle, and six git wrappers on a security-relevant surface.

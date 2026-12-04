@@ -542,6 +542,13 @@ paths:
     # no-test-file-changed rule — the guards that keep the extraction
     # pure. Same precedent, protected from the day they exist.
     - "tests/test_f53.py"
+    # F-54: the seam's contract tests judge that a registered layer
+    # runs in sequence order, records, renders, fails the round and
+    # seeds the next fix prompt — the guards that keep L3/L4 one list
+    # entry, not theatre — and that eval reaches only public
+    # orchestrator names. Same precedent, protected from the day they
+    # exist.
+    - "tests/test_f54.py"
     # F-40: the toolchain contract tests judge the home fence — which
     # profile entries may open what under $HOME. They are the evidence
     # that a listed tool opens its install and nothing else, so a

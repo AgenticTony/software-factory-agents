@@ -4508,7 +4508,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "(A-2) The per-round gate sequence is a data list of `(name, callable)`; a test registers a dummy layer and sees it run, record and render in the PR body without editing the orchestrator.",
+          "text": "(A-2, amended 2026-12-04) The per-round gate sequence is a data list of `(name, callable)`. `tests/test_f54.py::test_ac_1` registers a dummy layer (without editing `orchestrator.py`) and proves, through a scripted run: (a) it runs after L1 in sequence order; (b) its report lands in the stored report file and the attempt record; (c) it renders in the PR body; (d) a dummy `fail` with one finding fails the round, and that finding is in the next round's implementer prompt; (e) with the dummy absent, nothing changes.",
           "check": {
             "type": "test",
             "ref": "tests/test_f54.py::test_ac_1"
@@ -4530,6 +4530,32 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/orchestrator.py",
+          "factory/eval.py",
+          "factory/prbody.py",
+          "factory/trace.py",
+          "factory/lifecycle.py",
+          "factory/dashboard.py",
+          "factory/importer.py",
+          "factory/bench.py",
+          "tests/test_f54.py",
+          "tests/test_f05.py",
+          "tests/test_f40.py",
+          "tests/test_f43.py",
+          "tests/test_f57.py",
+          "tests/test_f59.py",
+          "tests/test_f99.py",
+          "tests/test_l2_retry_budgets.py",
+          "BUILD-ORDER.md",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "VALIDATOR-SPEC.md",
+          "docs/run-loop.md"
+        ]
       }
     },
     {

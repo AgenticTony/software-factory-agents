@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 import re
 
-from factory.gates import contract_test_refs, matches
+from factory.gates import BUILTIN_REPORT_KEYS, contract_test_refs, matches
 
 REQUIRED_SECTIONS = (
     "Summary",
@@ -397,11 +397,38 @@ def _validator_section(reports: dict) -> str:
             + fence("\n".join(lines), "text")
             + "\n\n" + section
         )
+    # F-54: every registered layer beyond the built-ins renders its own
+    # block after L2 — verdict and findings, one flattened line each,
+    # inside a fence the text cannot break out of. The reports the body
+    # receives are already the egress-scrubbed projection (F-43), so a
+    # layer's session-derived text rides the same seam as every other.
+    for name, block in _extra_layer_blocks(reports):
+        lines = [f"**{name}**: verdict `{_flat(block.get('verdict'))}`"]
+        for finding in block.get("findings") or []:
+            if isinstance(finding, dict):
+                lines.append(f"- {open_finding_line(finding)}")
+        section += "\n\n" + fence("\n".join(lines), "text")
     return (
         section
         + "\n\nL3 holdouts: not run (F-15). L4 live verification runs after "
         "deploy (F-14)."
     )
+
+
+def _extra_layer_blocks(reports: dict) -> "list[tuple[str, dict]]":
+    """F-54: the report keys of layers beyond the built-ins — dict
+    blocks carrying a verdict, in the dict's own order, keyed off the
+    ONE shared constant of built-in report keys (gates.py — the
+    built-in layers plus the F-41 delta review's "L2-delta"); any
+    other verdict-carrying block is a registered layer's report and
+    renders in the PR body."""
+    return [
+        (key, value)
+        for key, value in reports.items()
+        if key not in BUILTIN_REPORT_KEYS
+        and isinstance(value, dict)
+        and isinstance(value.get("verdict"), str)
+    ]
 
 
 def _flat(value) -> str:

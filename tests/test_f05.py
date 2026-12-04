@@ -2200,7 +2200,7 @@ def test_local_binding_needs_the_explicit_gate_request(tmp_path: Path):
     decision. The session seats (implementer, reviewer, the importer's
     reviewer seat, the SDK probe) call build_settings without
     ``local_binding``; with the profile opted in their settings must still
-    carry no key. Only the explicit request (the gate path, _gate_settings)
+    carry no key. Only the explicit request (the gate path, gate_settings)
     turns the opt-in into srt's allowLocalBinding."""
     run, _, _ = _make_run(tmp_path)
     opted_in = {"sandbox": {"allow_local_binding": True}}
@@ -2244,7 +2244,7 @@ def test_session_and_importer_sources_never_request_local_binding():
 
 
 def test_gate_settings_carry_allow_local_binding(tmp_path: Path):
-    """The gate runner is the seat that lost F-31: _gate_settings feeds the
+    """The gate runner is the seat that lost F-31: gate_settings feeds the
     L0/L1 commands' sandbox (the stale-base re-validation clone uses the
     same settings), so the profile opt-in must survive that path — and
     ONLY that path (review decision on #76)."""
@@ -2254,14 +2254,14 @@ def test_gate_settings_carry_allow_local_binding(tmp_path: Path):
     run, root, _ = _make_run(tmp_path)
     clean = RunDir(project="fixture", run_id=run.root.name, root=run.root,
                    settings_path=run.settings_path)
-    orch._gate_settings(
+    orch.gate_settings(
         {"sandbox": {"allow_local_binding": True}}, clean, root
     )
     gate_settings = json.loads(run.settings_path.read_text())
     assert gate_settings["network"]["allowLocalBinding"] is True
 
     # and the gate grants nothing without the opt-in
-    orch._gate_settings({"sandbox": {"allow_local_binding": False}}, clean, root)
+    orch.gate_settings({"sandbox": {"allow_local_binding": False}}, clean, root)
     gate_settings = json.loads(run.settings_path.read_text())
     assert "allowLocalBinding" not in gate_settings["network"]
 
@@ -2299,7 +2299,7 @@ def test_local_binding_session_denied_gate_allowed_real_srt(tmp_path: Path):
       call, profile opted in, no local_binding): binding 127.0.0.1:0 fails
       EPERM and connecting to a HOST listener on 127.0.0.1 fails.
     - gate-shaped settings (same profile, local_binding=True — what
-      _gate_settings writes): both succeed — F-31's dashboard tests bind,
+      gate_settings writes): both succeed — F-31's dashboard tests bind,
       and only the gate runs them.
 
     The host listener is bound by the test process itself (outside the

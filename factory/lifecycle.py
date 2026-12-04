@@ -47,6 +47,7 @@ import yaml
 from factory import approvals, status
 from factory.config import CONFIG_FILE, ConfigError, FactoryConfig, load_config
 from factory.contract import ContractError, load_profile, load_tasks
+from factory.gates import BUILTIN_REPORT_KEYS
 from factory.runs import RUN_ID_RE, ProjectSlugError, project_component
 from factory.state import park_label, run_lease_held
 
@@ -393,17 +394,36 @@ def _layer_verdict(report: "dict | None", layer: str) -> "str | None":
     return verdict if isinstance(verdict, str) and verdict else None
 
 
+def _report_layer_keys(report: "dict | None") -> "list[str]":
+    """F-54: the extra layer keys a stored validator report carries —
+    verdict-carrying dict blocks beyond the built-in report keys (the
+    shared constant in gates.py: L0/L1/L2 plus the F-41 delta review's
+    "L2-delta", which is a built-in report shape, never a registered
+    layer), in file order. Old records hold none; a run with registered
+    layers carries theirs, so the readers below follow the record
+    instead of a fixed tuple."""
+    if not isinstance(report, dict):
+        return []
+    return [
+        key for key, value in report.items()
+        if key not in BUILTIN_REPORT_KEYS
+        and isinstance(value, dict)
+        and isinstance(value.get("verdict"), str)
+    ]
+
+
 def layer_verdicts(
     factory_root: Path | str, project: str, attempt: "dict | None",
 ) -> "dict[str, str | None]":
-    """The L0/L1/L2 verdicts of ONE attempt, from the records: the
-    stored validator report when its path validates, else the attempt's
+    """The attempt's layer verdicts, from the records: the stored
+    validator report when its path validates — the built-in L0/L1/L2
+    plus any extra layer the report carries (F-54) — else the attempt's
     own sentinel results (L0) and final review (L2). ``None`` per layer
     the records do not hold."""
+    report = read_validator_report(factory_root, project, attempt)
     verdicts: "dict[str, str | None]" = {
-        layer: _layer_verdict(
-            read_validator_report(factory_root, project, attempt), layer)
-        for layer in ("L0", "L1", "L2")
+        layer: _layer_verdict(report, layer)
+        for layer in ("L0", "L1", "L2", *_report_layer_keys(report))
     }
     if verdicts["L0"] is None and isinstance(attempt, dict):
         sentinels = attempt.get("sentinels")
@@ -507,13 +527,14 @@ def attempt_findings(
     factory_root: Path | str, project: str, attempt: dict,
 ) -> "list[tuple[str, dict]]":
     """The attempt's findings, each tagged with its source: the stored
-    validator report's L0/L1/L2 findings, the final review's, and the
+    validator report's layer findings (the built-ins plus any extra
+    layer the record carries, F-54), the final review's, and the
     attempt's own escalation note. Raw session text — the renderer
     escapes; nothing is filtered here."""
     out: "list[tuple[str, dict]]" = []
     report = read_validator_report(factory_root, project, attempt)
     if isinstance(report, dict):
-        for layer in ("L0", "L1", "L2"):
+        for layer in ("L0", "L1", "L2", *_report_layer_keys(report)):
             block = report.get(layer)
             findings = block.get("findings") if isinstance(block, dict) \
                 else None
