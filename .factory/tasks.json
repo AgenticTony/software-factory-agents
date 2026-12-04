@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-04T15:57:21Z",
+  "updated_at": "2026-12-04T18:54:26Z",
   "tasks": [
     {
       "id": "F-00",
@@ -4495,7 +4495,7 @@
       "source": "BUILD-ORDER.md#f-54--validation-pipeline-seam",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-53",
         "F-48"
@@ -4559,7 +4559,10 @@
           "VALIDATOR-SPEC.md",
           "docs/run-loop.md"
         ]
-      }
+      },
+      "acceptance_hash": "8f714c17023bacc6ef0d55e980d08a8a398c44475c365ea58a44b82fc8b9eb75",
+      "approved_at": "2026-12-04T18:54:26Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-55",
