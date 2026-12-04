@@ -230,11 +230,38 @@ __all__ = [
 SessionRunner = Callable[..., SessionRecord]
 OpenPR = Callable[[PullRequest], str]
 
-# A failed session whose reason names HTTP 429, a rate limit, a quota or
+# F-122: the provider HTTP statuses that end a run as QUOTA, as data.
+# A failed session whose ``api_status`` is one of these is quota whatever
+# its ``reason`` says; one with any OTHER status is not quota, whatever
+# its reason says; only a record with no status falls back to the text
+# match below. Members, each from the provider's own error documentation
+# (read 2026-12-04; .factory/BOOTSTRAP.md §F-122):
+#   429 — rate limit, quota and an empty balance alike: Z.ai answers an
+#         out-of-balance call as business code 1113 on HTTP 429
+#         (docs.z.ai/api-reference/api-code), as it does its rate-limit
+#         (1302), overload (1305) and plan-limit (1308..1321) codes;
+#         Anthropic's ``rate_limit_error``, spend caps included
+#         (platform.claude.com/docs/en/api/errors).
+#   402 — payment: Anthropic's ``billing_error`` (the same page).
+#   529 — Anthropic's ``overloaded_error`` (the same page): the API
+#         cannot serve right now, and a run that carries on only spends
+#         sessions against it.
+# Deliberately NOT here: 503 (proxies and misconfigured endpoints answer
+# 503 too — a broken setup must escalate, not requeue as quota), 500 and
+# every other 5xx, timeouts, and every other 4xx. A quota error a
+# provider reports on 400 (Bedrock's ServiceQuotaExceededException,
+# Anthropic's organisation spend limit) therefore stays an ordinary
+# failure: admitting 400 would requeue every malformed request as quota.
+QUOTA_API_STATUSES = frozenset({402, 429, 529})
+
+# The TEXT match, F-122's fallback for a record with no ``api_status``:
+# a failed session whose reason names HTTP 429, a rate limit, a quota or
 # a provider throttle (F-59: Bedrock's ThrottlingException — so F-64's
 # quota requeue still works on the SAME provider, never as a fallback to
 # another one). (?<!\d)429(?!\d), not \b429\b: the runner's reason is
-# "api_error_429", and "_" is a word character.
+# "api_error_429", and "_" is a word character. Never widened: a real
+# failure (max turns, a crash) requeued as quota never escalates, which
+# costs more than the attempts an unrecognised error burns.
 _QUOTA = re.compile(
     r"(?<!\d)429(?!\d)|rate[ _-]?limit|quota|throttl", re.IGNORECASE)
 
@@ -1017,7 +1044,47 @@ def _record_publish_followup(queue: TaskQueue, task_id: str, l2, profile: dict,
 
 
 def is_quota(record: SessionRecord) -> bool:
-    return record.status != "completed" and bool(_QUOTA.search(record.reason or ""))
+    """Whether a session died on the provider's QUOTA (F-64's requeue
+    class) — the ONE classifier every consumer consults (the round
+    review, the verifier fan-out, both repair turns, the lint repair,
+    the importer's repair, the eval).
+
+    F-122, data first: a non-completed record whose ``api_status`` is in
+    :data:`QUOTA_API_STATUSES` is quota whatever its reason says, and
+    one with any other status is not, whatever its reason says. Only a
+    record with no status falls back to the text match over ``reason``
+    (:data:`_QUOTA` — exactly the pre-F-122 rule, so every record built
+    before this field classifies as it did). A completed session never
+    is, whatever it carries.
+    """
+    if record.status == "completed":
+        return False
+    status = getattr(record, "api_status", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status in QUOTA_API_STATUSES
+    return bool(_QUOTA.search(record.reason or ""))
+
+
+def _quota_reason(record) -> "str | None":
+    """The note a quota abort records and prints — the session's own
+    ``reason``, as before.
+
+    F-122: when the record carries an ``api_status`` and its reason does
+    not already name that number, the status is appended. Before F-122
+    a quota abort's reason always held the word the text match found
+    (429, rate limit, quota); a status-classified one can read
+    ``error_during_execution``, and F-118's rule is that the owner reads
+    WHY where the reason line is: ``error_during_execution (HTTP 402)``.
+    A record with no status, or whose reason already names it
+    (``api_error_402``), keeps its reason byte for byte.
+    """
+    reason = getattr(record, "reason", None)
+    status = getattr(record, "api_status", None)
+    if not isinstance(status, int) or isinstance(status, bool):
+        return reason
+    if isinstance(reason, str) and re.search(rf"(?<!\d){status}(?!\d)", reason):
+        return reason
+    return f"{reason or 'no reason given'} (HTTP {status})"
 
 
 def _tokens(record: SessionRecord | None, key: str) -> int:
@@ -1363,12 +1430,18 @@ def _attempt_reason(outcome, escalation, note, records, reports, extra,
 
 def _stopped_entry(*, seat: "str | None" = None, status: "str | None" = None,
                    reason: str, secrets: "Sequence[str]" = (),
-                   step: "str | None" = None) -> dict:
+                   step: "str | None" = None,
+                   api_status: "int | None" = None) -> dict:
     """F-118 AC-3: the ``stopped`` entry an all-empty stored report
     carries — which seat (or parent step) ended the round, its status
     and reason, and that no gate ran. Written only when nothing else
     did: a report with gate content never carries one (it would claim
-    a gateless round the gates themselves refute)."""
+    a gateless round the gates themselves refute).
+
+    ``api_status`` (F-122): the provider HTTP status the session died
+    on, as data, when the record carried one — a quota abort decided by
+    the status says so on the stored report, not only in the trace.
+    """
     entry: dict = {
         "reason": _reason_flat(reason, secrets),
         "gates": "none ran — the round ended before any gate result",
@@ -1379,6 +1452,8 @@ def _stopped_entry(*, seat: "str | None" = None, status: "str | None" = None,
         entry["status"] = status
     if step is not None:
         entry["step"] = step
+    if isinstance(api_status, int) and not isinstance(api_status, bool):
+        entry["api_status"] = api_status
     return entry
 
 
@@ -5712,6 +5787,7 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
             "type": "reviewer_repair", "seat": "reviewer",
             "seat_no": seat_no, "status": record.status,
             "reason": record.reason,
+            "api_status": getattr(record, "api_status", None),
             "original_status": session.status,
             "original_reason": parse_error, "outcome": "quota",
         })
@@ -5726,6 +5802,7 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
         "type": "reviewer_repair", "seat": "reviewer",
         "seat_no": seat_no, "status": record.status,
         "reason": record.reason,
+        "api_status": getattr(record, "api_status", None),
         "original_status": session.status,
         "original_reason": parse_error,
         "outcome": "used" if usable else "fell_back",
@@ -5819,6 +5896,7 @@ def _rerun_review_seat(ctx: _Ctx, st: _RunState, prompt, spend,
         "seat_no": seat_no,
         "status": record.status,
         "reason": record.reason,
+        "api_status": getattr(record, "api_status", None),
         "original_status": session.status,
         "original_reason": session.reason or parse_error,
     })
@@ -5838,6 +5916,7 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
     other session-bearing attempt — with gate content when the
     gates ran, else a ``stopped`` entry naming the seat the
     quota killed."""
+    note = _quota_reason(quota_record)
     quota_path: "Path | None" = None
     with contextlib.suppress(Exception):
         quota_stopped = None
@@ -5846,8 +5925,9 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
             quota_stopped = _stopped_entry(
                 seat=getattr(quota_record, "seat", None),
                 status=getattr(quota_record, "status", None),
-                reason=f"quota: {quota_record.reason or ''}",
-                secrets=(*st.egress_secrets,))
+                reason=f"quota: {note or ''}",
+                secrets=(*st.egress_secrets,),
+                api_status=getattr(quota_record, "api_status", None))
         quota_path = _store(
             st.reports_dir, st.work.run_id, st.attempt_no, st.reports,
             judged_tree=_judged_tree(st.work.root, st.head_sha),
@@ -5855,11 +5935,11 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "aborted", st.records,
         quota_path,
-        escalation="quota_exhausted", note=quota_record.reason,
+        escalation="quota_exhausted", note=note,
     )
     finish(ctx, st, attempt,
            _abort_requeue_status(st.queue.get(st.task_id)),
-           [f"1. quota: {quota_record.reason}"])
+           [f"1. quota: {note}"])
     return _result(st, "quota_exhausted", st.task_id,
                    escalation="quota_exhausted", reports=st.reports)
 
@@ -5995,6 +6075,7 @@ def _collect_vote(ctx: _Ctx, st: _RunState, session, findings, spend,
             "type": "reviewer_repair", "seat": "verifier",
             "seat_no": ordinal, "status": record.status,
             "reason": record.reason,
+            "api_status": getattr(record, "api_status", None),
             "original_status": session.status,
             "original_reason": error, "outcome": "quota",
         })
@@ -6011,6 +6092,7 @@ def _collect_vote(ctx: _Ctx, st: _RunState, session, findings, spend,
         "type": "reviewer_repair", "seat": "verifier",
         "seat_no": ordinal, "status": record.status,
         "reason": record.reason,
+        "api_status": getattr(record, "api_status", None),
         "original_status": session.status,
         "original_reason": error,
         "outcome": "used" if usable else "fell_back",
@@ -6708,6 +6790,7 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             # F-118 AC-3: the implementer died on quota
             # before any gate — the attempt still links a
             # stored report, its emptiness explained.
+            note = _quota_reason(impl)
             impl_path = None
             with contextlib.suppress(Exception):
                 impl_path = _store(
@@ -6717,15 +6800,16 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                                              st.head_sha),
                     stopped=_stopped_entry(
                         seat="implementer", status=impl.status,
-                        reason=f"quota: {impl.reason or ''}",
-                        secrets=(*st.egress_secrets,)))
+                        reason=f"quota: {note or ''}",
+                        secrets=(*st.egress_secrets,),
+                        api_status=impl.api_status))
             attempt = attempt_record(
                 ctx, st, st.attempt_no, st.started, "aborted", st.records,
                 impl_path,
-                escalation="quota_exhausted", note=impl.reason)
+                escalation="quota_exhausted", note=note)
             finish(ctx, st, attempt,
                    _abort_requeue_status(st.queue.get(st.task_id)),
-                   [f"1. quota: {impl.reason}"])
+                   [f"1. quota: {note}"])
             return _result(st, "quota_exhausted", st.task_id,
                            escalation="quota_exhausted")
 

@@ -154,6 +154,11 @@ def test_scoped_reconcile_to_runnable_passes(tmp_path: Path):
 OWNER_PENDING: dict[str, str] = {
     # F-59 AC-7 moved to the owner-only F-120 (owner-approved
     # amendment, 2026-12-04): F-59, F-66, F-67 and F-68 reconcile now.
+    # F-122 AC-4 is manual: the owner confirms Z.ai's documented
+    # out-of-balance response (HTTP 429, body code 1113 — it is already
+    # a member of the status set; .factory/BOOTSTRAP.md §F-122).
+    "F-122": "AC-4 is manual: the owner confirms Z.ai's documented "
+             "out-of-balance response (HTTP 429, code 1113 — §F-122)",
 }
 
 

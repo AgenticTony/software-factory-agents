@@ -311,15 +311,26 @@ class TraceWriter:
         non-bool int >= 0 renders; anything else a forged record carries
         renders as None ("turns unknown"), never raw — the same rule the
         importer's ``_record_turns`` set. Turn budgets never read it.
+
+        ``api_status`` (F-122) is the provider's HTTP error status the
+        session died on, as data, beside the ``reason`` row — the
+        classifier's input (``factory.orchestrator.is_quota``), so a
+        trace shows WHY a run stopped as quota when the reason alone
+        does not say. Only a non-bool int renders; a record built before
+        F-122 or carrying any other shape renders None.
         """
         turns = getattr(record, "num_turns", None)
         if isinstance(turns, bool) or not isinstance(turns, int) or turns < 0:
             turns = None
+        api_status = getattr(record, "api_status", None)
+        if isinstance(api_status, bool) or not isinstance(api_status, int):
+            api_status = None
         self.append({
             "type": "session_end",
             "seat": seat,
             "status": getattr(record, "status", None),
             "reason": getattr(record, "reason", None),
+            "api_status": api_status,
             "tokens": getattr(record, "tokens", None),
             "cost_usd": getattr(record, "total_cost_usd", None),
             "turns": turns,
