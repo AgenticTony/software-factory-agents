@@ -570,11 +570,13 @@ Acceptance:
 - AC-8 A cross-doc test asserts every `factory` subcommand and repo path named in README, VALIDATOR-SPEC and TASK-CONTRACT exists.
 
 ### F-53 — Split `_run_task` into phase functions
-CODE-REVIEW-2026-11-05.md §5.2, A-1: `_run_task` is one 1,136-line function with five nested closures, and L3/L4 must thread through it. Pure extraction: no behavior change, the existing suite stays green unchanged. Lands after Tier 1 so the fixes' tests guard the refactor.
+CODE-REVIEW-2026-11-05.md §5.2, A-1: `_run_task` is one function (1,136 lines when the spec was written, 3,156 at 049a3aa) with nested closures, and L3/L4 must thread through it. Pure extraction: no behavior change, the existing suite stays green unchanged. Lands after Tier 1 so the fixes' tests guard the refactor.
+
+**Amended by the owner, 2026-12-04:** at 049a3aa six functions besides `_run_task` already exceed 150 lines (`_sweep_stale_prs` 346, `run_once` 331, `_recover_accept_leased` 311, `run_verifier_fanout` 204, `_record_publish_followup` 170, `revalidate_pr_base` 164). Splitting all six doubles the WO onto the sweep and recovery paths, so AC-1 becomes a ratchet and the six go to F-55.
 
 Acceptance:
-- AC-1 (A-1) `_run_task` becomes phase functions over `_Ctx` (prepare, implement, gates, review, publish); no function in `orchestrator.py` exceeds 150 lines, enforced by a test.
-- AC-2 (A-1) The existing test suite passes with no test file changed in this WO's diff.
+- AC-1 (A-1, amended) `_run_task` is a driver over phase functions (prepare, implement, gates, review, publish) taking `_Ctx` and one run-state object, and defines no nested function. No function in `orchestrator.py` (nested functions included, measured as AST `end_lineno - lineno + 1`) exceeds 150 lines, except the six functions above — each allowlisted with its 049a3aa length as a ceiling: it may shrink, never grow. Enforced by `tests/test_f53.py::test_ac_1`.
+- AC-2 (A-1, amended) The existing test suite passes unchanged; the F-53 commit (subject ending `(F-53)`, or `(F-53) (#N)` once squash-merged) touches no file under `tests/` except `tests/test_f53.py` and `tests/_support/f53.py`. Enforced by `tests/test_f53.py::test_ac_2`, which fails — naming that reason — while no F-53 commit exists.
 
 ### F-54 — Validation-pipeline seam
 CODE-REVIEW-2026-11-05.md §5.2 OCP, A-2, A-6: adding a validator layer means editing an inline sequence plus prbody, state and cli; the eval reaches into orchestrator privates, which is where M-3 crept in.
