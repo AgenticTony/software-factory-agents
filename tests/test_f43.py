@@ -514,7 +514,7 @@ _EGRESS_MODULES = {
             # summarizes.
             "attempt_record", "append_attempt", "append", "_numbered_findings",
             "_store", "gate_checks", "session_end", "run_end", "phase",
-            "_log_vents", "_is_quota", "_tokens", "_turns_spent", "finish",
+            "_log_vents", "is_quota", "_tokens", "_turns_spent", "finish",
             "RunResult", "LoopResult", "transition", "render",
             # F-118: the stopped entry an empty stored report carries —
             # its reason goes through _reason_flat (the _esc composition:

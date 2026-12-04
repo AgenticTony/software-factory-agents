@@ -479,6 +479,32 @@ def gate_checks(report: dict) -> list[dict]:
             note += f"; parse error: {_tail(parse_error)}"
         checks.append({"type": "gate_check", "layer": "L2", "item": "verdict",
                        "ok": ok, "note": note})
+    else:
+        # F-54: a registered layer's report renders generically — one
+        # row per finding and one for the verdict — without trace
+        # knowing the layer's shape. A layer's callable passes its own
+        # report here, the same call the built-ins make; a report that
+        # does not name its own layer renders under "layer".
+        name = layer if isinstance(layer, str) else "layer"
+        for finding in report.get("findings") or []:
+            if not isinstance(finding, dict):
+                # Same guard prbody and lifecycle apply: a malformed
+                # entry is skipped, never a crash inside the round.
+                continue
+            where = ""
+            if finding.get("file"):
+                where = (f" ({finding.get('file')}:"
+                         f"{finding.get('line') or ''})")
+            note = f"{finding.get('text')}{where}"
+            if finding.get("severity"):
+                note = f"[{finding.get('severity')}] {note}"
+            checks.append({"type": "gate_check", "layer": name,
+                           "item": f"finding:{finding.get('id')}",
+                           "ok": False, "note": note})
+        checks.append({"type": "gate_check", "layer": name,
+                       "item": "verdict",
+                       "ok": report.get("verdict") == "pass",
+                       "note": f"{name} verdict {report.get('verdict')}"})
     return checks
 
 

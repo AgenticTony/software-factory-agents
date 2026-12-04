@@ -693,7 +693,7 @@ def test_ac_2_failed_repair_names_both_files(tmp_path, monkeypatch):
 
 def test_ac_2_quota_stops_the_repair(tmp_path, monkeypatch):
     """A repair that hits quota stops, saves what it has and reports —
-    reusing _is_quota; no second repair, no verdict read from a dead
+    reusing is_quota; no second repair, no verdict read from a dead
     session."""
     repo = _prose_repo(tmp_path)
     root = tmp_path / "froot"

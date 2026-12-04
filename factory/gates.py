@@ -127,6 +127,16 @@ class GateReport:
         return [c.to_dict() for c in self.command_results]
 
 
+# F-54 round 2 (A-1): the validator-report keys that are NOT
+# registered-layer slots — the built-in layers plus the F-41 delta
+# report (a final-review round stores its delta review beside the
+# authoritative L2). ONE constant for every reader that separates
+# extra-layer blocks from the built-in record shape (prbody's
+# per-layer section, lifecycle's record reads) and for the
+# registration validator (a layer may not take a reserved key).
+BUILTIN_REPORT_KEYS = ("L0", "L1", "L2", "L2-delta")
+
+
 def matches(path: str, patterns) -> bool:
     """True when the posix relpath matches any glob (fnmatch, case-sensitive)."""
     return any(fnmatch.fnmatchcase(path, pat) for pat in patterns)

@@ -32,7 +32,7 @@ from pathlib import Path
 from _support.f23 import Env, Scripted, _finding, _review_rounds, _verdict
 
 from factory.l2 import parse_reviews_with_retry
-from factory.orchestrator import _is_quota, _retry_budget
+from factory.orchestrator import _retry_budget, is_quota
 from factory.session import SessionRecord
 
 GARBAGE = "Reviewer notes: the diff looks fine (no JSON)."
@@ -149,7 +149,7 @@ def test_a_quota_re_run_stops_the_fanouts_retries():
         return quota_record if seat_no == 1 else _session(GARBAGE + " more")
 
     reports, retries = parse_reviews_with_retry(
-        [_session(GARBAGE)] * 3, rerun, stop=_is_quota
+        [_session(GARBAGE)] * 3, rerun, stop=is_quota
     )
     assert reruns == [1]  # seats 2 and 3 are never re-run
     assert retries == 1   # the quota re-run ran, and counts
