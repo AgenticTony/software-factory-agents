@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-04T13:59:49Z",
+  "updated_at": "2026-12-04T15:57:21Z",
   "tasks": [
     {
       "id": "F-00",
@@ -4807,7 +4807,7 @@
       "source": "BUILD-ORDER.md#f-59--per-project-model-provider-and-provider-record",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-05",
         "F-06",
@@ -4881,7 +4881,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "55c2be5edc3cc82d82999a7683d254b304e29f71a0557e69250dd7aec364cdda",
+      "approved_at": "2026-12-04T15:57:16Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-120",
@@ -5299,7 +5302,7 @@
       "source": "BUILD-ORDER.md#f-66--contract-epochs-and-project-queue-migration",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-12",
         "F-59",
@@ -5356,7 +5359,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "092a710acda7ebb7870269fb4b064142e0bf366c96027eb456b7271cc28871c2",
+      "approved_at": "2026-12-04T15:57:20Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-67",
@@ -5364,7 +5370,7 @@
       "source": "BUILD-ORDER.md#f-67--importer-v0-gates-session-record-and-shipped-work-flag",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-12",
         "F-57",
@@ -5419,7 +5425,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "6b9b7319f35406a6f3ac681dd0fb5178f2169e53a1344159523731501ff23bef",
+      "approved_at": "2026-12-04T15:57:18Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-68",
@@ -5427,7 +5436,7 @@
       "source": "BUILD-ORDER.md#f-68--lifecycle-dashboard",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-11",
         "F-30",
@@ -5484,7 +5493,10 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "acceptance_hash": "e1088a5dff10d6375403e59ea17cd40594e958031da8c9ee10ce7d313d85dc9f",
+      "approved_at": "2026-12-04T15:57:21Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-69",
