@@ -151,17 +151,9 @@ def test_scoped_reconcile_to_runnable_passes(tmp_path: Path):
 # Entries that are honestly NOT reconcilable yet, each waiting on the
 # owner — named here so they can never be forgotten silently. Remove an
 # id once its owner step lands (the test then demands it reconciles).
-OWNER_PENDING = {
-    "F-59": "AC-7 is manual: one real (paid) bedrock session on the "
-            "rehearsal fixture (BOOTSTRAP §F-59 runbook)",
-    "F-67": "its own ACs are proven, but reconcile walks the dep chain: "
-            "F-59 AC-7 (the owner's paid bedrock run) lands first",
-    "F-66": "its own ACs are proven, but reconcile walks the dep chain: "
-            "F-59 AC-7 (the owner's paid bedrock run) lands first — the "
-            "F-67 precedent",
-    "F-68": "its own ACs are proven, but reconcile walks the dep chain: "
-            "F-59 AC-7 (the owner's paid bedrock run) lands first — "
-            "its F-59/F-67 dependencies, the F-66 precedent",
+OWNER_PENDING: dict[str, str] = {
+    # F-59 AC-7 moved to the owner-only F-120 (owner-approved
+    # amendment, 2026-12-04): F-59, F-66, F-67 and F-68 reconcile now.
 }
 
 
@@ -184,9 +176,13 @@ def _owner_held(detail: str) -> bool:
     return bool(deps) and all(dep in OWNER_PENDING for dep in deps)
 
 
-def test_owner_held_failure_is_narrow():
+def test_owner_held_failure_is_narrow(monkeypatch):
     # R1-2: the guard's owner-held class is exact — a dependency wait on
     # a task that is NOT owner-pending is a ledger ordering failure.
+    # Fixture entries, not the live list (which may be empty): the class
+    # logic is what this pins.
+    monkeypatch.setitem(OWNER_PENDING, "F-59", "fixture: owner step")
+    monkeypatch.setitem(OWNER_PENDING, "F-67", "fixture: waits on F-59")
     assert _owner_held("a criterion marked pending (or not proven) …")
     assert _owner_held(
         "dependency not met (F-59, F-67); reconcile entries in "
