@@ -1247,6 +1247,16 @@ The moved criterion, unchanged: One real session per newly supported kind the ow
 
 Owner steps (ticked with `factory tick F-120`): provision Bedrock and the `factory-bedrock` keychain token; point the rehearsal fixture's profile at `data_owner: client` and the bedrock provider, and approve it; run the fixture's task; record the provider record, token usage, egress log and the no-token-literal check.
 
+### F-121 — Every published commit gets the credential check
+The credential sentinel checks every commit a push publishes, not only the net diff, and the push fence runs the same check before it pushes. From the 2026-12-04 project review. Owner-approved draft 2026-12-04.
+
+Acceptance: see `.factory/tasks.json` F-121 (AC-1 one per-commit scan in sentinels, added-lines semantics, fail closed; AC-2 L0 escalates `credential_added` from any commit; AC-3 the push fence runs it before pushing; AC-4 no new false positives on the F-33 corpora).
+
+### F-122 — A provider's out-of-balance error stops like quota
+Quota is classified from the provider's error status as data, not from the message text, so an empty balance requeues the task instead of spending its attempts on sessions that cannot run. From the 2026-12-04 project review. Owner-approved draft 2026-12-04.
+
+Acceptance: see `.factory/tasks.json` F-122 (AC-1 `api_status` on the session record; AC-2 `is_quota` reads the status first, text only as fallback, one classifier; AC-3 a 402 ends the run as quota, end to end; AC-4 owner records Z.ai's exact out-of-balance response).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
