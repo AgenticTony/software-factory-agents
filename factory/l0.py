@@ -61,7 +61,10 @@ flips it, per the verifier's standing rule):
   ``factory.sentinels`` — these two, plus the credential and
   lint-suppression scanners — which also runs the profile's
   ``sentinels.<risk flag>`` commands after setup and records one result
-  per sentinel on the report.
+  per sentinel on the report. The credential sentinel reads EVERY commit
+  a push would publish (F-121: :func:`factory.sentinels.credential_commits`),
+  not only the net diff — a credential one commit added and a later one
+  removed escalates the same way.
 - Command output is scanned for ``file:line`` errors (gcc/ruff and tsc
   styles). A failing command whose output yields no parseable location,
   or only locations outside the repo (framework/site-packages frames,
@@ -108,7 +111,9 @@ from factory.gates import matches as _matches
 from factory.gates import run_command as _run_command
 from factory.sentinels import (
     builtin_sentinel_pass,
+    credential_commits,
     matched_risk_flags,
+    net_credential_lines,
     run_project_sentinels,
     skipped_project_results,
 )
@@ -944,7 +949,9 @@ def run_l0(
 
     Raises:
         GateError: If git can't produce the diff (bad refs, git missing),
-            or the checkout isn't a clean tree at ``head_ref``.
+            the checkout isn't a clean tree at ``head_ref``, or the
+            commits the push would publish cannot be read to their end
+            (F-121: the credential scan refuses, it never reads as clean).
     """
     from factory.registry import RegistryClient
 
@@ -981,8 +988,19 @@ def run_l0(
     # (pass/fail) on the report so the attempt record and the PR body can
     # show what was checked. The project sentinel COMMANDS run later,
     # after setup (F-25 review finding 1).
+    #
+    # F-121 AC-2: the credential check covers every commit the push would
+    # publish, not only the net diff — a credential one commit added and
+    # a later one removed is invisible above and still leaves with the
+    # push. The scan's findings join the built-in pass, so the verdict,
+    # the result row and the escalation come from the one place a net-diff
+    # hit takes: credential_added, no retry, before any review session.
+    # A line the net diff shows is the net-diff sentinel's finding: the
+    # scan reports the rest, so one line gives one finding.
+    commit_findings = credential_commits(
+        repo, base_ref, head_ref, net_visible=net_credential_lines(changes))
     builtin_findings, sentinel_results, sentinel_escalations = builtin_sentinel_pass(
-        profile, changes, matched
+        profile, changes, matched, commit_findings=commit_findings
     )
     findings.extend(builtin_findings)
     escalations = sorted(set(escalations) | set(sentinel_escalations))

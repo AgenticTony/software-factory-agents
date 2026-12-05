@@ -5668,7 +5668,7 @@ def _keep_work_pr(ctx: _Ctx, st: _RunState,
         check_push_content(st.work.root, st.base_sha, head,
                            secrets=(*st.egress_secrets,))
         push_branch(st.work.root, st.repo_cfg["remote"], st.branch, sha=head,
-                    created=st.created, default_branch=st.default_branch)
+                    base_sha=st.base_sha, created=st.created, default_branch=st.default_branch)
         pushed_branch = st.branch
         url = ctx.open_pr(PullRequest(
             remote=st.repo_cfg["remote"], base=st.default_branch,
@@ -8242,7 +8242,7 @@ def _publish_push(ctx: _Ctx, st: _RunState, body: str, pr_title: str,
     the body refreshed best-effort. Returns the PR url."""
     if st.ci_pr_url is None:
         push_branch(st.work.root, st.repo_cfg["remote"], st.branch,
-                    sha=cast(str, st.head_sha),
+                    sha=cast(str, st.head_sha), base_sha=st.base_sha,
                     created=st.created,
                     default_branch=st.default_branch)
         st.pushed = True
@@ -8281,7 +8281,7 @@ def _publish_push(ctx: _Ctx, st: _RunState, body: str, pr_title: str,
             "the pushed head"
         )
     push_branch(st.work.root, st.repo_cfg["remote"], st.branch,
-                sha=cast(str, st.head_sha),
+                sha=cast(str, st.head_sha), base_sha=st.base_sha,
                 created=st.created,
                 default_branch=st.default_branch,
                 lease_sha=st.ci_pushed_sha)
@@ -9394,7 +9394,7 @@ def _recover_accept_leased(
             approved_by=done_by, contract_hash_value=chash,
             released_sha=released)
         push_branch(work.root, repo_cfg["remote"], branch, sha=released,
-                    created=frozenset({branch}),
+                    base_sha=parent, created=frozenset({branch}),
                     default_branch=repo_cfg["default_branch"], lease_sha=sha)
         # R1-B1: the released head is a factory push — the sweep's CI
         # fix round may build on it if its CI goes red later.

@@ -34,7 +34,11 @@ silently orphan a sentinel result behind an always-``pass`` row:
   prefix shapes (AKIA, ghp_, sk_live...) scan env-read lines anyway. A
   credential also ESCALATES ``credential_added`` — removing the line
   next round cannot un-leak it from the branch history ("retrying
-  can't make it safe").
+  can't make it safe"). Since F-121 the sentinel reads EVERY commit a
+  push publishes, not only the net diff's added lines
+  (:func:`credential_commits`, below): a credential one commit added and
+  a later one removed escalates the same way, and a value already in the
+  base tree never flags.
 - ``lint_suppression_added`` — ``# noqa``, ``type: ignore`` or a
   lint-disable comment a file under a ``paths.risk`` glob GAINS more of
   than the diff removes (F-105, the ``assertion_removed`` arithmetic
@@ -100,10 +104,31 @@ shape list and scrubber (F-30's trace redaction and any later consumer
 import them from here rather than re-deriving them).
 """
 
+import hashlib
+import os
 import re
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable, Iterator, Sequence
 
-from factory.gates import CommandRunner, Finding, is_test_file, matches, run_command
+from factory.gates import (
+    CommandRunner,
+    Finding,
+    GateError,
+    _diff_lines,
+    _diff_path,
+    git,
+    is_test_file,
+    matches,
+    run_command,
+)
+from factory.runs import GIT_HARDENING
 
 # A file's line ends at a newline. The other characters a language can
 # end a line with (the ``str.splitlines`` set) stay inside the line the
@@ -588,6 +613,27 @@ def matched_risk_flags(risk_globs: dict, changes) -> set:
     return matched
 
 
+def _credential_match(text: str) -> "tuple[str, str] | None":
+    """``(shape name, matched text)`` for the first shape that matches
+    ``text``, else None.
+
+    THE matcher of the ONE shape list: the net-diff sentinel asks it
+    for the name (:func:`_credential_shape`), the per-commit scan
+    (:func:`credential_commits`) also for the matched text. The generic
+    "secret assignment" shape is tested against the line with env-call
+    spans blanked when one is present: the lookup itself is exempt,
+    everything else on the line is not (see :data:`_ENV_CALL_SPAN`).
+    """
+    env_read = _ENV_CALL_SPAN.search(text)
+    for name, pattern in _CREDENTIAL_SHAPES:
+        match = pattern.search(
+            _ENV_CALL_SPAN.sub(" ", text)
+            if name == "secret assignment" and env_read else text)
+        if match is not None:
+            return name, match.group(0)
+    return None
+
+
 def _credential_shape(text: str) -> str | None:
     """The first credential shape that matches ``text``, else None.
 
@@ -596,15 +642,55 @@ def _credential_shape(text: str) -> str | None:
     is exempt, everything else on the line is not (see
     :data:`_ENV_CALL_SPAN`).
     """
-    env_read = _ENV_CALL_SPAN.search(text)
-    for name, pattern in _CREDENTIAL_SHAPES:
-        if name == "secret assignment" and env_read:
-            if pattern.search(_ENV_CALL_SPAN.sub(" ", text)):
-                return name
-            continue
-        if pattern.search(text):
-            return name
+    hit = _credential_match(text)
+    return None if hit is None else hit[0]
+
+
+def _credential_hit(text: str) -> "tuple[str, str, str] | None":
+    """``(shape name, matched text, the reading that held it)`` for the
+    first shape that matches any reading of one reported line, else None.
+
+    Every reading is tried — the line as it is, then its NUL-free
+    reading (:func:`_line_readings`, F-123) — and the first that holds a
+    shape speaks for the line: a line whose encoding pairs every
+    character with a NUL reads as its characters.
+
+    THE one way the net-diff sentinel and the per-commit scan
+    (:func:`credential_commits`) read a line for a credential, so both
+    name the same shape for the same line.
+    """
+    for reading in _line_readings(text):
+        hit = _credential_match(reading)
+        if hit is not None:
+            return hit[0], hit[1], reading
     return None
+
+
+def _reading_key(reading: str) -> bytes:
+    """A line's identity across the two scans: a digest of the reading
+    that held its shape (the same bytes read the same way give the same
+    key in the net diff and in a commit's diff)."""
+    return hashlib.blake2b(reading.encode("utf-8"), digest_size=16).digest()
+
+
+def net_credential_lines(changes) -> set:
+    """The credential lines the net-diff sentinel reports, as
+    ``(path, reading key)`` — what the per-commit scan need not report
+    again when L0 runs both (:func:`credential_commits`, ``net_visible``).
+
+    Args:
+        changes: ``FileChange`` list from ``diff_file_changes``.
+
+    Returns:
+        One ``(path, key)`` per added line that holds a credential shape.
+    """
+    seen: set = set()
+    for change in changes:
+        for _no, text in change.added_lines:
+            hit = _credential_hit(text)
+            if hit is not None:
+                seen.add((change.path, _reading_key(hit[2])))
+    return seen
 
 
 def builtin_sentinel_findings(changes, risk_globs: dict) -> list:
@@ -653,11 +739,8 @@ def builtin_sentinel_findings(changes, risk_globs: dict) -> list:
             readings = _line_readings(text)
             # One finding per line per sentinel: the first reading that
             # holds the shape — or below, the marker — speaks for it.
-            shape = None
-            for reading in readings:
-                shape = _credential_shape(reading)
-                if shape is not None:
-                    break
+            hit = _credential_hit(text)
+            shape = None if hit is None else hit[0]
             if shape is not None:
                 findings.append(
                     Finding(
@@ -908,7 +991,8 @@ def _flag_net_lint_suppressions(change, findings: list) -> None:
             )
 
 
-def builtin_sentinel_pass(profile: dict, changes, matched: set):
+def builtin_sentinel_pass(profile: dict, changes, matched: set, *,
+                          commit_findings: "Sequence[Finding]" = ()):
     """The pure half of the sentinel pass: scan, derive results, escalate.
 
     Args:
@@ -916,18 +1000,24 @@ def builtin_sentinel_pass(profile: dict, changes, matched: set):
         changes: ``FileChange`` list from ``diff_file_changes``.
         matched: The diff's matched risk flags —
             :func:`matched_risk_flags` computed ONCE by the caller.
+        commit_findings: The per-commit credential scan's findings
+            (:func:`credential_commits`, F-121 AC-2). They join the net
+            diff's here, so the credential verdict, its result row and
+            its escalation are derived ONCE: a hit from any commit in the
+            range reads exactly like a net-diff hit.
 
     Returns:
         ``(findings, results, escalations)`` — the five built-in scans'
-        findings, one result dict per built-in sentinel (pass/fail), and
-        the ``credential_added`` escalation when a credential was found:
-        nothing is pushed before a passing round, but a passing retry
-        would push the branch whose local history still holds the
-        credential commit — retrying can't make it safe.
+        findings plus ``commit_findings``, one result dict per built-in
+        sentinel (pass/fail), and the ``credential_added`` escalation when
+        a credential was found: nothing is pushed before a passing round,
+        but a passing retry would push the branch whose local history
+        still holds the credential commit — retrying can't make it safe.
     """
     risk_globs = (profile.get("paths") or {}).get("risk") or {}
     scans = builtin_sentinel_findings(changes, risk_globs)
-    finding_ids = {f.id for f in scans}
+    findings = [*scans, *commit_findings]
+    finding_ids = {f.id for f in findings}
     escalations: list[str] = []
     if "credential_added" in finding_ids:
         escalations.append("credential_added")
@@ -945,7 +1035,776 @@ def builtin_sentinel_pass(profile: dict, changes, matched: set):
                 else "no risk path touched"
             )
         results.append(entry)
-    return scans, results, escalations
+    return findings, results, escalations
+
+
+# ------------------------------------------ the credential check over every commit
+#
+# F-121. Two guards read different things, and the gap between them was
+# the hole: the push fence reads every OBJECT a push publishes but only
+# for the run's own tokens (factory.publish.check_push_content), and the
+# credential sentinel above knows every credential SHAPE but reads only
+# the net diff's added lines. A third-party credential that reached a
+# session through untrusted input passed both when one commit added it
+# and a later one removed it: the net diff no longer showed it, and the
+# push still published the blob. This scan reads what the push
+# publishes — every commit `rev-list base..head` lists, merge sides
+# included — with the same ONE shape list.
+
+# How long one scan may take before it refuses. The push fence passes
+# its own timeout (the remote-call one); L0 uses this default.
+CREDENTIAL_SCAN_TIMEOUT_SEC = 300
+
+# Findings one scan REPORTS. Every finding is the same refusal, so past
+# this the list is cut and its last line says how many more there are.
+CREDENTIAL_SCAN_MAX_HITS = 500
+
+# Credential-shaped lines past which the scan REFUSES instead of judging
+# a part of them: added in one commit, or a range's own additions and
+# message hits added up. Nothing is ever dropped before it is judged — a
+# cap that dropped lines before the base rule ran could hide one real key
+# behind any number of quiet ones (it did, in this file's first cut).
+CREDENTIAL_SCAN_REFUSAL_HITS = 5000
+
+
+def _too_many(where: str) -> GateError:
+    return GateError(
+        f"cannot scan the commits for credentials: {where} more than "
+        f"{CREDENTIAL_SCAN_REFUSAL_HITS} credential-shaped lines — the scan "
+        "refuses rather than judge a part of it; the range was not cleared")
+
+# The shapes whose matched text IS the credential (a token, a key, an
+# assignment, a JWT...). A match of one of these that already occurs
+# anywhere in the base tree publishes nothing new — base is on the remote
+# — so it never flags: a fixture line a branch moves, re-adds or copies
+# is not a leak. The private-key-block header is the one exception: its
+# text is a marker that every PEM file and every document of the format
+# carries, so finding it in base says nothing about the block beside it
+# (a new key in a file that already holds one would pass). A header line
+# added where no identical line left the same diff always flags.
+_BASE_EXEMPT_SHAPES = frozenset(
+    name for name, _pattern in _CREDENTIAL_SHAPES) - {"private key block"}
+
+_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# The diff format of every stream the scan reads: the net diff's pinned
+# shape (factory.gates._DIFF_FORMAT) with renames detected (a renamed
+# file shows only the lines that changed), no context lines (only added
+# and removed lines are read), and every file read AS TEXT: a line ends
+# only at a newline, whatever the file holds.
+_TREE_DIFF = (
+    "-p", "-a", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--src-prefix=a/", "--dst-prefix=b/", "-M", "-U0",
+)
+
+# How much of a stream is read at a time, and how much of the previous
+# piece a long line's next piece is judged with. A line longer than the
+# piece (a minified bundle, a binary read as text) is never held whole:
+# each piece is matched on its own, with the overlap, and memory stays at
+# a piece (measured: a 30 MB one-line file peaks at about 50 MB of RSS
+# with these values, at about 95 MB with 1 MiB pieces, and at 200 MB when
+# the line is held whole). The overlap is far more run-up than any shape
+# needs to complete a match that starts inside it — the longest is a JWT
+# header segment carrying a certificate chain.
+_PIECE = 1 << 18
+_OVERLAP = 1 << 15
+
+
+def _spawn_git(argv: "Sequence[str]", stderr) -> "subprocess.Popen[bytes]":
+    """Start one hardened git whose output streams.
+
+    The ONE place :func:`credential_commits` starts a process; every
+    argument list carries :data:`factory.runs.GIT_HARDENING`. The process
+    leads its own session, so a scan that ends early or runs out of time
+    kills the whole process group (a lazy blob fetch git started in a
+    partial clone included), never another command on the machine. Tests
+    wrap this seam to cut or stall a stream.
+    """
+    return subprocess.Popen(
+        list(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=stderr, start_new_session=True)
+
+
+class _GitStream:
+    """One hardened git process, read until it ends or the deadline kills it.
+
+    Everything the scan reads from git streams through here: stdout is
+    consumed line by line and never held whole, and every way a stream
+    can mislead is a :class:`~factory.gates.GateError` — git that cannot
+    start, a non-zero exit, a stream that stalls or ends early. A scan
+    that stops reading early kills git on the way out.
+
+    Args:
+        repo: The clone to run in.
+        args: The git subcommand and its arguments.
+        deadline: The ``time.monotonic()`` value the stream must end by.
+        what: The subcommand's name, for the refusal message.
+        stdin: Bytes for git's stdin, written by a thread while stdout is
+            read (a long request never deadlocks against a long answer).
+        ok_codes: The exit codes that mean the stream is complete.
+    """
+
+    def __init__(self, repo: Path, args: Sequence[str], *, deadline: float,
+                 what: str, stdin: bytes | None = None,
+                 ok_codes: tuple[int, ...] = (0,)) -> None:
+        self._what = what
+        self._deadline = deadline
+        self._ok_codes = ok_codes
+        self._budget = deadline - time.monotonic()
+        self._feeder: threading.Thread | None = None
+        self._errors = tempfile.TemporaryFile()
+        try:
+            self._proc = _spawn_git(
+                ["git", *GIT_HARDENING, "-C", str(repo), *args], self._errors)
+        except OSError as exc:
+            self._errors.close()
+            raise GateError(
+                f"cannot run git {what} for the credential scan in {repo}: "
+                f"{exc}") from exc
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        self._watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), self._kill)
+        self._watchdog.daemon = True
+        self._watchdog.start()
+        if stdin is not None:
+            self._feeder = threading.Thread(target=self._feed, args=(stdin,), daemon=True)
+            self._feeder.start()
+
+    def _feed(self, stdin: bytes) -> None:
+        assert self._proc.stdin is not None
+        try:
+            self._proc.stdin.write(stdin)
+            self._proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass  # git is gone; its exit (or the ended stream) says so
+
+    def _kill(self) -> None:
+        if self._proc.poll() is None:
+            try:
+                os.killpg(self._proc.pid, signal.SIGKILL)
+            except (AttributeError, OSError):
+                self._proc.kill()
+
+    def _timed_out(self) -> GateError:
+        return GateError(
+            f"the credential scan timed out after {self._budget:g}s while reading "
+            f"git {self._what} — the commits are not cleared; the range was "
+            "not scanned to its end")
+
+    def __enter__(self) -> "_GitStream":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Stop git if it still runs and release the process."""
+        self._watchdog.cancel()
+        self._kill()
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        for stream in (self._proc.stdin, self._proc.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        self._proc.wait()
+        self._errors.close()
+
+    def raw_lines(self) -> Iterator[bytes]:
+        """stdout line by line, each line's one trailing newline removed."""
+        assert self._proc.stdout is not None
+        for raw in self._proc.stdout:
+            if time.monotonic() > self._deadline:
+                raise self._timed_out()
+            yield raw[:-1] if raw.endswith(b"\n") else raw
+
+    def raw_pieces(self) -> Iterator["tuple[bytes, bool]"]:
+        """stdout in pieces — ``(bytes, final)``.
+
+        A line no longer than :data:`_PIECE` arrives whole and final. A
+        longer one arrives in pieces whose last is final, so no line is
+        ever held whole (with every file read as text, a binary blob is
+        one very long line). A line's newline ends only its final piece
+        and is not part of it.
+        """
+        assert self._proc.stdout is not None
+        while True:
+            raw = self._proc.stdout.readline(_PIECE)
+            if time.monotonic() > self._deadline:
+                raise self._timed_out()
+            if not raw:
+                return
+            yield (raw[:-1], True) if raw.endswith(b"\n") else (raw, False)
+
+    def _read_exactly(self, count: int) -> bytes:
+        assert self._proc.stdout is not None
+        data = self._proc.stdout.read(count)
+        if len(data) != count:
+            if time.monotonic() > self._deadline:
+                raise self._timed_out()
+            raise GateError(
+                f"cannot scan the commits for credentials: the git "
+                f"{self._what} stream ended early — the range was not "
+                "scanned to its end")
+        return data
+
+    def finish(self) -> None:
+        """Wait for git to end, and refuse unless it ended in time with an
+        accepted exit code."""
+        if self._feeder is not None:
+            self._feeder.join(timeout=max(1.0, self._deadline - time.monotonic()))
+        try:
+            code = self._proc.wait(timeout=max(1.0, self._deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            self._kill()
+            raise self._timed_out() from None
+        if time.monotonic() > self._deadline:
+            raise self._timed_out()
+        if code not in self._ok_codes:
+            self._errors.seek(0)
+            tail = self._errors.read().decode("utf-8", "replace").strip()[-300:]
+            raise GateError(
+                f"cannot scan the commits for credentials: git {self._what} "
+                + (f"was killed ({code})" if code < 0 else f"exited {code}")
+                + (f": {tail}" if tail else "")
+                + " — the range was not scanned to its end")
+
+
+class _Batch(_GitStream):
+    """``git cat-file --batch``: every commit's raw object, one process.
+
+    Length-framed by git itself, so no byte of an attacker-written
+    message can end one object early or start another (the F-46 lesson:
+    a combined log has no separator a commit cannot carry)."""
+
+    def __init__(self, repo: Path, *, deadline: float) -> None:
+        super().__init__(repo, ("cat-file", "--batch"), deadline=deadline,
+                         what="cat-file")
+
+    def finish(self) -> None:
+        """The request set is complete: close stdin (cat-file answers
+        until it closes), then hold git to a clean, in-time exit."""
+        assert self._proc.stdin is not None
+        try:
+            self._proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        super().finish()
+
+    def read(self, sha: str) -> bytes:
+        """The raw object ``sha`` names; anything but a readable commit
+        is a refusal."""
+        assert self._proc.stdin is not None and self._proc.stdout is not None
+        if time.monotonic() > self._deadline:
+            raise self._timed_out()
+        try:
+            self._proc.stdin.write(sha.encode("ascii") + b"\n")
+            self._proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise GateError(
+                "cannot scan the commits for credentials: git cat-file "
+                "stopped answering") from exc
+        header = self._read_exactly_line()
+        parts = header.split()
+        if len(parts) < 3 or parts[1] != b"commit":
+            raise GateError(
+                f"cannot scan commit {sha[:12]} for credentials: git cat-file "
+                f"answered {header.decode('utf-8', 'replace')!r}")
+        try:
+            size = int(parts[2])
+        except ValueError:
+            raise GateError(
+                f"cannot scan commit {sha[:12]} for credentials: unreadable "
+                "cat-file header") from None
+        body = self._read_exactly(size)
+        self._read_exactly(1)  # the newline git prints after an object
+        return body
+
+    def _read_exactly_line(self) -> bytes:
+        assert self._proc.stdout is not None
+        line = self._proc.stdout.readline()
+        if not line.endswith(b"\n"):
+            if time.monotonic() > self._deadline:
+                raise self._timed_out()
+            raise GateError(
+                "cannot scan the commits for credentials: the git cat-file "
+                "stream ended early — the range was not scanned to its end")
+        return line[:-1]
+
+
+class _DiffReader:
+    """The streaming twin of :func:`factory.gates._parse_unified_diff`:
+    the same state machine, fed one line at a time.
+
+    ``tests/test_f121.py`` pins the two against each other over the
+    whole F-33 corpus and over real git output. It is fed the stream's
+    physical lines: a line ends only at a newline, so a line carrying
+    another line-break character is read whole.
+    """
+
+    def __init__(self) -> None:
+        self._path: str | None = None
+        self._pending_old: str | None = None
+        self._in_hunk = False
+        self._old_no = 0
+        self._new_no = 0
+
+    def feed(self, line: str) -> "tuple[str, str, int, str] | None":
+        """``("+" | "-", path, line number, text)`` when ``line`` is an
+        added or a removed line of the diff, else None."""
+        if line.startswith("diff --git "):
+            self._path = self._pending_old = None
+            self._in_hunk = False
+            return None
+        if not self._in_hunk and self._path is None and line.startswith("--- "):
+            old = _diff_path(line[4:], "a")
+            if old is not None:
+                self._pending_old = old
+            return None
+        if not self._in_hunk and self._path is None and line.startswith("+++ "):
+            new = _diff_path(line[4:], "b")
+            self._path = new if new is not None else self._pending_old
+            return None
+        hunk = _HUNK.match(line)
+        if hunk:
+            self._old_no, self._new_no = int(hunk.group(1)), int(hunk.group(2))
+            self._in_hunk = True
+            return None
+        if not self._in_hunk or self._path is None:
+            return None
+        if line.startswith(" "):
+            self._old_no += 1
+            self._new_no += 1
+            return None
+        if line[:1] not in ("+", "-"):
+            return None
+        if line.startswith("+"):
+            event = ("+", self._path, self._new_no, line[1:])
+            self._new_no += 1
+        else:
+            event = ("-", self._path, self._old_no, line[1:])
+            self._old_no += 1
+        return event
+
+
+def _diff_events(lines: Iterable[str]) -> Iterator["tuple[str, str, int, str]"]:
+    """:class:`_DiffReader` over an iterable of diff lines (no trailing
+    newlines) — the form the parser-parity test drives."""
+    reader = _DiffReader()
+    for line in lines:
+        event = reader.feed(line)
+        if event is not None:
+            yield event
+
+
+@dataclass(frozen=True)
+class _Hit:
+    """One credential-shaped line the scan found: where it is, which shape
+    matched, and the matched text (for the base lookup — never printed).
+    ``key`` identifies the whole line (a digest), for the move rule;
+    ``reading`` identifies the reading that held the shape, for the
+    lines the net diff already reports (:func:`net_credential_lines`)."""
+
+    sha: str
+    path: str | None  # None: the commit's message
+    line: int
+    shape: str
+    match: str
+    key: bytes = b""
+    reading: bytes = b""
+
+
+class _Lines:
+    """The credential-shaped lines of ONE diff — a commit against one of
+    its parents — read piece by piece.
+
+    An added credential-shaped line is the commit's own addition unless
+    the same diff removes the identical line: that is a MOVE (the line
+    was already in the parent's file), which publishes nothing new. The
+    two halves of a move can arrive in either order (a line moved to an
+    earlier hunk is added before its removal is seen), so the pairing
+    waits for the whole diff. Lines are paired by digest: a long line is
+    never held whole, so its text cannot be the key.
+
+    A line longer than one read piece arrives in several calls. Its
+    first piece settles kind, path and number (it carries the prefix);
+    every piece is matched on its own with the tail of the piece before
+    it (:data:`_OVERLAP`), so a shape that straddles a piece boundary is
+    still seen and memory stays at one piece. A long line that is not
+    an added or removed line (a header — it would take a path of a
+    megabyte) carries nothing: its pieces are dropped. Each piece's text
+    is read as the net-diff sentinel reads a line (:func:`_credential_hit`:
+    the text as it is, then its NUL-free reading,
+    :func:`_line_readings`), so a credential in a NUL-paired encoding is
+    seen in a long line as in a short one.
+    """
+
+    def __init__(self, sha: str) -> None:
+        self._sha = sha
+        self._added: list[_Hit] = []
+        self._removed: Counter[bytes] = Counter()
+        self._reset()
+
+    def _reset(self) -> None:
+        self._digest = hashlib.blake2b(digest_size=16)
+        self._place: "tuple[str, str, int] | None" = None
+        self._hit: "tuple[str, str] | None" = None
+        self._reading = b""
+        self._tail = b""
+        self._drop = False  # inside a long line that carries nothing
+
+    def _close(self) -> None:
+        """The open line, if any, is complete: judge it."""
+        if self._place is None:
+            return
+        kind, path, no = self._place
+        if self._hit is not None:
+            if kind == "+":
+                if len(self._added) >= CREDENTIAL_SCAN_REFUSAL_HITS:
+                    raise _too_many(f"commit {self._sha[:12]} adds")
+                self._added.append(_Hit(self._sha, path, no, *self._hit,
+                                        self._digest.digest(), self._reading))
+            elif sum(self._removed.values()) < CREDENTIAL_SCAN_REFUSAL_HITS:
+                # Past the threshold a removed line stops counting, which
+                # can only leave an added line unpaired: a finding, the
+                # safe side.
+                self._removed[self._digest.digest()] += 1
+        self._reset()
+
+    def feed(self, reader: _DiffReader, raw: bytes, final: bool) -> None:
+        """One piece of a diff line (``raw`` includes a leading line's
+        ``+``/``-`` prefix; the stream has already taken the newline)."""
+        if self._drop:
+            if final:
+                self._drop = False
+            return
+        if self._place is None:
+            text = raw.decode("utf-8", "replace")
+            event = reader.feed(text)
+            if event is None:
+                self._drop = not final
+                return
+            kind, path, no, _first = event
+            self._place = (kind, path, no)
+            self._digest.update(memoryview(raw)[1:])
+            body = text[1:]
+        else:
+            body = (self._tail + raw).decode("utf-8", "replace")
+            self._digest.update(raw)
+        if final:
+            # A line ends as the net diff's lines end: one trailing ``\r``
+            # of a CRLF file's line is not part of it (``_diff_lines``).
+            body = _diff_lines(body + "\n")[0]
+        if self._hit is None:
+            hit = _credential_hit(body)
+            if hit is not None:
+                self._hit, self._reading = hit[:2], _reading_key(hit[2])
+        self._tail = raw[-_OVERLAP:]
+        if final:
+            self._close()
+
+    def own_additions(self) -> list[_Hit]:
+        """The added credential-shaped lines no identical removed line
+        in this diff pairs with."""
+        self._close()  # a diff that ends inside a line (no final newline)
+        own: list[_Hit] = []
+        for hit in self._added:
+            if self._removed[hit.key]:
+                self._removed[hit.key] -= 1
+            else:
+                own.append(hit)
+        return own
+
+
+def _split_commit(body: bytes) -> "tuple[list[str], str]":
+    """A raw commit object: its distinct parents and its message (decoded
+    with replacement — a message is attacker-controlled bytes)."""
+    head, sep, message = body.partition(b"\n\n")
+    if not sep:
+        raise GateError("cannot scan the commits for credentials: a commit "
+                        "object holds no message")
+    parents: list[str] = []
+    for line in head.split(b"\n"):
+        if line.startswith(b"parent "):
+            parent = line[len("parent "):].decode("ascii", "replace")
+            if _SHA_RE.fullmatch(parent) and parent not in parents:
+                parents.append(parent)
+    return parents, message.decode("utf-8", "replace")
+
+
+def _commit_diffs(repo: Path, shas: Sequence[str], deadline: float
+                  ) -> Iterator["tuple[str, bytes, bool]"]:
+    """``(commit sha, piece, final)`` for every linear commit's diff
+    against its own parent (a root commit's whole tree), through ONE
+    process. The pieces are :meth:`_GitStream.raw_pieces` of the diff.
+
+    ``git diff-tree --stdin`` answers each commit with its sha on a line
+    of its own, then the diff; a commit with an empty diff answers
+    nothing at all. Every diff line starts with a prefix git adds, so a
+    bare sha on a line of its own is a commit boundary (the last piece
+    of a long line carries no prefix, so only a piece that STARTS a line
+    can be one) — and it must be a commit the scan asked for.
+    """
+    request = "".join(sha + "\n" for sha in shas).encode("ascii")
+    expected = iter(shas)
+    wanted = next(expected, None)
+    current: str | None = None
+    open_line = False  # the piece before did not end its line
+    with _GitStream(repo, ("diff-tree", "--stdin", *_TREE_DIFF, "--root"),
+                    deadline=deadline, what="diff-tree", stdin=request) as stream:
+        for raw, final in stream.raw_pieces():
+            starts_line, open_line = not open_line, not final
+            # Only a sha that is a whole line can be a boundary: the last
+            # piece of a long line carries no prefix and can be anything,
+            # forty hex characters included.
+            if (starts_line and final and len(raw) <= 64
+                    and _SHA_RE.fullmatch(raw.decode("ascii", "replace"))):
+                line = raw.decode("ascii")
+                while wanted is not None and wanted != line:
+                    wanted = next(expected, None)  # a commit with an empty diff
+                if wanted is None:
+                    raise GateError(
+                        "cannot scan the commits for credentials: git diff-tree "
+                        "answered with a commit outside the range")
+                current, wanted = line, next(expected, None)
+                continue
+            if current is None:
+                raise GateError(
+                    "cannot scan the commits for credentials: git diff-tree "
+                    "answered with diff lines before any commit")
+            yield current, raw, final
+        stream.finish()
+
+
+def _scan_against(repo: Path, sha: str, parent: str, deadline: float) -> _Lines:
+    """One merge commit's credential-shaped lines against one parent."""
+    lines = _Lines(sha)
+    reader = _DiffReader()
+    with _GitStream(repo, ("diff-tree", *_TREE_DIFF, parent, sha),
+                    deadline=deadline, what="diff-tree") as stream:
+        for raw, final in stream.raw_pieces():
+            lines.feed(reader, raw, final)  # a two-tree diff has no commit line
+        stream.finish()
+    return lines
+
+
+def _merge_additions(per_parent: list[list[_Hit]]) -> list[_Hit]:
+    """What a merge commit added ITSELF: a line present in the commit and
+    in none of its parents is added against every parent; a line that
+    came from one parent is added against the other only."""
+    own = per_parent[0]
+    for other in per_parent[1:]:
+        pool = Counter((hit.path, hit.key) for hit in other)
+        kept: list[_Hit] = []
+        for hit in own:
+            key = (hit.path, hit.key)
+            if pool[key]:
+                pool[key] -= 1
+                kept.append(hit)
+        own = kept
+    return own
+
+
+def _in_base(repo: Path, base: str, needles: set[str], deadline: float) -> set[str]:
+    """Which of ``needles`` occur anywhere in the base tree — one
+    ``git grep`` over fixed strings, the patterns on stdin (a value may
+    be a real credential: it never rides a command line or a file).
+
+    Every file is read as text; no textconv or diff driver applies.
+    Exit 1 (nothing found) is an answer, not a failure. A needle that
+    itself holds a NUL cannot be a fixed string for git: it is never
+    found, so what it names is flagged.
+    """
+    if not needles:
+        return set()
+    wanted = {text.encode("utf-8") for text in needles if "\x00" not in text}
+    request = b"\n".join(sorted(wanted)) + b"\n"
+    seen: set[bytes] = set()
+    with _GitStream(repo, ("grep", "--no-textconv", "-a", "-F", "-o", "-h",
+                           "-f", "-", str(base), "--"),
+                    deadline=deadline, what="grep", stdin=request,
+                    ok_codes=(0, 1)) as stream:
+        for raw in stream.raw_lines():
+            if raw in wanted:
+                seen.add(raw)
+                if seen == wanted:
+                    break  # everything is accounted for; git is stopped on the way out
+        else:
+            stream.finish()
+    return {text for text in needles if text.encode("utf-8") in seen}
+
+
+def _finding(hit: _Hit) -> Finding:
+    """The finding for one hit: the commit, the place and the shape —
+    never the line. A PATH can itself be credential-shaped, so it goes
+    through :func:`redact_credentials` wherever it is named."""
+    if hit.path is None:
+        return Finding(
+            "credential_added",
+            f"credential-shaped string in the commit message of {hit.sha[:12]} "
+            f"(line {hit.line}; {hit.shape}); the message is not echoed here — "
+            "the push publishes every commit message in the range",
+            line=hit.line)
+    shown = redact_credentials(hit.path)
+    return Finding(
+        "credential_added",
+        f"credential-shaped string added in commit {hit.sha[:12]} at "
+        f"{shown}:{hit.line} ({hit.shape}); the line is not echoed here — "
+        "the push publishes every commit in the range, not only the net diff",
+        file=shown,
+        line=hit.line,
+    )
+
+
+def credential_commits(repo: "Path | str", base: str, head: str, *,
+                       timeout_sec: float | None = None,
+                       net_visible: "set | None" = None) -> list[Finding]:
+    """Scan every commit a push from ``base`` to ``head`` publishes for
+    credentials (F-121 AC-1).
+
+    The set is ``git rev-list base..head`` — every commit reachable from
+    ``head`` and not from ``base``, so a merged side branch's commits and
+    an orphan root merged in are in it. For each commit this reads the
+    lines added against its own parent (a root commit's whole tree; a
+    merge's lines against each parent, kept when added against them all)
+    and the commit message. A line is read as the net-diff sentinel reads
+    one (:func:`_credential_hit`: the line as it is and with its NUL
+    characters removed, so a NUL-paired encoding reads as its characters —
+    :func:`_line_readings`) through :func:`_credential_match`, the ONE
+    shape list, with the env-read exemption the net-diff sentinel applies.
+
+    What does not flag, and why:
+
+    - A credential-shaped string already in the base tree (any of the
+        value-bearing shapes; see :data:`_BASE_EXEMPT_SHAPES`). Base is on
+        the remote: publishing the same value again publishes nothing
+        new. This is what keeps a branch quiet when it moves, re-adds or
+        copies a fixture line the base already holds.
+    - A line the same diff also removes (a move). It was in the parent's
+        file, so the commit that introduced it — in this range or in base
+        — already answered for it.
+
+    Findings are ``credential_added``, naming the commit (short sha), the
+    path and the line with the shape, never the line itself. Where L0
+    runs this scan beside the net-diff sentinel, ``net_visible``
+    (:func:`net_credential_lines`) names the lines that sentinel already
+    reports and this scan reports only the rest: one line, one finding.
+
+    Fail closed: a git that cannot run, a range git cannot list, an
+    object that cannot be read, a stream that ends early, stalls or
+    exceeds the timeout, is a :class:`~factory.gates.GateError` — never an
+    empty list. An empty list means every commit was read to its end.
+
+    Bounded: one process streams every commit object, one streams every
+    linear commit's diff (a merge costs one per parent), and each piece
+    of each line is judged as it arrives — no line, however long (every
+    file is read as text, so a binary blob is one very long line), is
+    ever held whole. Memory holds the findings and about one read piece,
+    never the range's diff text. Nothing is dropped before it is judged:
+    a commit (or a range) with more than
+    :data:`CREDENTIAL_SCAN_REFUSAL_HITS` credential-shaped lines is a
+    refusal, and a range with more findings than
+    :data:`CREDENTIAL_SCAN_MAX_HITS` reports that many, the last one
+    saying how many more there are.
+
+    Every file is read as text and a line ends only at a newline (a line
+    ends as the net diff's lines end, :func:`factory.gates._diff_lines`),
+    whatever the tree holds, whatever the repo's diff config says and
+    whatever ``GIT_EXTERNAL_DIFF`` says.
+
+    Not read: a value in a compressed or base64 encoding (UTF-16 and
+    UTF-32 are read, as above), a value split over two lines (a line
+    scanner sees lines), a credential-shaped FILE NAME, and the
+    author/committer fields.
+
+    Args:
+        repo: The clone holding ``base`` and ``head``.
+        base: The commit the range grows from (the remote already has it).
+        head: The commit the push would publish.
+        timeout_sec: How long the whole scan may take (default
+            :data:`CREDENTIAL_SCAN_TIMEOUT_SEC`).
+        net_visible: ``(path, reading key)`` lines the net-diff sentinel
+            reports; a per-commit finding for one of them is left out.
+            None (the push fence) reports every finding.
+
+    Returns:
+        The ``credential_added`` findings, oldest commit first.
+
+    Raises:
+        GateError: The range could not be read to its end.
+    """
+    deadline = time.monotonic() + (
+        CREDENTIAL_SCAN_TIMEOUT_SEC if timeout_sec is None else timeout_sec)
+    repo = Path(repo)
+    try:
+        listing = git(repo, "rev-list", "--topo-order", "--reverse", f"{base}..{head}")
+    except OSError as exc:  # git itself did not run
+        raise GateError(
+            f"cannot list the commits for the credential scan in {repo}: "
+            f"{exc}") from exc
+    shas = listing.split()
+    if any(_SHA_RE.fullmatch(sha) is None for sha in shas):
+        raise GateError(
+            "cannot list the commits for the credential scan: git rev-list "
+            "answered with something that is not a commit sha")
+    if not shas:
+        return []
+
+    by_commit: dict[str, list[_Hit]] = {sha: [] for sha in shas}
+    linear: list[str] = []
+    merges: list[tuple[str, list[str]]] = []
+    judged = [0]  # message hits and own additions judged so far
+
+    def judge(hits: list[_Hit]) -> list[_Hit]:
+        """Count ``hits`` toward the refusal threshold; refuse past it."""
+        judged[0] += len(hits)
+        if judged[0] > CREDENTIAL_SCAN_REFUSAL_HITS:
+            raise _too_many("the range holds")
+        return hits
+
+    batch = _Batch(repo, deadline=deadline)
+    with batch:
+        for sha in shas:
+            parents, message = _split_commit(batch.read(sha))
+            for no, text in enumerate(message.split("\n"), start=1):
+                hit = _credential_hit(text)
+                if hit is not None:
+                    by_commit[sha].extend(judge(
+                        [_Hit(sha, None, no, hit[0], hit[1], b"", _reading_key(hit[2]))]))
+            if len(parents) > 1:
+                merges.append((sha, parents))
+            else:
+                linear.append(sha)
+        batch.finish()
+
+    if linear:
+        lines = _Lines(linear[0])
+        current = linear[0]
+        reader = _DiffReader()
+        for sha, raw, final in _commit_diffs(repo, linear, deadline):
+            if sha != current:
+                by_commit[current].extend(judge(lines.own_additions()))
+                lines, reader, current = _Lines(sha), _DiffReader(), sha
+            lines.feed(reader, raw, final)
+        by_commit[current].extend(judge(lines.own_additions()))
+
+    for sha, parents in merges:
+        by_commit[sha].extend(judge(_merge_additions(
+            [_scan_against(repo, sha, parent, deadline).own_additions()
+             for parent in parents])))
+
+    candidates = [hit for sha in shas for hit in by_commit[sha]]
+    present = _in_base(
+        repo, base,
+        {hit.match for hit in candidates if hit.shape in _BASE_EXEMPT_SHAPES},
+        deadline)
+    findings = [_finding(hit) for hit in candidates
+                if (hit.shape not in _BASE_EXEMPT_SHAPES or hit.match not in present)
+                and not (net_visible and (hit.path, hit.reading) in net_visible)]
+    if len(findings) > CREDENTIAL_SCAN_MAX_HITS:
+        more = len(findings) - CREDENTIAL_SCAN_MAX_HITS
+        findings = findings[:CREDENTIAL_SCAN_MAX_HITS]
+        findings[-1].text += f" — and {more} more in this range are not listed"
+    return findings
 
 
 def skipped_project_results(profile: dict, reason: str) -> list:

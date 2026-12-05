@@ -44,8 +44,9 @@ from typing import Sequence
 
 from factory.attribution import attribution_match, title_attribution_match
 from factory.egress import check_secrets
+from factory.gates import GateError
 from factory.runs import GIT_HARDENING
-from factory.sentinels import is_scrubbable_secret
+from factory.sentinels import credential_commits, is_scrubbable_secret
 
 BRANCH_PREFIX = "factory/"
 _BRANCH_RE = re.compile(r"^factory/[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$")
@@ -406,6 +407,61 @@ def _batch_read_line(stream, deadline: float) -> bytes:
             )
 
 
+# How many of a range's credential findings the refusal names.
+_PUSH_REFUSED_SHOWN = 5
+
+
+def check_push_commits(
+    repo: Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    timeout_sec: float | None = None,
+) -> None:
+    """Refuse a push whose COMMITS carry a credential (F-121 AC-3).
+
+    :func:`check_push_content` reads every object for the run's OWN
+    tokens. This reads every commit for every credential SHAPE — the
+    scan L0 runs (:func:`factory.sentinels.credential_commits`), run
+    again here so that a push made outside a round is covered too: the
+    sweep's CI fix round, the accept release, the escalation publish.
+    :func:`push_branch` calls it for every push that names its base.
+
+    The refusal names the commits and the paths, never the values: it
+    travels into escalation notes the owner reads.
+
+    Fail closed: a range that cannot be read to its end is a refusal —
+    an unreadable range is never a clean one.
+
+    Args:
+        repo: The clone holding ``base_sha`` and ``head_sha``.
+        base_sha: The commit the published range grows from.
+        head_sha: The commit the push publishes.
+        timeout_sec: How long the scan may take (default
+            :data:`NET_TIMEOUT_SEC`, read at call time).
+
+    Raises:
+        PushRefused: A commit in ``base_sha..head_sha`` carries a
+            credential-shaped string, or the range could not be read.
+    """
+    try:
+        findings = credential_commits(
+            repo, base_sha, head_sha,
+            timeout_sec=NET_TIMEOUT_SEC if timeout_sec is None else timeout_sec)
+    except GateError as exc:
+        raise PushRefused(
+            f"cannot scan the commits being published ({exc}) — nothing "
+            "was pushed") from exc
+    if findings:
+        shown = "; ".join(finding.text for finding in findings[:_PUSH_REFUSED_SHOWN])
+        more = len(findings) - _PUSH_REFUSED_SHOWN
+        raise PushRefused(
+            f"refusing to push: {shown}"
+            + (f"; and {more} more" if more > 0 else "")
+            + " — nothing was pushed"
+        )
+
+
 class PublishError(Exception):
     """git push or gh failed."""
 
@@ -536,6 +592,7 @@ def push_branch(
     created: set[str] | frozenset[str],
     default_branch: str,
     lease_sha: str | None = None,
+    base_sha: str | None = None,
 ) -> None:
     """Push the validated commit, and nothing else, to the remote URL.
 
@@ -555,10 +612,17 @@ def push_branch(
             exactly ``lease_sha`` (``--force-with-lease``) — a concurrent
             push between the owner's acceptance and the release refuses
             instead of overwriting it.
+        base_sha: The commit the published range grows from. When set,
+            the credential check over every commit the push publishes
+            runs here, right before the push (:func:`check_push_commits`,
+            F-121 AC-3). The orchestrator names it on every push; a
+            caller that leaves it out publishes unscanned.
 
     Raises:
         PushRefused: See :func:`check_branch`, or ``sha`` isn't a full
-            object name; raised before git runs.
+            object name; raised before git runs. Also the commit fence
+            (:func:`check_push_commits`): a published commit carries a
+            credential, or the range could not be read — nothing pushed.
         PublishError: The push failed (including a lease mismatch — the
             remote moved), or the remote ref did not read back as exactly
             ``sha`` (the publish is unconfirmed and no PR may be opened
@@ -577,6 +641,11 @@ def push_branch(
             f"refusing to push {branch!r}: the lease must be a full sha, "
             f"got {lease_sha!r}"
         )
+    if base_sha is not None:
+        # F-121 AC-3: the last gate before any push. L0 runs the same
+        # scan on every round; this covers the pushes that happen
+        # without one behind them, and holds on its own if L0 missed it.
+        check_push_commits(repo, base_sha, sha)
     if lease_sha is not None:
         # F-75: a leased push (a CI fix round's update, or the accept
         # release) REFUSES before any git push when the remote ref no
