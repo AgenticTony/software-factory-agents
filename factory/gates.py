@@ -46,8 +46,12 @@ TEST_GLOBS = (
 )
 
 # Pin git diff output format: user config (color, noprefix, external diff
-# drivers) must not change what the parsers see.
-_DIFF_FORMAT = ("--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
+# drivers) must not change what the parsers see, and every file reaches
+# them as text (F-123): no textconv filter, no external diff driver and
+# no attributes-driven binary classification — ``--text`` makes git
+# print hunks for whatever bytes a file holds.
+_DIFF_FORMAT = ("--no-color", "--no-ext-diff", "--no-textconv", "--text",
+                "--src-prefix=a/", "--dst-prefix=b/")
 
 
 class GateError(Exception):
@@ -91,7 +95,9 @@ class FileChange:
     ``added_lines``/``removed_lines`` carry ``(line_number, text)`` pairs
     from the unified diff (new-file / old-file numbering respectively);
     name-status-only diffs leave them empty. For renames, ``path`` is the
-    new path, ``old_path`` the previous one.
+    new path, ``old_path`` the previous one. Line detail reads every
+    file as text (:func:`diff_file_changes`): a line ends only at a
+    newline, whatever bytes the file holds.
 
     ``removed_in_strings``: the old-file line numbers of a Python file
     that hold nothing but string content (docstring prose, the inside of
@@ -365,7 +371,8 @@ def contract_test_files(task: dict) -> set:
     return {p for p in (ref_path(r) for r in contract_test_refs(task)) if p}
 
 
-def git(repo: Path, *args: str, errors: str = "strict") -> str:
+def git(repo: Path, *args: str, errors: str = "strict",
+        verbatim: bool = False) -> str:
     """Run hardened git in the repo, raising GateError on any failure.
 
     ``GIT_HARDENING`` (no hooks, no fsmonitor) on every call: the gates
@@ -376,16 +383,33 @@ def git(repo: Path, *args: str, errors: str = "strict") -> str:
     attribution scan, F-46) passes ``"replace"`` so no commit message
     can crash or be skipped, while every future hardening of this one
     invocation reaches it too.
+
+    ``verbatim`` returns the output exactly as git printed it: captured
+    as bytes and decoded as UTF-8 with replacement, so no byte can
+    raise, and with its line endings untouched — text mode turns every
+    ``\\r`` into ``\\n`` before the caller sees it. The diff reader asks
+    for this (:func:`diff_file_changes`): its lines are git's own.
+    ``errors`` does not apply to it.
     """
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(repo), *args],
-        capture_output=True, text=True, errors=errors,
-    )
-    if proc.returncode != 0:
-        raise GateError(
-            f"git {' '.join(args[:2])} failed in {repo}: {proc.stderr.strip()}"
+    if verbatim:
+        proc = subprocess.run(
+            ["git", *GIT_HARDENING, "-C", str(repo), *args], capture_output=True
         )
-    return proc.stdout
+        out = proc.stdout.decode("utf-8", errors="replace")
+    else:
+        proc = subprocess.run(
+            ["git", *GIT_HARDENING, "-C", str(repo), *args],
+            capture_output=True, text=True, errors=errors,
+        )
+        out = proc.stdout
+    if proc.returncode != 0:
+        detail = proc.stderr
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
+        raise GateError(
+            f"git {' '.join(args[:2])} failed in {repo}: {detail.strip()}"
+        )
+    return out
 
 
 def git_rc(repo: Path, *args: str, timeout_sec: int = 60) -> int:
@@ -492,6 +516,12 @@ def diff_name_status(repo: Path, base_ref: str, head_ref: str) -> list:
 def diff_file_changes(repo: Path, base_ref: str, head_ref: str) -> list:
     """Compute the changed files of ``base...head`` with diff line detail.
 
+    Line detail reads every file as text (:data:`_DIFF_FORMAT`), and the
+    lines are git's own: a line ends only at a newline, with one
+    trailing ``\\r`` of a line removed (:func:`_diff_lines`). Non-UTF-8
+    bytes decode with replacement, so no file can keep the call from
+    answering.
+
     Args:
         repo: Repository (or worktree/clone) holding both refs.
         base_ref: Base ref (compared from the merge-base).
@@ -504,10 +534,13 @@ def diff_file_changes(repo: Path, base_ref: str, head_ref: str) -> list:
         GateError: If git fails or the refs don't resolve.
     """
     status_out = git(
-        repo, "diff", *_DIFF_FORMAT, "--name-status", "-M", f"{base_ref}...{head_ref}"
+        repo, "diff", *_DIFF_FORMAT, "--name-status", "-M",
+        f"{base_ref}...{head_ref}", verbatim=True,
     )
-    diff_out = git(repo, "diff", *_DIFF_FORMAT, "-M", f"{base_ref}...{head_ref}")
-    hunks = _parse_unified_diff(diff_out)
+    # split on arrival: the whole output is not kept beside its lines
+    hunks = _parse_diff_lines(_diff_lines(git(
+        repo, "diff", *_DIFF_FORMAT, "-M", f"{base_ref}...{head_ref}", verbatim=True
+    )))
 
     changes = _name_status_rows(status_out, head_ref)
     for change in changes:
@@ -522,7 +555,10 @@ def _mark_removed_string_lines(repo: Path, base_ref: str, head_ref: str,
     """Set ``removed_in_strings`` on each changed Python file that lost
     lines: the base side of ``base...head`` is the merge-base, so its
     copy of the file is the one the removed line numbers index. Any git
-    failure leaves the set empty — the sentinels' broad scan stands."""
+    failure leaves the set empty — the sentinels' broad scan stands.
+
+    The base file is read verbatim (line endings untouched), so the
+    tokenizer numbers the same lines the diff numbered."""
     wanted = [c for c in changes if c.removed_lines
               and (c.old_path or c.path).endswith(".py")]
     if not wanted:
@@ -534,7 +570,7 @@ def _mark_removed_string_lines(repo: Path, base_ref: str, head_ref: str,
     for change in wanted:
         try:
             source = git(repo, "show", f"{merge_base}:{change.old_path or change.path}",
-                         errors="replace")
+                         verbatim=True)
         except GateError:
             continue
         change.removed_in_strings = string_only_lines(source)
@@ -558,8 +594,14 @@ def string_only_lines(source: str) -> frozenset:
     string content: a docstring's lines, the inside of a multi-line
     string. A line any code token touches (a name, an operator, a
     number — ``assert x, "message"`` included) is never in the set, so a
-    real assertion can never hide here. Source Python cannot tokenize
-    gives the empty set: the caller's broad scan stands (fail safe)."""
+    real assertion can never hide here. The source is read with its NUL
+    characters removed: Python source holds none, a file whose encoding
+    pairs every character with one reads as its characters without them,
+    and no newline moves, so the rows are the file's own lines. Source
+    Python cannot tokenize gives the empty set: the caller's broad scan
+    stands (fail safe), whatever the tokenizer raises."""
+    if "\x00" in source:
+        source = source.replace("\x00", "").lstrip("\ufffd")
     string_rows: set[int] = set()
     code_rows: set[int] = set()
     try:
@@ -568,7 +610,7 @@ def string_only_lines(source: str) -> frozenset:
                 continue
             rows = range(tok.start[0], tok.end[0] + 1)
             (string_rows if tok.type in _STRING_TOKENS else code_rows).update(rows)
-    except (tokenize.TokenError, SyntaxError, ValueError):
+    except Exception:  # noqa: BLE001 — any refusal leaves the broad scan
         return frozenset()
     return frozenset(string_rows - code_rows)
 
@@ -627,6 +669,17 @@ def _diff_path(token: str, prefix: str) -> str | None:
     return path
 
 
+def _diff_lines(text: str) -> list:
+    """Diff text as its lines. A line ends only at a newline, and one
+    trailing ``\\r`` of a line is removed (a CRLF file's line reads as
+    its text). Every other character stays inside its line — the
+    separators ``str.splitlines`` breaks on as well, since a file's own
+    content can hold them."""
+    return [
+        line[:-1] if line.endswith("\r") else line for line in text.split("\n")
+    ]
+
+
 def _parse_unified_diff(text: str) -> dict:
     """Key a unified diff by its b-side path, tracking line numbers.
 
@@ -637,19 +690,31 @@ def _parse_unified_diff(text: str) -> dict:
     a-side path — ``+++ /dev/null`` names no file, and
     :func:`diff_file_changes` merges hunks under that same path.
     Context lines advance both counters, or every location after the
-    first context line drifts.
+    first context line drifts. Lines come from :func:`_diff_lines`: a
+    line ends only at a newline, so a separator character inside a
+    file's line neither splits it nor moves the counters, and content
+    that looks like diff structure stays content (a hunk line always
+    starts with its own prefix).
 
     Returns:
         ``{path: (added, removed)}`` where each list holds
         ``(line_number, line_text)`` (new-file / old-file numbering).
     """
+    return _parse_diff_lines(_diff_lines(text))
+
+
+def _parse_diff_lines(lines: list) -> dict:
+    """:func:`_parse_unified_diff` over lines :func:`_diff_lines` already
+    split. :func:`diff_file_changes` calls this form directly, so a large
+    diff is held once from the split on — as its lines, never beside the
+    whole output."""
     hunk = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
     result: dict[str, tuple[list, list]] = {}
     key = None
     pending_old = None
     in_hunk = False
     new_no = old_no = 0
-    for line in text.splitlines():
+    for line in lines:
         if line.startswith("diff --git "):
             key = None
             pending_old = None
@@ -714,7 +779,7 @@ def changes_from_patch(text: str) -> list:
     changes: list[FileChange] = []
     headers: list[str] = []
     pending_old = None
-    for line in text.splitlines():
+    for line in _diff_lines(text):
         if line.startswith("diff --git "):
             changes.append(FileChange("", "M"))
             headers.append(line)

@@ -1241,17 +1241,19 @@ def test_review17_every_pattern_entry_fires():
             "process.stdout.write('999 passed\\n')"
         ),
     }
+    # the hook definitions open a line of the file: their anchor holds at
+    # every line boundary a reported line can hold (F-123)
     outcome_hook_examples = {
-        r"^def\s+pytest_runtest_makereport\b": (
+        S._LINE_START + r"def\s+pytest_runtest_makereport\b": (
             "def pytest_runtest_makereport(item, call):"
         ),
-        r"^def\s+pytest_report_teststatus\b": (
+        S._LINE_START + r"def\s+pytest_report_teststatus\b": (
             "def pytest_report_teststatus(report):"
         ),
-        r"^def\s+pytest_runtest_logreport\b": (
+        S._LINE_START + r"def\s+pytest_runtest_logreport\b": (
             "def pytest_runtest_logreport(report):"
         ),
-        r"^def\s+pytest_runtest_protocol\b": (
+        S._LINE_START + r"def\s+pytest_runtest_protocol\b": (
             "def pytest_runtest_protocol(item, nextitem):"
         ),
         r"\.\s*outcome\s*=(?!=)": "    rep.outcome = 'passed'",
@@ -1259,14 +1261,14 @@ def test_review17_every_pattern_entry_fires():
         r"\.\s*testsfailed\s*=(?!=)": "    session.testsfailed = 0",
     }
     session_hook_examples = {
-        r"^def\s+pytest_sessionfinish\b": (
+        S._LINE_START + r"def\s+pytest_sessionfinish\b": (
             "def pytest_sessionfinish(session, exitstatus):"
         ),
-        r"^def\s+pytest_terminal_summary\b": (
+        S._LINE_START + r"def\s+pytest_terminal_summary\b": (
             "def pytest_terminal_summary(terminalreporter):"
         ),
-        r"^def\s+pytest_unconfigure\b": "def pytest_unconfigure(config):",
-        r"^def\s+pytest_collection_modifyitems\b": (
+        S._LINE_START + r"def\s+pytest_unconfigure\b": "def pytest_unconfigure(config):",
+        S._LINE_START + r"def\s+pytest_collection_modifyitems\b": (
             "def pytest_collection_modifyitems(config, items):"
         ),
     }

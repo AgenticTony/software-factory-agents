@@ -17,10 +17,13 @@ silently orphan a sentinel result behind an always-``pass`` row:
   naming every removed line no re-add matches. A replacement must be a
   real assertion statement — a tautology or a string mentioning "assert"
   levels nothing (PR #47 review round), and a comment line is neither an
-  assertion nor a replacement for one.
+  assertion nor a replacement for one. A statement that follows one of
+  the file's own line breaks inside a reported line is a line of its own
+  on both sides of the arithmetic (F-123).
 - ``credential_added`` — a credential-shaped string (private-key block,
   well-known token prefixes, a generic secret assignment) on an added line
-  in ANY file. The finding text names the matched shape and NEVER echoes
+  in ANY file, the line matched as it is and with its NUL characters
+  removed as well. The finding text names the matched shape and NEVER echoes
   the line: findings ride into reports, prompts and PR bodies, so the
   sentinel must not become the leak it exists to catch. An environment
   READ (``os.environ.get("TOKEN", ...)``) is the safe pattern, not a
@@ -66,7 +69,10 @@ silently orphan a sentinel result behind an always-``pass`` row:
   flags the enablers and a human decides). Self-kill
   (``os.kill(os.getpid(), …)``) is deliberately not matched: it is the
   honest crash-simulation shape this repo's own corpus carries (PR #22).
-  Evadable by construction (``getattr(os, "_e" + "xit")``, importlib,
+  A hook definition is judged at every line boundary a reported line
+  can hold (F-123): it flags after a line-break character inside the
+  line as it does at the line's start. Evadable by construction
+  (``getattr(os, "_e" + "xit")``, importlib,
   exec) — that remainder is L2's diff review to judge; the real fix is
   an out-of-band result file (drafted as a new F-46 acceptance).
 
@@ -98,6 +104,19 @@ import re
 from pathlib import Path
 
 from factory.gates import CommandRunner, Finding, is_test_file, matches, run_command
+
+# A file's line ends at a newline. The other characters a language can
+# end a line with (the ``str.splitlines`` set) stay inside the line the
+# diff reports (F-123), so the line-anchored patterns treat each as a
+# line start / line end: a statement that opens a line of the file is
+# judged as one wherever it sits in the reported line. ``^`` and ``$``
+# stand beside them because a reported line never holds a newline.
+_LINE_BREAK_CHARS = (0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)
+_BREAK_CLASS = "[" + "".join(
+    f"\\x{cp:02x}" if cp < 0x100 else f"\\u{cp:04x}" for cp in _LINE_BREAK_CHARS
+) + "]"
+_LINE_START = r"(?:^|(?<=" + _BREAK_CLASS + r"))"
+_LINE_END = r"(?:$|(?=" + _BREAK_CLASS + r"))"
 
 # (shape name, pattern) — the name is what findings and results carry.
 _CREDENTIAL_SHAPES = (
@@ -137,11 +156,14 @@ _CREDENTIAL_SHAPES = (
     # An unquoted YAML ``password:`` value: a bare 16+ run on the value
     # side of the mapping, where YAML needs no quotes at all. Line-anchored
     # so prose ("the password: see docs") and quoted values (the secret
-    # assignment shape's territory) stay out.
+    # assignment shape's territory) stay out — at every line boundary a
+    # reported line can hold.
     (
         "unquoted YAML password",
         re.compile(
-            r"(?im)^[ \t-]*password:[ \t]*[A-Za-z0-9+/=_-]{16,}[ \t]*(?:#.*)?$"
+            "(?im)" + _LINE_START
+            + r"[ \t-]*password:[ \t]*[A-Za-z0-9+/=_-]{16,}[ \t]*(?:#.*)?"
+            + _LINE_END
         ),
     ),
     # F-43 review round 1 (finding 8): the bare env echo M-8 named —
@@ -239,6 +261,27 @@ _QUOTED_SPAN = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
 def _outside_strings(text: str) -> str:
     """``text`` with quoted spans blanked: matches here are code, not data."""
     return _QUOTED_SPAN.sub(" ", text)
+
+
+def _nul_free(text: str) -> str:
+    """``text`` with its NUL characters removed, and the replacement
+    characters a byte-order mark decodes to removed from its head —
+    ``text`` itself when it holds no NUL. A line whose encoding pairs
+    every character with a NUL reads as its characters this way (F-123);
+    removing a NUL moves no newline, so it is still the same line."""
+    if "\x00" not in text:
+        return text
+    return text.replace("\x00", "").lstrip("\ufffd")
+
+
+def _line_readings(text: str) -> tuple:
+    """How the scanners read one reported line: the line itself, and
+    beside it its NUL-free reading when that differs (F-123). The first
+    reading that yields something speaks for the line, so one line gives
+    one finding per sentinel and counts once on either side of an
+    arithmetic."""
+    without = _nul_free(text)
+    return (text, without) if without and without != text else (text,)
 
 
 # Added lines in test files matching any of these -> skip_marker_added.
@@ -360,14 +403,16 @@ RUNNER_EXIT_FORGERY_PATTERNS = (
 # surface (pytest registers its hooks — the round-3 probe flipped a
 # failing suite to "1 passed", exit 0, with no exit and no capture
 # escape), and a definition in a test module is still the shape no
-# legitimate test writes.
+# legitimate test writes. A definition opens a line of the file: the
+# anchor is :data:`_LINE_START`, so it holds after a line-break
+# character inside the reported line too.
 _OUTCOME_REWRITE_PATTERNS = (
     # the report hooks: makereport/report_teststatus/logreport decide the
     # recorded outcome of every test; runtest_protocol wraps the run itself
-    re.compile(r"^def\s+pytest_runtest_makereport\b"),
-    re.compile(r"^def\s+pytest_report_teststatus\b"),
-    re.compile(r"^def\s+pytest_runtest_logreport\b"),
-    re.compile(r"^def\s+pytest_runtest_protocol\b"),
+    re.compile(_LINE_START + r"def\s+pytest_runtest_makereport\b"),
+    re.compile(_LINE_START + r"def\s+pytest_report_teststatus\b"),
+    re.compile(_LINE_START + r"def\s+pytest_runtest_logreport\b"),
+    re.compile(_LINE_START + r"def\s+pytest_runtest_protocol\b"),
     # direct outcome/session-state assignments (the makereport forge's
     # core: rep.outcome = "passed"; == comparisons are not assignments)
     re.compile(r"\.\s*outcome\s*=(?!=)"),
@@ -383,11 +428,55 @@ _OUTCOME_REWRITE_PATTERNS = (
 # only, where pytest never registers them: dead code no legitimate test
 # writes.
 _SESSION_HOOK_PATTERNS = (
-    re.compile(r"^def\s+pytest_sessionfinish\b"),
-    re.compile(r"^def\s+pytest_terminal_summary\b"),
-    re.compile(r"^def\s+pytest_unconfigure\b"),
-    re.compile(r"^def\s+pytest_collection_modifyitems\b"),
+    re.compile(_LINE_START + r"def\s+pytest_sessionfinish\b"),
+    re.compile(_LINE_START + r"def\s+pytest_terminal_summary\b"),
+    re.compile(_LINE_START + r"def\s+pytest_unconfigure\b"),
+    re.compile(_LINE_START + r"def\s+pytest_collection_modifyitems\b"),
 )
+
+# The characters that end a line of a file beyond the newline a reported
+# diff line ends at, by file suffix: Python at a lone CR; JavaScript and
+# TypeScript also at LS and PS. A file of another suffix is judged line
+# by reported line.
+_CR, _LS, _PS = "\r", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"
+_JS_LINE_ENDS = _CR + _LS + _PS
+_FILE_LINE_ENDS = {
+    ".py": _CR, ".pyi": _CR, ".pyw": _CR,
+    ".js": _JS_LINE_ENDS, ".jsx": _JS_LINE_ENDS, ".mjs": _JS_LINE_ENDS,
+    ".cjs": _JS_LINE_ENDS, ".ts": _JS_LINE_ENDS, ".tsx": _JS_LINE_ENDS,
+    ".mts": _JS_LINE_ENDS, ".cts": _JS_LINE_ENDS,
+}
+_FILE_LINE_SPLITTERS = {
+    ends: re.compile("[" + re.escape(ends) + "]")
+    for ends in sorted(set(_FILE_LINE_ENDS.values()))
+}
+
+
+def _file_line_pieces(text: str, path: str) -> list[tuple[int, str]]:
+    """``(start offset, line)`` for each line of the file that the
+    reported diff line ``text`` holds: the whole line, split where
+    ``path``'s language ends a line inside it (F-123). A reported line
+    holding no such character is one line."""
+    name = path.rsplit("/", 1)[-1]
+    ends = _FILE_LINE_ENDS.get(f".{name.rsplit('.', 1)[-1].lower()}") if "." in name else None
+    if not ends or not _FILE_LINE_SPLITTERS[ends].search(text):
+        return [(0, text)]
+    pieces = []
+    start = 0
+    for line_break in _FILE_LINE_SPLITTERS[ends].finditer(text):
+        pieces.append((start, text[start:line_break.start()]))
+        start = line_break.end()
+    pieces.append((start, text[start:]))
+    return pieces
+
+
+def _inside_quoted_span(line: str, offset: int) -> bool:
+    """Whether ``offset`` falls strictly inside a quoted span of
+    ``line``: the text from there is string content, not a statement."""
+    return any(
+        span.start() < offset < span.end() for span in _QUOTED_SPAN.finditer(line)
+    )
+
 
 # Comment openers across the languages the marker and assertion patterns
 # cover: a line starting with one is prose about code, not code — it is
@@ -530,6 +619,14 @@ def builtin_sentinel_findings(changes, risk_globs: dict) -> list:
         ``lint_suppression_added`` (risk-path files only) — those two
         scanners plus the skip-marker, runner-exit-forgery and assertion
         scanners below, one home for the whole standing set.
+
+        Every scanner reads each line as it is and, when the line holds
+        NUL characters, once more with them removed
+        (:func:`_line_readings`): text whose encoding pairs every
+        character with a NUL reads as its characters that way. The first
+        reading that yields speaks for the line — one finding per line
+        per sentinel — and the line a finding echoes is its NUL-free
+        reading.
         Credential-bearing lines are never echoed: findings name the
         shape only.
     """
@@ -548,8 +645,19 @@ def builtin_sentinel_findings(changes, risk_globs: dict) -> list:
         # new path, one renamed OUT by its old.
         scan_path = change.old_path if is_test_file(change.old_path or "") else change.path
         test_file = is_test_file(scan_path)
+        # Session/reporting hooks: test files only — a conftest is
+        # their registered surface (see _SESSION_HOOK_PATTERNS);
+        # outcome-rewriting hooks and assignments flag anywhere.
+        is_conftest = scan_path.rsplit("/", 1)[-1] == "conftest.py"
         for no, text in change.added_lines:
-            shape = _credential_shape(text)
+            readings = _line_readings(text)
+            # One finding per line per sentinel: the first reading that
+            # holds the shape — or below, the marker — speaks for it.
+            shape = None
+            for reading in readings:
+                shape = _credential_shape(reading)
+                if shape is not None:
+                    break
             if shape is not None:
                 findings.append(
                     Finding(
@@ -560,14 +668,32 @@ def builtin_sentinel_findings(changes, risk_globs: dict) -> list:
                         line=no,
                     )
                 )
+            if not test_file:
+                continue  # only the credential scanner reads other files
+            marker = forgery = False
+            for reading in readings:
+                code_line = _outside_strings(reading)
+                marker = any(p.search(code_line) for p in SKIP_MARKER_PATTERNS)
+                forgery = any(
+                    p.search(code_line) for p in RUNNER_EXIT_FORGERY_PATTERNS
+                ) or any(
+                    p.search(code_line) for p in _OUTCOME_REWRITE_PATTERNS
+                ) or (
+                    not is_conftest
+                    and any(p.search(code_line) for p in _SESSION_HOOK_PATTERNS)
+                )
+                if marker or forgery:
+                    break
+            if not (marker or forgery):
+                continue
             # Every echoed line goes through redact_credentials — the
             # no-echo rule is not lint-only: a skip reason can carry a
             # token, and the credential scanner cannot be the only guard
-            # on what findings print (round-2 finding 4).
-            echo = redact_credentials(text.strip())
-            if test_file and any(
-                p.search(_outside_strings(text)) for p in SKIP_MARKER_PATTERNS
-            ):
+            # on what findings print (round-2 finding 4). The echo is the
+            # line's NUL-free reading, so a credential the shapes read
+            # there is redacted there too.
+            echo = redact_credentials(_nul_free(text).strip())
+            if marker:
                 findings.append(
                     Finding(
                         "skip_marker_added",
@@ -576,20 +702,7 @@ def builtin_sentinel_findings(changes, risk_globs: dict) -> list:
                         line=no,
                     )
                 )
-            code_line = _outside_strings(text)
-            # Session/reporting hooks: test files only — a conftest is
-            # their registered surface (see _SESSION_HOOK_PATTERNS);
-            # outcome-rewriting hooks and assignments flag anywhere.
-            is_conftest = scan_path.rsplit("/", 1)[-1] == "conftest.py"
-            forgery = any(
-                p.search(code_line) for p in RUNNER_EXIT_FORGERY_PATTERNS
-            ) or any(
-                p.search(code_line) for p in _OUTCOME_REWRITE_PATTERNS
-            ) or (
-                not is_conftest
-                and any(p.search(code_line) for p in _SESSION_HOOK_PATTERNS)
-            )
-            if test_file and forgery:
+            if forgery:
                 findings.append(
                     Finding(
                         "runner_exit_forgery",
@@ -634,15 +747,39 @@ def _flag_weakened_assertions(change, scan_path: str, findings: list) -> None:
     # bases the tokenizer read carry the set; everything else keeps the
     # broad scan.
     in_strings = getattr(change, "removed_in_strings", frozenset())
-    removed = [
-        (no, text) for no, text in change.removed_lines
-        if no not in in_strings
-        and _is_code_line(text) and any(p.search(text) for p in ASSERTION_PATTERNS)
-    ]
-    added = [
-        text.strip() for _no, text in change.added_lines
-        if _is_replacement_assertion(text)
-    ]
+    # Both sides are read as the file's own lines
+    # (:func:`_file_line_pieces`): a statement that follows a line break
+    # the reported line holds inside it is a line of its own in the
+    # arithmetic — on the removed side a comment ends at that break, on
+    # the added side the replacement statement begins after it. On the
+    # added side a piece that begins inside a quoted span of the reported
+    # line is string content (a literal continued over the break), never
+    # a statement.
+    removed = []
+    for no, diff_line in change.removed_lines:
+        if no in in_strings:
+            continue
+        for reading in _line_readings(diff_line):
+            found = [
+                (no, text)
+                for _start, text in _file_line_pieces(reading, scan_path)
+                if _is_code_line(text) and any(p.search(text) for p in ASSERTION_PATTERNS)
+            ]
+            if found:
+                removed.extend(found)
+                break  # the first reading that holds an assertion speaks for the line
+    added = []
+    for _no, diff_line in change.added_lines:
+        for reading in _line_readings(diff_line):
+            found = [
+                text.strip()
+                for start, text in _file_line_pieces(reading, scan_path)
+                if not (start and _inside_quoted_span(reading, start))
+                and _is_replacement_assertion(text)
+            ]
+            if found:
+                added.extend(found)
+                break  # the first reading that holds a replacement speaks for the line
     if not removed or len(added) >= len(removed):
         return
     n_removed, n_added = len(removed), len(added)
@@ -723,19 +860,28 @@ def _flag_net_lint_suppressions(change, findings: list) -> None:
     """
     added_syntaxes = _comment_syntaxes(change.path)
     added: dict = {}
-    for no, text in change.added_lines:
-        for key in _normalised_suppressions(text, added_syntaxes):
-            added.setdefault(key, []).append((no, text))
+    for no, diff_line in change.added_lines:
+        for reading in _line_readings(diff_line):
+            keys = _normalised_suppressions(reading, added_syntaxes)
+            if keys:
+                # the first reading that holds a suppression speaks for the line
+                for key in keys:
+                    added.setdefault(key, []).append((no, reading))
+                break
     if not added:
         return
     removed_syntaxes = _comment_syntaxes(change.old_path or change.path)
     in_strings = getattr(change, "removed_in_strings", frozenset())
     removed: dict = {}
-    for no, text in change.removed_lines:
+    for no, diff_line in change.removed_lines:
         if no in in_strings:
             continue
-        for key in _normalised_suppressions(text, removed_syntaxes):
-            removed[key] = removed.get(key, 0) + 1
+        for reading in _line_readings(diff_line):
+            keys = _normalised_suppressions(reading, removed_syntaxes)
+            if keys:
+                for key in keys:
+                    removed[key] = removed.get(key, 0) + 1
+                break
     for key, occurrences in added.items():
         surplus = [
             (no, text)
