@@ -420,9 +420,12 @@ def test_ac_1(tmp_path, monkeypatch):
 
     def stalling_cat_file(argv, stderr):
         if "cat-file" in argv:
-            # git's real answer, cut after 20 bytes — and git itself still running
+            # git's real answer, cut after 20 bytes — then the stream stays
+            # open and silent (GNU head exits after its count, which would
+            # end the stream instead of stalling it)
             proc = real_spawn(
-                ["/bin/sh", "-c", '"$0" "$@" | head -c 20', *argv], stderr)
+                ["/bin/sh", "-c", '"$0" "$@" | { head -c 20; sleep 120; }', *argv],
+                stderr)
             stalled_objects.append(proc)
             return proc
         return real_spawn(argv, stderr)
@@ -1127,11 +1130,19 @@ def test_the_scan_holds_one_piece_not_the_whole_line(tmp_path):
         {"message": "add a big line", "files": {"big.bin": blob}},
         {"message": "remove it again", "files": {"big.bin": None}}])])[0]
 
+    # The child's own peak. On Linux ru_maxrss keeps the high-water mark
+    # of the process that spawned it (carried across exec: here the test
+    # worker, which holds the fixture), so it reads VmHWM, which counts
+    # this process's memory alone; both are in KiB there.
     script = (
         "import resource, sys\n"
         "from factory.sentinels import credential_commits\n"
         "findings = credential_commits(sys.argv[1], sys.argv[2], sys.argv[3])\n"
-        "peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+        "if sys.platform == 'linux':\n"
+        "    status = open('/proc/self/status').read().split('VmHWM:')[1]\n"
+        "    peak = int(status.split()[0])\n"
+        "else:\n"
+        "    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
         "print(len(findings), peak)\n"
     )
     proc = subprocess.run(
