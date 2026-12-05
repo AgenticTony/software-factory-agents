@@ -573,6 +573,12 @@ paths:
     # from requeueing forever. Same precedent, protected from the day
     # they exist.
     - "tests/test_f122.py"
+    # F-123: the net-diff reader's tests judge that line detail reads
+    # every changed file as text and that a line ends only at a newline,
+    # for each of the five built-in sentinels — the ground every L0
+    # sentinel finding stands on. Same precedent, protected from the day
+    # they exist.
+    - "tests/test_f123.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

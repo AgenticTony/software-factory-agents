@@ -8376,6 +8376,82 @@
       "acceptance_hash": "f3af96120397e0964ead846d313fd3668e25a232a0feb8f51c824c295fcec916",
       "approved_at": "2026-12-03T20:38:52Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-123",
+      "title": "The net-diff reader sees every changed line",
+      "source": "BUILD-ORDER.md#f-123--the-net-diff-reader-sees-every-changed-line",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-02",
+        "F-46"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "Line detail covers every changed file as text. `diff_file_changes` reports added and removed lines for every changed file, whatever the repository's attributes say and whatever bytes the file holds. No textconv and no external diff driver applies. Non-UTF-8 output never raises: it decodes with replacement, scoped to this call, as F-46 does. A file the attributes mark binary, and a file with an early NUL, each report their added lines. A PNG and a Latin-1 text file each complete without error.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f123.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A line ends only at a newline. `_parse_unified_diff` and `changes_from_patch` split diff text only on `\\n` and strip one trailing `\\r`. Every other separator character (the full `str.splitlines` set) stays inside its line. An added line starting with each such character is reported whole, with its own line number. Line numbers after it stay correct.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f123.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "Every net-diff sentinel sees through both. For each of the five built-in sentinels, a fixture that triggers it flags in four cases: under an attributes binary mark, after an early NUL, behind each separator from AC-2, and plain (the control). An ordinary binary asset and a non-UTF-8 text file in the same branch add no findings.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f123.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "No new false positives. The F-33 corpus replays (`factory sentinels replay`, or whatever the corpus tests drive) give the same findings before and after. Any difference is listed and explained in BOOTSTRAP. The existing corpus tests stay unchanged.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f123.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 120
+      },
+      "scope": {
+        "paths": [
+          "factory/gates.py",
+          "factory/sentinels.py",
+          "tests/test_f123.py",
+          "tests/test_f44.py",
+          "tests/fixtures/f123_corpus_golden.json",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
     }
   ]
 }

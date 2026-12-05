@@ -1257,6 +1257,11 @@ Quota is classified from the provider's error status as data, not from the messa
 
 Acceptance: see `.factory/tasks.json` F-122 (AC-1 `api_status` on the session record; AC-2 `is_quota` reads the status first, text only as fallback, one classifier; AC-3 a 402 ends the run as quota, end to end; AC-4 owner records Z.ai's exact out-of-balance response).
 
+### F-123 — The net-diff reader sees every changed line
+L0's built-in sentinels judge the diff's line detail. Line detail reads every changed file as text, and a line ends only at a newline, so each changed line reaches every scanner whatever the repository's attributes say and whatever bytes the file holds. Owner-approved contract 2026-12-05.
+
+Acceptance: see `.factory/tasks.json` F-123 (AC-1 line detail covers every changed file as text; AC-2 a line ends only at a newline; AC-3 every net-diff sentinel sees through both; AC-4 no new false positives on the F-33 corpus replays).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
