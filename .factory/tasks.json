@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-04T18:54:26Z",
+  "updated_at": "2026-12-04T23:51:19Z",
   "tasks": [
     {
       "id": "F-00",
@@ -5045,7 +5045,7 @@
       "source": "BUILD-ORDER.md#f-122--a-providers-out-of-balance-error-stops-like-quota",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-59",
         "F-64"
@@ -5115,7 +5115,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "bc05996321aa2c90ff0b6fcbdf65eb32fd787e2a8c17a5f1981778afb8d54781",
+      "approved_at": "2026-12-04T23:51:19Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-60",
