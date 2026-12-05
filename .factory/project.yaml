@@ -549,6 +549,16 @@ paths:
     # orchestrator names. Same precedent, protected from the day they
     # exist.
     - "tests/test_f54.py"
+    # F-121: the per-commit credential scan's contract tests judge the
+    # evasion shapes (a credential added in one commit and removed in the
+    # next, a merged side branch, an orphan root, a commit message), the
+    # fail-closed refusals, the base rule, the L0 escalation, the push
+    # fence at every push site and the F-33 corpus replayed as real
+    # commits — the guards that keep every published commit scanned. The
+    # support module builds those git fixtures. Same precedent,
+    # protected from the day they exist.
+    - "tests/test_f121.py"
+    - "tests/_support/f121.py"
     # F-40: the toolchain contract tests judge the home fence — which
     # profile entries may open what under $HOME. They are the evidence
     # that a listed tool opens its install and nothing else, so a
