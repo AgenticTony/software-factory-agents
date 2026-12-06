@@ -911,31 +911,46 @@ def test_quote_check_counts_code_only(tmp_path: Path) -> None:
     assert not _generic_prose('throw new Error("the answer")')
 
 
-def test_peak_window_refuses_and_midrun_is_error(tmp_path: Path) -> None:
+def test_peak_window_refuses_and_midrun_is_error(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A bench run never scores the peak window as the implementer's
     failure: it refuses to start inside the window (before any spend,
     no report), and a replay the window refuses mid-run is an errored
     replay — named, the run exits non-zero — never a factory failure."""
     from datetime import datetime, timedelta, timezone
 
+    import factory.bench as bench_module
     from factory.config import DAYS, FactoryConfig, PeakWindow
 
     env = Env104(tmp_path / "peak")
     bench_add(env.factory_root, "fixture", TASK_ID)
     reports = env.factory_root / "bench" / "fixture" / "reports"
 
+    # Every clock this test reads is pinned to noon: a window ends before
+    # its end minute (23:59 is outside "00:00"-"23:59"), so a real clock
+    # in the last minute of a day, or crossing midnight, would leave it.
+    noon = datetime.now(timezone.utc).replace(
+        hour=12, minute=0, second=0, microsecond=0)
+
+    class _Noon(datetime):
+        @classmethod
+        def now(cls, tz=None):  # the pipeline's clock (bench_module.datetime)
+            return noon if tz is None else noon.astimezone(tz)
+
+    monkeypatch.setattr(bench_module, "datetime", _Noon)
+
     always = FactoryConfig(peak_window=PeakWindow(
         "UTC", tuple(DAYS), "00:00", "23:59"))
     seats = Seats("good")
     with pytest.raises(BenchError, match="inside the peak window"):
         bench_run(env.factory_root, "fixture", session_runner=seats,
-                  config=always)
+                  config=always, now=lambda: noon)
     assert seats.seats() == [], "no session may start inside the window"
     assert not reports.exists() or not any(reports.iterdir())
 
     # Mid-run: the run starts outside the window (its own clock says
-    # yesterday), the pipeline then meets it (the real clock is today).
-    today = datetime.now(timezone.utc)
+    # yesterday), the pipeline then meets it (its clock is today, noon).
+    today = noon
     window = FactoryConfig(peak_window=PeakWindow(
         "UTC", (DAYS[today.weekday()],), "00:00", "23:59"))
     out = bench_run(env.factory_root, "fixture", session_runner=Seats("good"),
