@@ -303,6 +303,20 @@
           "description": "F-96: the cap on CONCURRENT verifier sessions during one review's per-finding fan-out (default 6; sessions beyond it queue in later waves). A wall-clock shape knob, not a spend cap: every session still runs at its fixed parent-granted turn cap, and a run whose remaining wall clock cannot fund the fan-out escalates budget_exhausted rather than skipping verification."
         }
       }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modes"],
+      "description": "F-126: the project's gate rule modes. gates.modes maps a registered observable rule's id to observe or enforce; a registered rule the map omits runs in observe. A rule id the registry (factory/gatemodes.py) does not list refuses the profile at load, named, and so does a rule on the never-observable floor (the factory's safety floor: the credential, sandbox, protected-path and scope rules, the checks the owner answers, attribution and the rules that keep tests honest). Owner-approved profile security content (F-63 group gates): changing a mode needs the profile re-approved (`factory approve --profile`), so no run, session or command can promote a rule.",
+      "properties": {
+        "modes": {
+          "type": "object",
+          "description": "Rule id -> observe | enforce. An enforcing rule refuses as it always did; an observing one records what it would have refused (would_refuse, in the stored report and the trace) and changes no outcome. A mode is exactly one of the two words.",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+          "additionalProperties": { "enum": ["observe", "enforce"] }
+        }
+      }
     }
   }
 }

@@ -2,9 +2,9 @@
 
 ``approve`` (F-04), ``run`` and ``loop`` (F-10), ``status`` (F-11),
 ``tick`` (F-29), ``trace`` (F-30), ``sentinels replay`` (F-33),
-``import`` (F-12), ``toolkit vet`` (F-22) and ``doctor`` (F-66) are
-real. Every other subcommand is a stub naming the work order that
-implements it (BUILD-ORDER.md).
+``import`` (F-12), ``toolkit vet`` (F-22), ``doctor`` (F-66) and
+``gates report`` (F-126) are real. Every other subcommand is a stub
+naming the work order that implements it (BUILD-ORDER.md).
 """
 
 import argparse
@@ -52,7 +52,13 @@ from factory.runs import (
 from factory.sandbox import SandboxError
 from factory.session import SessionConfigError
 from factory.state import TaskQueue, run_lease_held
-from factory.status import StatusError, render_status, render_task_status
+from factory.status import (
+    StatusError,
+    gates_report,
+    render_gates_report,
+    render_status,
+    render_task_status,
+)
 from factory.tick import TickError, tick_steps
 from factory.toolkit import ToolkitError
 from factory.trace import TraceError, read_trace, trace_path
@@ -421,6 +427,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="project repo, for merge times and revert detection "
              "(default: the current directory)",
     )
+
+    gates = sub.add_parser(
+        "gates",
+        help="gate rule modes (F-126): a rule that observes records what "
+             "it would have refused and changes no outcome")
+    gates_sub = gates.add_subparsers(dest="gates_command", required=True)
+    gates_report_cmd = gates_sub.add_parser(
+        "report",
+        help="each observing rule's would-refuse entries beside what then "
+             "happened to that work (merged, fixed in a later round, waived "
+             "at merge, reverted, still open), and the enforce-mode "
+             "refusals the owner later overrode; reads the queue, the "
+             "stored reports, the approval ledger and git, writes nothing")
+    gates_report_cmd.add_argument(
+        "--rule", default=None, metavar="ID",
+        help="one rule's rows only (its id)")
+    gates_report_cmd.add_argument(
+        "--queue", default=".factory/tasks.json",
+        help="queue file (default: %(default)s)")
+    gates_report_cmd.add_argument(
+        "--factory-root", default=None,
+        help="factory root (default: ~/factory)")
+    gates_report_cmd.add_argument(
+        "--repo", default=None,
+        help="project repo, for merge commits, reverts and the merged "
+             "head's tree (default: the profile's repo.path)")
 
     import_cmd = sub.add_parser(
         "import", help="propose tasks.json from the planning docs (F-12)"
@@ -795,6 +827,46 @@ def _run_status(args: argparse.Namespace) -> int:
         return 1
     except KeyboardInterrupt:
         print("factory status: interrupted", file=sys.stderr)
+        return 130
+
+
+def _run_gates_report(args: argparse.Namespace) -> int:
+    """Dispatch ``factory gates report`` (F-126 AC-3). It reads only: an
+    unreadable queue exits 1 with a message, never a traceback, and so
+    does a rule id that is neither registered nor named by a stored
+    would-refuse entry (the known rules are listed)."""
+    try:
+        queue = load_tasks(args.queue)
+        root = Path(args.factory_root) if args.factory_root else FACTORY_ROOT_DEFAULT
+        # The profile next to the queue gives each rule's mode and the
+        # repository — best effort, like the status page: a profile that
+        # cannot load still renders everything else.
+        profile: dict | None = None
+        profile_path = Path(args.queue).parent / "project.yaml"
+        if profile_path.is_file():
+            try:
+                profile = load_profile(profile_path)
+            except ContractError:
+                profile = None
+        repo = args.repo
+        if repo is None and profile is not None:
+            repo = str(Path(profile["repo"]["path"]).expanduser())
+        report = gates_report(queue, factory_root=root, repo=repo, profile=profile)
+        if args.rule is not None and all(
+                block["id"] != args.rule for block in report["rules"]):
+            known = ", ".join(block["id"] for block in report["rules"]) or "none"
+            print(
+                f"factory gates report: no rule {args.rule!r} — it is neither "
+                f"registered nor named by a stored would-refuse entry "
+                f"(rules: {known})", file=sys.stderr)
+            return 1
+        print(render_gates_report(report, rule=args.rule))
+        return 0
+    except (ContractError, StatusError, KeyError, OSError) as exc:
+        print(f"factory gates report: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("factory gates report: interrupted", file=sys.stderr)
         return 130
 
 
@@ -1411,6 +1483,8 @@ def main(argv: list | None = None) -> int:
         return _run_trace(args)
     if args.command == "status":
         return _run_status(args)
+    if args.command == "gates":
+        return _run_gates_report(args)
     if args.command == "dashboard":
         return _run_dashboard(args)
     if args.command == "sentinels":

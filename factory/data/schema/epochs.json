@@ -159,11 +159,25 @@
       "migration": {
         "kind": "none",
         "note": "two optional additive fields; old attempts simply carry neither and render 'not recorded (before F-118)' where a reason would show"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-06",
+      "wo": "F-126",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "project.schema.json gains the optional gates block (gates.modes: a registered observable rule's id -> observe | enforce; a registered rule the map omits runs in observe), and gates joins the F-63 security groups — additive: a profile without it loads under exactly the pre-F-126 rules, and no existing rule is converted. At load, a gates.modes entry naming a rule the registry (factory/gatemodes.py) does not list, a never-observable rule (the factory's safety floor: credential, sandbox, protected-path and scope rules, the checks the owner answers, attribution, test integrity), or any other spelling than the two modes refuses the profile, named",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "an optional additive key: no profile needs to change, and nothing is converted to observe mode in this work order"
       },
       "fingerprint": {
         "schemas": {
           "tasks.schema.json": "e2369abacee53d948fa94ea05220fafeca99c816b13cd2d8788ca79586082865",
-          "project.schema.json": "8e9029e5f2c6894625d3ada7fa3be847117c0f92eae9b55aeb8f1e46c7f6844a"
+          "project.schema.json": "df906d769000c3805a4c8e455fa7060296604b117e73564b64176369b0fc54b4"
         },
         "functions": {
           "NON_EXECUTABLE_KINDS": "754109e838ef8dde8d170cbb6743eda5288735c39ebc908a134c4f4b93ba5b7d",

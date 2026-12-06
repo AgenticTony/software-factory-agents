@@ -91,7 +91,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
-from factory import deps
+from factory import deps, gatemodes
 from factory.attribution import attribution_match
 from factory.contract import default_protected_control, runner_config_policy
 from factory.egress import strip_control_sequences
@@ -178,6 +178,13 @@ class L0Report(GateReport):
     (verdict, first release, near-miss, declared), plus one manifest-
     level entry per manifest it could not parse — the evidence behind
     any ``new_dependency`` escalation.
+
+    ``would_refuse`` (F-126) is what the registry's OBSERVING rules would
+    have refused this diff on — one record per rule and place, unstamped.
+    It is deliberately NOT in :meth:`to_dict`: the L0 section every
+    reader sees (the verdict's readers, the fix list, the PR body) is
+    that of a run without those rules. The run takes the records off the
+    report and stores them beside the layers.
     """
 
     layer: ClassVar[str] = "L0"
@@ -186,6 +193,7 @@ class L0Report(GateReport):
     dependency_checks: list = field(default_factory=list)
     preexisting_notes: list = field(default_factory=list)
     sentinel_results: list = field(default_factory=list)
+    would_refuse: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -946,6 +954,9 @@ def run_l0(
 
     Returns:
         The ``L0Report``; verdict is ``"fail"`` iff any finding exists.
+        Its ``would_refuse`` holds what the registry's observing rules
+        would have refused (F-126) — it decides nothing and is not
+        serialized; a rule in enforce mode refuses as an ordinary finding.
 
     Raises:
         GateError: If git can't produce the diff (bad refs, git missing),
@@ -1004,6 +1015,16 @@ def run_l0(
     )
     findings.extend(builtin_findings)
     escalations = sorted(set(escalations) | set(sentinel_escalations))
+    # F-126: the registry's observable rules that are judged from the
+    # diff. An ENFORCING rule's finding joins this list and fails the
+    # gate like any other; an OBSERVING rule's record rides the report
+    # beside the list (``would_refuse``), so the verdict, the finding
+    # list and everything that reads them are exactly those of a run
+    # without the rule — the run stores the record beside the layers.
+    # One question per rule, asked in the registry (gatemodes.decide).
+    rule_findings, would_refuse = gatemodes.scan_findings(
+        profile, changes, task or {})
+    findings.extend(rule_findings)
 
     preexisting: list[str] = []
     missing = None
@@ -1151,4 +1172,5 @@ def run_l0(
         command_results=results,
         preexisting_notes=sorted(set(preexisting)),
         sentinel_results=sentinel_results,
+        would_refuse=would_refuse,
     )

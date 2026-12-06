@@ -63,6 +63,7 @@ from factory.config import (
 )
 from factory.egress import escape_approval_text, strip_control_sequences
 from factory.runs import project_component
+from factory.sentinels import redact_credentials
 from factory.state import _is_merged, park_label, unmet_dependencies
 from factory.vent import VENT_CATEGORIES, weeks_vents
 
@@ -1290,4 +1291,401 @@ def render_task_status(
     lines.append("")
     # F-43 (m-16): the rendered page is terminal-executed as well as
     # read — strip at the render seam, like the project page.
+    return strip_control_sequences("\n".join(lines))
+
+
+# ----------------------------------------------------- F-126: the gates report --
+#
+# ``factory gates report``: what the registry's OBSERVING rules would have
+# refused, beside what then happened to that work, and the enforce-mode
+# refusals the owner later overrode. Everything here reads — the queue,
+# the stored reports its attempt records link (through the lifecycle's one
+# guarded reader), the approval ledger's waivers and git's merge and
+# revert commits — and nothing writes or needs the network. Each outcome
+# is a recorded fact; whatever could not be read is said as unknown,
+# never guessed.
+
+#: What then happened to work an observing rule would have refused, as the
+#: report names it: the contract's five outcomes, in the order shown.
+WOULD_REFUSE_OUTCOMES = (
+    "merged", "fixed in a later round", "waived at merge", "reverted", "still open")
+
+#: A stored reason is text a session wrote (a diff line): shown on one
+#: line, capped.
+WOULD_REFUSE_REASON_CAP = 200
+
+#: How a short sha is shown.
+_SHA_SHOWN = 12
+
+
+def _would_refuse_shown(text: Any, cap: int = WOULD_REFUSE_REASON_CAP) -> str:
+    """A stored reason as the page shows it: credential shapes redacted,
+    every control character made visible, then capped — redact and escape
+    first, so the cap can neither leak half a credential nor split an
+    escape."""
+    shown = escape_approval_text(redact_credentials(str(text or "")))
+    if len(shown) > cap:
+        shown = shown[:cap] + f" […{len(shown) - cap} more characters]"
+    return shown
+
+
+def _report_findings(report: dict) -> "list[tuple[str, dict]]":
+    """Every finding of a stored report, with the key it sits under (a
+    built-in layer, a registered layer, the delta review)."""
+    return [
+        (key, finding)
+        for key, block in report.items()
+        if isinstance(block, dict) and isinstance(block.get("findings"), list)
+        for finding in block["findings"] if isinstance(finding, dict)
+    ]
+
+
+def _observed_silently_later(report: dict, rule_id: str,
+                             layer: Any) -> bool:
+    """Whether ``report`` — a LATER one of the same task — shows the rule
+    ran and stood quiet: the layer its record names ran, and the rule is
+    in neither that report's would-refuse records nor its findings.
+
+    False when that layer did not run (the implementer died, a round
+    stopped before it), when the rule refused again, and when the record
+    names no layer (a rule that refuses outside the layers: no report
+    proves it ran)."""
+    if not isinstance(layer, str) or not isinstance(report.get(layer), dict):
+        return False
+    if any(isinstance(record, dict) and record.get("rule") == rule_id
+           for record in report.get("would_refuse") or []):
+        return False
+    return not any(key == layer and finding.get("id") == rule_id
+                   for key, finding in _report_findings(report))
+
+
+def _names_attempt_report(attempt: dict) -> bool:
+    """Whether an attempt's ``validator_report`` names the attempt's OWN
+    report — ``<run_id>-aN.json``, the only file the lifecycle's guarded
+    reader follows (:func:`factory.lifecycle.read_validator_report`).
+    Read off the name alone: no path a queue names is looked at here."""
+    named = attempt.get("validator_report")
+    run_id = attempt.get("run_id")
+    return (isinstance(named, str) and isinstance(run_id, str)
+            and Path(named).name.startswith(f"{run_id}-a"))
+
+
+def _head_tree(repo: "Path | str | None", sha: Any) -> "str | None":
+    """The tree of ``sha`` in ``repo``, or None when it cannot be read."""
+    if repo is None or not isinstance(sha, str) \
+            or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return None
+    return _git_out(repo, "rev-parse", "--verify", "--quiet", f"{sha}^{{tree}}")
+
+
+def gates_report(queue: dict, *, factory_root: "Path | str",
+                 repo: "Path | str | None" = None,
+                 profile: "dict | None" = None) -> dict[str, Any]:
+    """What the observing rules would have refused, and what then happened
+    (F-126 AC-3).
+
+    Per rule — every registered one, and any other a stored record names
+    (records outlive their rule) — its would-refuse entries, each beside
+    one outcome:
+
+    * ``reverted`` — the task merged and a commit on the default branch
+      reverts its merge commit (it outranks the merge outcomes: a
+      merged-then-reverted change reads reverted);
+    * ``fixed in a later round`` — a later stored report of the task ran
+      the rule's layer and the rule was silent in it;
+    * ``waived at merge`` — the task merged, and the ledger holds an
+      owner waiver for the entry's head (the accepted sha or the released
+      one);
+    * ``merged`` — the task merged with the observation standing, no
+      waiver on that head;
+    * ``still open`` — none of the above: the work is not merged.
+
+    A record flagged ``error`` (the rule's scan raised) is no would-refuse:
+    it reads ``did not run``. A rule that names no layer (one that refuses
+    outside the layers) can never read ``fixed in a later round`` — no
+    report proves it ran again — so its merged rows say so
+    (``later_status`` unknown) instead of implying the observation stood.
+
+    ``overridden`` lists, per rule, the tasks whose work MERGED with an
+    enforce refusal standing — the rule's id in a stored report's
+    findings, and either the merged PR's last stored report still carries
+    it, or the merged head's tree is a tree the rule refused. A refusal
+    whose work never merged is no override.
+
+    Args:
+        queue: The parsed, validated queue document.
+        factory_root: Where ``reports/`` and ``approvals/`` live.
+        repo: The project's checkout, for merge commits, reverts and the
+            merged head's tree. ``None`` (or unreadable): merged stands
+            by the queue's own links, and a revert is unknown.
+        profile: The loaded profile, for each rule's mode. ``None``: the
+            modes are unknown.
+
+    Returns:
+        ``{"project", "rules": [...], "notes": [...]}``; a rule is
+        ``{"id", "registered", "mode", "description", "entries", "counts",
+        "did_not_run", "overridden"}`` in id order. An entry carries the
+        task, the run, the attempt, the head, the reason, its place and
+        the outcome (plus ``revert_status`` / ``waiver_status`` when they
+        could not be read). A note names every read that failed.
+    """
+    from factory import gatemodes
+    from factory.approvals import ApprovalLedger, ApprovalLedgerError
+    from factory.lifecycle import read_validator_report
+    from factory.runs import ProjectSlugError
+
+    project = str(queue.get("project") or "unknown")
+    notes: list[str] = []
+    commits: "list[dict[str, str]] | None" = None
+    if repo is None:
+        notes.append("no repository to read merge commits from — whether a "
+                     "merged task was reverted is unknown (pass --repo)")
+    else:
+        try:
+            commits = git_commits(repo)
+        except StatusError as exc:
+            notes.append(f"{exc} — whether a merged task was reverted "
+                         "is unknown")
+    waivers: "list[dict] | None" = None
+    try:
+        waivers = [
+            entry for entry in ApprovalLedger.for_project(
+                factory_root, project).entries()
+            if entry.get("kind") == "escalation_waiver"
+        ]
+    except (ApprovalLedgerError, ProjectSlugError) as exc:
+        notes.append(f"the approval ledger refused to load ({exc}) — "
+                     "'waived at merge' cannot be told from 'merged'")
+    registered = {rule.id: rule for rule in gatemodes.rules()}
+    seen: dict[str, dict[str, list]] = {}
+
+    for task in (queue.get("tasks") or []):
+        if not isinstance(task, dict):
+            continue
+        task_id = str(task.get("id") or "?")
+        raw_links = task.get("links")
+        links: dict = raw_links if isinstance(raw_links, dict) else {}
+        # The stored reports, in the queue's own (append-only) order.
+        reports: "list[tuple[dict, dict]]" = []
+        for attempt in task.get("attempts") or []:
+            if not isinstance(attempt, dict):
+                continue
+            stored = read_validator_report(factory_root, project, attempt)
+            if stored is not None:
+                reports.append((attempt, stored))
+            elif _names_attempt_report(attempt):
+                # The field also links the stale-base re-validation's and
+                # the CI wait's stores (``<run>-revalidate.json``,
+                # ``<run>-aN-ci.json``): other kinds of report, which hold
+                # no would-refuse record — not a missing one.
+                notes.append(f"{task_id}: a stored report its attempt names "
+                             "is missing or unreadable")
+        merged = is_merged(task)
+        reverted = False
+        if merged and commits is not None:
+            number = pr_number(str(links.get("pr") or ""))
+            commit = _merge_commit_for(commits, number) if number else None
+            if commit is None:
+                notes.append(f"{task_id}: merged, but no merge commit names "
+                             "its PR — whether it was reverted is unknown")
+            else:
+                reverted = _is_reverted(commits, commit["sha"])
+        waived_heads: set = set()
+        for waiver in waivers or []:
+            if waiver.get("task_id") == task_id:
+                waived_heads.update(
+                    head for head in (waiver.get("sha"), waiver.get("released_sha"))
+                    if isinstance(head, str))
+
+        for index, (_attempt, stored) in enumerate(reports):
+            later = [body for _later_attempt, body in reports[index + 1:]]
+            for record in stored.get("would_refuse") or []:
+                if not isinstance(record, dict) or not isinstance(record.get("rule"), str):
+                    continue
+                head = record.get("head_sha")
+                row = {
+                    "task": task_id,
+                    "run_id": record.get("run_id"),
+                    "attempt": record.get("attempt"),
+                    "head_sha": head,
+                    "reason": record.get("reason"),
+                    "layer": record.get("layer"),
+                    "file": record.get("file"),
+                    "line": record.get("line"),
+                }
+                if record.get("error"):
+                    row["outcome"] = "did not run"
+                elif reverted:
+                    row["outcome"] = "reverted"
+                elif any(_observed_silently_later(body, record["rule"],
+                                                  record.get("layer"))
+                         for body in later):
+                    row["outcome"] = "fixed in a later round"
+                elif merged:
+                    row["outcome"] = ("waived at merge"
+                                      if head in waived_heads else "merged")
+                    if waivers is None:
+                        row["waiver_status"] = "unknown"
+                    if not isinstance(record.get("layer"), str):
+                        # Nothing proves a rule outside the layers ran in
+                        # a later round, so "fixed there" cannot be read:
+                        # the merge stands, and the page says so.
+                        row["later_status"] = "unknown"
+                else:
+                    row["outcome"] = "still open"
+                if merged and commits is None:
+                    row["revert_status"] = "unknown"
+                seen.setdefault(record["rule"], {"entries": [], "overridden": []})
+                seen[record["rule"]]["entries"].append(row)
+
+        # Enforce refusals of a REGISTERED rule: its id among a report's
+        # findings. An override is one whose work merged with it standing.
+        refusals: dict[str, list] = {}
+        for attempt, stored in reports:
+            for key, finding in _report_findings(stored):
+                rule_id = finding.get("id")
+                if isinstance(rule_id, str) and rule_id in registered:
+                    refusals.setdefault(rule_id, []).append((attempt, stored, key))
+        if not merged or not refusals:
+            continue
+        pushed_tree = _head_tree(repo, links.get("pushed_head"))
+        for rule_id, hits in refusals.items():
+            last_standing = any(
+                finding.get("id") == rule_id
+                for _key, finding in _report_findings(reports[-1][1]))
+            tree_standing = pushed_tree is not None and any(
+                stored.get("judged_tree") == pushed_tree
+                for _attempt, stored, _key in hits)
+            if not (last_standing or tree_standing):
+                continue
+            attempt, stored, _key = hits[-1]
+            seen.setdefault(rule_id, {"entries": [], "overridden": []})
+            seen[rule_id]["overridden"].append({
+                "task": task_id,
+                "run_id": attempt.get("run_id"),
+                "attempt": attempt.get("rounds"),
+                "tree": (stored.get("judged_tree") or "")[:_SHA_SHOWN] or None,
+                "refusals": len(hits),
+                "why": ("last stored report" if last_standing
+                        else "merged head's tree"),
+            })
+
+    rules: "list[dict[str, Any]]" = []
+    for rule_id in sorted(set(registered) | set(seen)):
+        rule = registered.get(rule_id)
+        if rule is not None and profile is not None:
+            mode: Any = gatemodes.mode_for(profile, rule_id)
+        elif rule is not None:
+            mode = "unknown"
+        else:
+            mode = "unregistered"
+        found = seen.get(rule_id, {"entries": [], "overridden": []})
+        rules.append({
+            "id": rule_id,
+            "registered": rule is not None,
+            "mode": mode,
+            "description": rule.description if rule is not None else "",
+            "entries": found["entries"],
+            "counts": {
+                outcome: sum(1 for row in found["entries"]
+                             if row["outcome"] == outcome)
+                for outcome in WOULD_REFUSE_OUTCOMES
+            },
+            "did_not_run": sum(1 for row in found["entries"]
+                               if row["outcome"] == "did not run"),
+            "overridden": found["overridden"],
+        })
+    if profile is None and registered:
+        notes.append("the profile did not load — each registered rule's "
+                     "mode is unknown")
+    return {"project": project, "rules": rules,
+            "notes": list(dict.fromkeys(notes))}
+
+
+def render_gates_report(report: dict, *, rule: "str | None" = None) -> str:
+    """``factory gates report`` as one page (F-126 AC-3).
+
+    One block per rule: its mode, its would-refuse entries each beside
+    what then happened to that work, the counts, and the enforce refusals
+    the owner overrode. ``rule`` shows that rule's block only. A project
+    with nothing to show yet — no rule registered, no record stored —
+    gets a page that says so. Every stored reason is escaped and capped
+    on one line; the page is stripped of control sequences at this seam,
+    like the status pages.
+
+    Args:
+        report: What :func:`gates_report` returned.
+        rule: One rule's id, or ``None`` for every rule.
+
+    Returns:
+        The page.
+
+    Raises:
+        KeyError: ``rule`` names no rule in the report (``None`` never
+            does: an empty report is an empty page).
+    """
+    lines = [
+        f"gates report — project {report['project']}: what the observing "
+        "rules would have refused, and what then happened to that work",
+        "",
+    ]
+    shown = 0
+    if not report["rules"]:
+        lines += ["No observable rule is registered, and no stored report "
+                  "holds a would-refuse record.", ""]
+    for block in report["rules"]:
+        if rule is not None and block["id"] != rule:
+            continue
+        shown += 1
+        entries = block["entries"]
+        lines.append(
+            f"{block['id']} — mode {block['mode']}: "
+            + (f"{len(entries)} would-refuse "
+               f"{'entry' if len(entries) == 1 else 'entries'} on record"
+               if entries else "no would-refuse entries on record")
+            + (f"  ({block['description']})" if block["description"] else ""))
+        counts = block["counts"]
+        if any(counts.values()):
+            lines.append("  " + " · ".join(
+                f"{outcome} {counts[outcome]}" for outcome in WOULD_REFUSE_OUTCOMES
+                if counts[outcome]))
+        for row in entries:
+            where = (f"  head {str(row.get('head_sha') or '?')[:_SHA_SHOWN]}"
+                     if row.get("head_sha") else "")
+            lines.append(
+                f"  {row['task']}  run {row.get('run_id') or '?'}  "
+                f"attempt {row.get('attempt') if row.get('attempt') is not None else '?'}"
+                f"{where}  → {row['outcome']}")
+            if row["outcome"] == "did not run":
+                lines.append(f"    the rule did not run: "
+                             f"{_would_refuse_shown(row.get('reason'))}")
+            else:
+                place = (f" ({row['file']}:{row['line']})"
+                         if row.get("file") else "")
+                lines.append(f"    would have refused{place}: "
+                             f"{_would_refuse_shown(row.get('reason'))}")
+                unknown = [f"{what} status unknown" for what in
+                           ("revert", "waiver") if row.get(f"{what}_status") == "unknown"]
+                if row.get("later_status") == "unknown":
+                    unknown.append("whether a later round fixed it unknown: "
+                                   "the rule names no layer")
+                if unknown:
+                    lines[-1] += f"  [{'; '.join(unknown)}]"
+        if block["overridden"]:
+            lines.append("  the owner overrode an enforce refusal — the "
+                         "work merged with it standing:")
+            for row in block["overridden"]:
+                lines.append(
+                    f"    {row['task']}  run {row.get('run_id') or '?'}  "
+                    f"attempt {row.get('attempt') if row.get('attempt') is not None else '?'}"
+                    f"  tree {row['tree'] or '?'}  refused in "
+                    f"{row['refusals']} stored report"
+                    f"{'s' if row['refusals'] != 1 else ''}  → merged with "
+                    f"the refusal standing (by its {row['why']})")
+    if report["notes"]:
+        lines += ["", "could not be read (said, never guessed):"]
+        lines += [f"  - {parked_note(note)}" for note in report["notes"]]
+    if rule is not None and shown == 0:
+        raise KeyError(f"no rule {rule!r} in the report")
+    lines.append("")
     return strip_control_sequences("\n".join(lines))

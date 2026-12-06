@@ -86,6 +86,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Sequence, cast
 
+from factory import gatemodes
 from factory import wip as wipstore
 from factory.approvals import (
     ApprovalLedger,
@@ -5703,6 +5704,32 @@ class _RunState:
     # CURRENT clone — a pass that dies never leaks one.
     clean: "Any" = None
     runner: "Any" = None
+    # F-126: what the registry's OBSERVING rules would have refused this
+    # round, one record each — never a finding. ``_store`` writes the
+    # list beside the layers and nothing else reads it: ``reports`` (the
+    # verdict, the numbered findings, the fix list, the PR body) is
+    # exactly what it is without those rules.
+    would_refuse: list = field(default_factory=list)
+
+    def observe(self, record: dict, head: "str | None" = None) -> None:
+        """F-126: record one refusal an observing rule would have made.
+
+        THE sink: what a rule's ``gatemodes.decide`` call hands its
+        record to, and where L0's unstamped records land. The record is
+        scrubbed of the run's secrets and stamped with the run, the
+        attempt and the head the gates judged (``head``: the pass's own,
+        when the caller names it); it is kept for ``_store`` and traced
+        as its own event. It returns nothing and decides nothing — an
+        observing rule changes no outcome.
+        """
+        entry = {
+            **scrub_session_value(record, self.egress_secrets),
+            "run_id": self.work.run_id,
+            "attempt": self.attempt_no,
+            "head_sha": head if head is not None else self.head_sha,
+        }
+        self.would_refuse.append(entry)
+        self.trace.append({"type": "would_refuse", **entry})
 
 
 # F-30: the attempt every trace event of this round is stamped with,
@@ -6286,7 +6313,7 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
                 secrets=(*st.egress_secrets,),
                 api_status=getattr(quota_record, "api_status", None))
         quota_path = _store(
-            st.reports_dir, st.work.run_id, st.attempt_no, st.reports,
+            st.reports_dir, st.work.run_id, st.attempt_no, st.reports, would_refuse=st.would_refuse,
             judged_tree=_judged_tree(st.work.root, st.head_sha),
             stopped=quota_stopped)
     attempt = attempt_record(
@@ -6571,6 +6598,10 @@ def _full_l0(ctx: _Ctx, st: _RunState, clean_, head: str):
                      timeout_sec=ctx.gate_timeout_sec)
         st.reports["L0"] = l0_.to_dict()
         st.trace.gate_checks(st.reports["L0"])  # F-30 AC-3
+        # F-126: what the observing rules would have refused, stamped
+        # with THIS pass's head (a lint repair's second pass has its own).
+        for record in l0_.would_refuse:
+            st.observe(record, head)
         # F-65 AC-3: this round's out-of-scope paths, counted from
         # the parent's own findings.
         for finding in l0_.findings:
@@ -7097,6 +7128,7 @@ def _round_reset(st: _RunState) -> None:
     st.review_files = None  # F-124: set by the round's first review
     st.final_field = None  # the final review's attempt-record summary
     st.final_exhausted = False  # a failed final review, repeats spent
+    st.would_refuse = []  # F-126: this round's observed refusals
 
 
 def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
@@ -7445,7 +7477,7 @@ def _gates_l0_escalation(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             | set(l0.risk_flags_added))
         st.task["gates"]["merge"] = "human"
     st.path = _store(st.reports_dir, st.work.run_id,
-                     st.attempt_no, st.reports,
+                     st.attempt_no, st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(
                          st.work.root, st.head_sha))
     if escalation in _GUARDED_RETRIES:
@@ -7539,7 +7571,7 @@ def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
             f"{fanout.starved} could not "
             "start)")
         st.path = _store(st.reports_dir, st.work.run_id,
-                         st.attempt_no, st.reports,
+                         st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(
                              st.work.root, st.head_sha))
         url, escalation, note = _keep_work(
@@ -7591,7 +7623,7 @@ def _park_review_too_large(ctx: _Ctx, st: _RunState,
     note = str(exc)
     st.trace.append({"type": "review_too_large", "note": note})
     st.path = _store(st.reports_dir, st.work.run_id,
-                     st.attempt_no, st.reports,
+                     st.attempt_no, st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(st.work.root,
                                               st.head_sha))
     url, escalation, note = _keep_work(
@@ -7750,7 +7782,7 @@ def _review_round_stops(ctx: _Ctx, st: _RunState,
         # fault) and the next session is told the change
         # existed and was discarded with the run.
         st.path = _store(st.reports_dir, st.work.run_id,
-                         st.attempt_no, st.reports,
+                         st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(st.work.root,
                                                   st.head_sha))
         # F-79: a fix round's validated change
@@ -7779,7 +7811,7 @@ def _review_round_stops(ctx: _Ctx, st: _RunState,
                        reports=st.reports)
     if remaining_review <= 0:
         st.path = _store(st.reports_dir, st.work.run_id,
-                         st.attempt_no, st.reports,
+                         st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(st.work.root,
                                                   st.head_sha))
         url, escalation, note = _keep_work(
@@ -7980,7 +8012,7 @@ def _review_final_stops(ctx: _Ctx, st: _RunState,
         # session is told the change existed and
         # was discarded with the run.
         st.path = _store(st.reports_dir, st.work.run_id,
-                         st.attempt_no, st.reports,
+                         st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(
                              st.work.root, st.head_sha))
         fate = (
@@ -8012,7 +8044,7 @@ def _review_final_stops(ctx: _Ctx, st: _RunState,
         # to publish in time — the budget that
         # cannot fit it ends the task instead.
         st.path = _store(st.reports_dir, st.work.run_id,
-                         st.attempt_no, st.reports,
+                         st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(
                              st.work.root, st.head_sha))
         url, escalation, note = _keep_work(
@@ -8443,7 +8475,7 @@ def _arbiter_error_park(ctx: _Ctx, st: _RunState, arb_error: str) -> RunResult:
             f"could not settle it — {arb_error}."
             f"{rulings_note}")
     st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports,
+                     st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(
                          st.work.root, st.head_sha))
     url, escalation, note = _keep_work(
@@ -8484,7 +8516,7 @@ def _arbiter_contract_park(ctx: _Ctx, st: _RunState,
             f"{reason} — the contract, not the code, "
             "needs the owner")
     st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports,
+                     st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(
                          st.work.root, st.head_sha))
     url, escalation, note = _keep_work(
@@ -8541,7 +8573,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
                             "result")),
                 secrets=(*st.egress_secrets,))
     st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports,
+                     st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(st.work.root, st.head_sha),
                      stopped=round_stopped)
     st.findings = _numbered_findings(st.reports, st.extra_findings,
@@ -9204,7 +9236,7 @@ def _phase_round_error(ctx: _Ctx, st: _RunState, exc: Exception
                 reason=f"{type(exc).__name__}: {exc}",
                 secrets=(*st.egress_secrets,))
         st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                         st.reports,
+                         st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(st.work.root,
                                                   st.head_sha),
                          stopped=error_stopped)
@@ -9370,7 +9402,8 @@ def _judged_tree(repo: Path, head_sha: "str | None") -> "str | None":
 
 def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
            *, judged_tree: "str | None" = None,
-           stopped: "dict | None" = None) -> Path:
+           stopped: "dict | None" = None,
+           would_refuse: "Sequence[dict] | None" = None) -> Path:
     """Store a round's gate reports, with the tree they judged.
 
     F-117 AC-3: ``judged_tree`` records which tree the report speaks
@@ -9387,6 +9420,13 @@ def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
     either explains itself or does not exist. A report with gate
     content needs no ``stopped`` and drops the key (a gateless claim
     beside gate results would be a lie).
+
+    F-126: ``would_refuse`` — what the registry's OBSERVING rules would
+    have refused — is stored under its own key beside the layers, and
+    only when there is anything to store. It is never among ``reports``:
+    a sibling like ``judged_tree``, so every reader of the layers (the
+    PR body's JSON, the numbered findings, the fix list, the lifecycle)
+    is untouched by it.
 
     Raises:
         ValueError: Every layer is null and no ``stopped`` entry was
@@ -9406,6 +9446,8 @@ def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
     payload = {**reports, "judged_tree": judged_tree}
     if stopped is not None:
         payload["stopped"] = stopped
+    if would_refuse:
+        payload["would_refuse"] = list(would_refuse)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return path
 
@@ -9511,6 +9553,23 @@ def recover_accept_round(
         )
 
 
+def _accept_report_state() -> "tuple[dict, list]":
+    """The accept round's report state, made before anything can fail:
+    its three layer slots, and the would-refuse records that go beside them
+    (F-126). ``accept_fail`` reads both, so both exist first — a report
+    written before L0 ran never meets a name that was never bound."""
+    return {"L0": None, "L1": None, "L2": None}, []
+
+
+def _accept_l0_section(l0, run_id: str, head: str) -> "tuple[dict, list]":
+    """The accept round's L0 section, and the would-refuse records that
+    go beside it (F-126): what a round's run state keeps apart, for a
+    path that holds no run state — stamped for the accept round's own
+    report, whose attempt is 0. ``accept_fail`` stores the records with
+    the report it writes."""
+    return l0.to_dict(), gatemodes.stamped(l0.would_refuse, run_id, 0, head)
+
+
 def _recover_accept_leased(
     queue: TaskQueue,
     task_id: str,
@@ -9588,7 +9647,7 @@ def _recover_accept_leased(
         clean = create_run(project, work.root, factory_root=factory_root,
                            ref=sha,
                            local_fetch=[(work.root, f"+{accept_ref}:{accept_ref}")])
-        accept_reports: dict = {"L0": None, "L1": None, "L2": None}
+        accept_reports, observed = _accept_report_state()
 
         def accept_fail(message: str) -> RunError:
             """R1-F9: store the accept round's report, then return the
@@ -9607,7 +9666,7 @@ def _recover_accept_leased(
                     secrets=run_secrets(profile, config=config))
             report_path = _store(reports_dir, work.run_id, 0, accept_reports,
                                 judged_tree=_judged_tree(work.root, sha),
-                                stopped=stopped)
+                                stopped=stopped, would_refuse=observed)
             return RunError(
                 f"{message}; the task stays needs_human and the PR stays "
                 f"draft — accept round report: {report_path}")
@@ -9624,7 +9683,7 @@ def _recover_accept_leased(
             live = queue.get(task_id)
             l0 = run_l0(profile, clean.root, base, sha, task=live,
                         runner=gate_runner, timeout_sec=gate_timeout_sec)
-            accept_reports["L0"] = l0.to_dict()
+            accept_reports["L0"], observed = _accept_l0_section(l0, work.run_id, sha)
             surviving = [e for e in l0.escalations if e != escalation]
             if l0.verdict != "pass" or surviving:
                 named = ", ".join(surviving) or "L0 findings"

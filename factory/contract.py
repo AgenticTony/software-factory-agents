@@ -1416,6 +1416,10 @@ def _profile_semantic_violations(data: dict, origin: str, *,
         # R2: total, never a crash)
     except ContractError as exc:
         out.append(("baseline", str(exc)))
+    # F-126: the gate rule modes — judged in the registry, refused here.
+    from factory.gatemodes import gates_violations
+
+    out.extend(("baseline", message) for message in gates_violations(data, origin))
     return out
 
 
