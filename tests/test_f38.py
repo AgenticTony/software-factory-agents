@@ -97,7 +97,7 @@ def test_ac_1(tmp_path: Path):
     other = _verdict(
         _finding("empty-state row renders unknown", severity="major"),
         _finding("dead import os predates this change", severity="minor",
-                 file="other.py"),
+                 file="tests/test_base.py"),
         declared="fail",
     )
     seats = Fanout(reviews=reviews, vote_by_text={

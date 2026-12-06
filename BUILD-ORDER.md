@@ -1262,6 +1262,11 @@ L0's built-in sentinels judge the diff's line detail. Line detail reads every ch
 
 Acceptance: see `.factory/tasks.json` F-123 (AC-1 line detail covers every changed file as text; AC-2 a line ends only at a newline; AC-3 every net-diff sentinel sees through both; AC-4 no new false positives on the F-33 corpus replays).
 
+### F-124 — A review accounts for every changed file, and every finding names a real place
+L2 is the one model-judged layer, and a review could pass work nobody reviewed. The review prompt cut its diff at a fixed cap and the round carried on without naming the files the cut hid; nothing recorded what a seat had read; and a finding's file and line were unchecked, so a non-string `file` crashed the run. Every review now lists every changed file, a seat on a cut diff accounts for what the cut hid, and every finding names a real place. Owner-approved contract 2026-12-05. A review too large to judge is refused before any seat runs, never thinned (owner-approved 2026-12-06). **Scope widened by owner approval (2026-12-06):** `tests/test_f09.py`, for the reviewer prompt's hash pin and its comment line only — the example verdict now shows `reviewed_files`. **Scope widened by owner approval (2026-12-06):** six existing contract tests (`tests/test_f38.py`, `tests/test_f41.py`, `tests/test_f82.py`, `tests/test_f96.py`, `tests/test_f103.py`, `tests/test_l2_review_fanout.py`) whose scripted findings named files their fixture repositories never had — one value each, so each names a file the fixture holds; no assertion changed.
+
+Acceptance: see `.factory/tasks.json` F-124 (AC-1 the reviewer sees every changed file named; AC-2 a seat accounts for every file it was not shown; AC-3 every finding names a real place; AC-4 no new false fails; AC-5 a review too large to judge is refused, never thinned).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 

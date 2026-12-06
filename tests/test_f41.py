@@ -460,7 +460,7 @@ def test_ac_2(tmp_path: Path):
     # the nit budget.
     env2 = Env(tmp_path / "minors")
     nits = [
-        _finding(f"nit {i}: tidy the helper", file="other.py",
+        _finding(f"nit {i}: tidy the helper", file="tests/test_base.py",
                  severity="minor", id=f"R-{i}")
         for i in range(1, 6)
     ]

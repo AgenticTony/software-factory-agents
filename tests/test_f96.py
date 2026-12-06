@@ -61,7 +61,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     minor_b = _finding("AC1-minor-two rename helper _do to _render",
                        severity="minor")
     minor_c = _finding("AC1-minor-three dead import os predates this",
-                       severity="minor", file="other.py")
+                       severity="minor", file=UNTOUCHED)
     seats = VoteSeats(
         conformance=_verdict(major, minor_b, declared="fail"),
         hunt=_verdict(minor_c, declared="fail"),

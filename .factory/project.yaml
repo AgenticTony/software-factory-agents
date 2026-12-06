@@ -589,6 +589,13 @@ paths:
     # sentinel finding stands on. Same precedent, protected from the day
     # they exist.
     - "tests/test_f123.py"
+    # F-124: the review's coverage and place tests judge that every
+    # review prompt names every changed file, that a seat on a cut diff
+    # accounts for what the cut hid, and that every finding names a real
+    # place — the ground the L2 verdict's coverage and place rules stand
+    # on. Same precedent, protected from the day they exist.
+    - "tests/test_f124.py"
+    - "tests/_support/f124.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 
