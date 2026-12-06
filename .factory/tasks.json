@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-04T23:51:19Z",
+  "updated_at": "2026-12-05T21:59:25Z",
   "tasks": [
     {
       "id": "F-00",
@@ -4968,7 +4968,7 @@
       "source": "BUILD-ORDER.md#f-121--every-published-commit-gets-the-credential-check",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-33",
         "F-62"
@@ -5037,7 +5037,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "e3185128fef299a1e266f2de84548333afbe145ba8115a058521fb581707cfa8",
+      "approved_at": "2026-12-05T21:59:25Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-122",
@@ -8383,7 +8386,7 @@
       "source": "BUILD-ORDER.md#f-123--the-net-diff-reader-sees-every-changed-line",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-02",
         "F-46"
@@ -8451,7 +8454,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "2744fba55ade0a7186b96f1281ceab60b5b6c9bc0da1c04e40664c7308e8648c",
+      "approved_at": "2026-12-05T21:59:23Z",
+      "approved_by": "Anthony"
     }
   ]
 }
