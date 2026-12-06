@@ -62,6 +62,7 @@ from pathlib import Path
 
 from factory.approvals import ensure_fixture_profile_approval
 from factory.contract import apply_profile_defaults, load_profile
+from factory.gates import GateError
 from factory.gates import git as hardened_git
 from factory.l0 import run_l0
 from factory.l1 import run_l1
@@ -1231,7 +1232,16 @@ def run_l2_review(
                 f"{base_ref}...{head_ref}")
     l0_dict = l0.to_dict() if l0 is not None else {}
     l1_dict = l1.to_dict() if l1 is not None else {}
-    prompt_text = orchestrator.review_prompt(task, diff, l0_dict, l1_dict)
+    # F-124: the same review context the round builds — the prompt's
+    # changed-file list and the parse's coverage and place rules, over
+    # this very diff — so the eval measures the verdict production
+    # renders (F-48 parity, one layer down).
+    try:
+        files = orchestrator.review_files(repo, base_ref, head_ref, diff)
+    except (GateError, orchestrator.ReviewTooLarge) as exc:
+        raise EvalError(f"L2 review of {head_ref[:12]}: {exc}") from exc
+    prompt_text = orchestrator.review_prompt(
+        task, diff, l0_dict, l1_dict, files=files)
     retry_records: list = []
     # F-94 (F-48 parity): the run's seat lenses, seat for seat — and a
     # re-run of seat N keeps seat N's lens, exactly as production's.
@@ -1280,7 +1290,7 @@ def run_l2_review(
     if any(orchestrator.is_quota(r) for r in reviews):
         return None, 0
     reports, retries = parse_reviews_with_retry(
-        reviews, _rerun_review_seat, stop=orchestrator.is_quota)
+        reviews, _rerun_review_seat, stop=orchestrator.is_quota, files=files)
     if any(orchestrator.is_quota(r) for r in retry_records):
         return None, retries
     union = merge_reviews(reports)
@@ -1304,6 +1314,7 @@ def run_l2_review(
             orchestrator.verifier_sessions_for(union.findings))
         fanout = orchestrator.run_verifier_fanout(
             task, diff, union.findings,
+            files=files,
             runner=session_runner, run_dir=repo, profile=profile,
             factory_root=factory_root, config=config,
             protected=list((profile.get("paths") or {}).get("protected") or []),

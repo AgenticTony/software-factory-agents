@@ -402,11 +402,11 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     f1 = _finding("AC3-minor-one the empty state says disabled instead "
                   "of unknown", severity="minor")
     f2 = _finding("AC3-minor-two the export path re-reads the file twice",
-                  severity="minor", file="other1.py")
+                  severity="minor", file="tests/test_base.py")
     f3 = _finding("AC3-note-one rename helper _do to _render",
-                  severity="note", file="other2.py")
+                  severity="note", file="tests/test_base.py")
     f4 = _finding("AC3-note-two the docstring misnames the helper",
-                  severity="note", file="other3.py")
+                  severity="note", file="tests/test_base.py")
     seats = VoteSeats(
         conformance=_verdict(f1, f2, f3, f4, declared="pass"),
         hunt=_verdict(declared="pass"),

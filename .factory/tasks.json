@@ -8458,6 +8458,102 @@
       "acceptance_hash": "2744fba55ade0a7186b96f1281ceab60b5b6c9bc0da1c04e40664c7308e8648c",
       "approved_at": "2026-12-05T21:59:23Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-124",
+      "title": "A review accounts for every changed file, and every finding names a real place",
+      "source": "BUILD-ORDER.md#f-124--a-review-accounts-for-every-changed-file-and-every-finding-names-a-real-place",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-09",
+        "F-38",
+        "F-41",
+        "F-94",
+        "F-123"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "**AC-1, the reviewer sees every changed file named.** Every review prompt lists every file the diff changes, from `diff_file_changes` and never cut: path, status (added/modified/deleted/renamed, with the old path) and added/removed line counts. That holds whatever the diff's size. When the diff text is cut, the prompt names each file whose hunks are not shown in full, and tells the seat how to read them (`git diff <base>...<head> -- <path>`, read-only). The fix-round delta gets the same, for the delta's files.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f124.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "**AC-2, a seat accounts for every file it was not shown.** When a review's diff (or a fix round's delta) is cut, the verdict JSON must carry `reviewed_files`, a list of paths. `parse_verdict` receives the set of files not shown in full and checks the list covers it: a renamed file counts under its new or its old path; paths are compared after the normalisation the diff uses; extra paths are allowed (a seat may read callers). A seat whose list misses such a file, or that has no list, is an invalid verdict naming the missing files. It gets the existing one re-run with the parse error. A still-invalid seat fails the round closed, exactly like any invalid verdict. When nothing is cut, `reviewed_files` is optional and unchecked: the seat had every file's text in its prompt. That is why existing verdict fixtures stay valid.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f124.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "**AC-3, every finding names a real place.** `file` is absent, null or a string; anything else is an invalid verdict, never an exception. A finding's `file` must be a changed file, or exist at head (a sibling site outside the diff). A deleted file is checked at base. A `line` must lie within that file's line count. A finding that breaks this is an invalid verdict naming it, re-run once, then fail-closed. A finding with no file stays valid, as today.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f124.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "**AC-4, no new false fails.** The F-38/F-41/F-94 suites, the seeded-eval fixtures and every existing review test pass with no edit to them. The reviewer prompt's example JSON shows `reviewed_files` and says when it is required.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f124.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "**AC-5, a review too large to judge is refused, never thinned.** Before any review seat runs, a review escalates `needs_human` with \"too large to review in one round, split the task\" when either the full `base...head` diff is above 400,000 characters, or the changed-file list section would be above 60,000 characters or above 400 files. The refusal names the measured size against the bound. It applies at every review site: the round, the final review, revalidate (the accept round that re-validates an accepted PR's head) and the eval, where the eval raises its own error as it does for a git failure. For a fix round the full diff is measured, never the delta. The bound refuses only: it never skips, cuts or samples files, and below it nothing changes.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f124.py::test_ac_5"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 120
+      },
+      "scope": {
+        "paths": [
+          "factory/l2.py",
+          "factory/orchestrator.py",
+          "factory/eval.py",
+          "factory/prompts.py",
+          "factory/data/prompts/reviewer.md",
+          "tests/test_f124.py",
+          "tests/_support/f124.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md",
+          "tests/test_f09.py",
+          "tests/test_f103.py",
+          "tests/test_f38.py",
+          "tests/test_f41.py",
+          "tests/test_f82.py",
+          "tests/test_f96.py",
+          "tests/test_l2_review_fanout.py"
+        ]
+      }
     }
   ]
 }
