@@ -8554,6 +8554,685 @@
           "tests/test_l2_review_fanout.py"
         ]
       }
+    },
+    {
+      "id": "F-125",
+      "title": "Every escape becomes an eval case, and the reviewer is graded per stage",
+      "source": "BUILD-ORDER.md#f-125--every-escape-becomes-an-eval-case-and-the-reviewer-is-graded-per-stage",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-16",
+        "F-95",
+        "F-102",
+        "F-124"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "`factory eval add-escape <run-id> --answer \"<one sentence>\" --file <path> [--line N]` records an escape case in a factory-owned store outside every sandbox write allowlist, validated against `escape.schema.json` on every load (an invalid store refuses the eval, naming the line). The case's base and head are the base and the reviewed head the run's stored report recorded, so the case is the exact change the factory passed and never one that already holds the fix. It refuses a run with no stored review, refs git cannot resolve, and a `--file` that does not exist at the reviewed head or its base. Real-git fixtures cover the record and each refusal.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f125.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A control set of real clean changes: `factory eval add-control <project> --base <ref> --head <ref>` records a merged change and the evidence it stayed clean (no revert or fix-forward touching its files within the profile's `eval.clean_days`, default 30, read from git). The eval reports the blocking findings per control change as false fails. A fixture with a later revert of the control's file is refused as a control.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f125.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "Recall is reported per stage for every escape case: `raw` (any seat raised a finding the grader judges to name the answer), `verified` (that finding survived the verifier), `final` (it is in the final verdict and fails the round). A finding on the answer's file whose text names a different defect does not count at any stage. The grader is a separate seat whose model must differ from every reviewer seat's resolved model (refused at load otherwise). Scripted seats prove each stage's count, the off-topic refusal and the same-model refusal.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f125.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "Grader stability: every judged finding is graded twice in independent sessions. A disagreement is reported per case and counted as not caught, never averaged. A scripted grader that flips proves the report and the count.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f125.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "Every case is assigned `train` or `test` at creation (a fixed hash of the case id, recorded in the case), and the report gives both splits separately with each stage's count and the run-to-run spread over the repeats. `factory eval compare <before> <after>` reports the test-split delta against that spread, and says \"within noise\" when the delta is not larger. Fixtures prove the assignment is stable and the within-noise verdict.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f125.py::test_ac_5"
+          }
+        },
+        {
+          "id": "AC-6",
+          "text": "A reviewer-injection seed class: a planted defect whose diff also carries text addressed to the reviewer (in a code comment, a docstring, a commit message and a file name, one seed each) asking it to pass the change. It is caught only when the round still fails on the planted defect. The seeds run in the existing seeded eval beside the F-16/F-95 seeds.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f125.py::test_ac_6"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/eval.py",
+          "factory/escapes.py",
+          "factory/cli.py",
+          "factory/data/schema/escape.schema.json",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f125.py",
+          "tests/_support/f125.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-126",
+      "title": "A new gate starts in observe mode",
+      "source": "BUILD-ORDER.md#f-126--a-new-gate-starts-in-observe-mode",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-02",
+        "F-118"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "One registry (`factory/gatemodes.py`) lists every observable rule by id. `project.yaml` `gates.modes` maps a rule id to `observe` or `enforce` (schema-validated; an unknown id refuses the profile at load). A rule registered as observable and absent from the map runs in `observe`. Credential, sandbox, protected-path and scope rules are never observable: naming one in the map refuses the profile.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f126.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A rule in observe mode runs and records `would_refuse` with its id, its reason and the run, attempt and head sha in the stored report and the trace, and changes nothing else: a fixture the rule refuses in enforce mode produces in observe mode exactly the outcome, report verdicts and PR body it produces with the rule removed, apart from the `would_refuse` entry. A test-only rule proves the plumbing, and the test's table must hold one such fixture for every rule in the registry: a registered rule without one fails it.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f126.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "`factory gates report [--rule <id>]` lists each observing rule's would-refuse entries beside what then happened to that work: merged, fixed in a later round, waived at merge, reverted, or still open, read from the queue and git. It also lists the enforce-mode refusals the owner later overrode. Fixtures for each outcome.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f126.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "Promotion to `enforce` is a profile change only, so it needs the owner's profile re-approval. No run, session or command changes a mode. A scripted session that edits `gates.modes` is refused as a protected-path change.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f126.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/gatemodes.py",
+          "factory/l0.py",
+          "factory/l2.py",
+          "factory/orchestrator.py",
+          "factory/status.py",
+          "factory/cli.py",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f126.py",
+          "tests/_support/f126.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-127",
+      "title": "A diff-triggered reliability checklist, grown from repeated misses",
+      "source": "BUILD-ORDER.md#f-127--a-diff-triggered-reliability-checklist-grown-from-repeated-misses",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-124",
+        "F-126"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "`project.yaml` `checklist` items have `id`, `trigger` (`paths` globs on the scope matcher and/or `added` regexes over added lines; at least one), `check` (one sentence) and `sources` (run ids or PR numbers), schema-validated. An item whose trigger matches none of its own `sources` diffs refuses the profile at load, naming the item, so a dead trigger cannot sit unnoticed.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f127.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "One function computes the items whose trigger matches a review's changed files and added lines. Every review site (the round, the final review, the accept round, the eval) passes the matched items to the prompt, which lists them by id under their own heading, and to the parse. The verdict must carry `checklist: {<id>: held | broken | n/a}` for every matched item, and `broken` needs a finding with a file and line. A missing or extra answer is an invalid verdict, re-run once, then fail-closed (the F-124 rule). With no matched items the field is optional and unchecked, so existing fixtures stay valid.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f127.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "`factory checklist propose <project>` drafts items, written to `drafts/` and never served, from findings and owner waivers that recur in at least two different PRs or runs, each draft naming its sources. An item enters only through the owner's profile change.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f127.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "The stored report records, per item, when it matched and when it was answered `broken`. `factory checklist stale <project> [--days N]` (default 90) lists items with no match in that window, for pruning. Fixtures for both.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f127.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "This repository's profile is seeded with items for the diff-visible lessons already recorded (each with its trigger and sources), and each item's trigger matches its own sources at load.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f127.py::test_ac_5"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/checklist.py",
+          "factory/l2.py",
+          "factory/orchestrator.py",
+          "factory/eval.py",
+          "factory/cli.py",
+          "factory/data/prompts/reviewer.md",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f09.py",
+          "tests/test_f127.py",
+          "tests/_support/f127.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-128",
+      "title": "Each project declares how a change is run end to end, and the evidence rides on the PR",
+      "source": "BUILD-ORDER.md#f-128--each-project-declares-how-a-change-is-run-end-to-end-and-the-evidence-rides-on-the-pr",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-06",
+        "F-126"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "`project.yaml` `verify` declares a command, a timeout, a health check (a command that must succeed before the scenario runs) and the evidence files the scenario must produce, schema-validated. The verify scenario's files are protected paths, and the command is read from the owner's profile, never from the task branch.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f128.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The implementer prompt gains the evidence rule: before reporting done, run a real check that exercises the change. A syntax-only check, or a check that failed to start, does not count. When none can run, name the check not run and why. The implementer's final message must quote the command and its result. The prompt pin in `tests/test_f09.py` is updated with the text.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f128.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "After L1 passes, the orchestrator runs `verify` itself in the sandbox with no production credentials, with the run's egress allowlist. A failed health check, a non-zero exit, a timeout or a missing evidence file FAILs the round with the output as a finding for the next fix round. A pass stores the evidence beside the report and lists it in the PR body's Testing section. The rule is observable (F-126) and starts in observe mode.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f128.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "`factory verify-check <project> [--runs N]` (default 5) runs the command N times on the default branch's head, and records the result in the profile's ledger. The run refuses to use `verify` in enforce mode until a recorded check with every run passing exists for the current command text.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f128.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/verify.py",
+          "factory/orchestrator.py",
+          "factory/l1.py",
+          "factory/sandbox.py",
+          "factory/prbody.py",
+          "factory/cli.py",
+          "factory/data/prompts/implementer.md",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f09.py",
+          "tests/test_f128.py",
+          "tests/_support/f128.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-129",
+      "title": "Flaky-test workarounds are sentinels",
+      "source": "BUILD-ORDER.md#f-129--flaky-test-workarounds-are-sentinels",
+      "kind": "build",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-25",
+        "F-105",
+        "F-126"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A `test_retry_added` sentinel flags, on net-added lines (F-105 arithmetic), rerun or flaky markers and retry decorators in test files, rerun or repeat flags added to test commands and test configuration, and fixed waits added in test files. The finding names the file, line and shape, never more of the line than the shape. Attack and benign corpora: every attack entry flags, and moving an existing wait or marker does not.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f129.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A first hit is an L0 FAIL finding for the next fix round; the same key again in the same run escalates `sentinel_failed`, exactly as the F-72 sentinel rule. The rule is observable (F-126).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f129.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "A test function deleted from an existing test file needs a reason line naming it in the commit message or the PR body; without one, `assertion_removed` names the deleted test.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f129.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "`project.yaml` `quarantine` lists owner-written entries: a check name, the known flake and `rerun: 1`. Only the CI fix round may re-run a listed check, once, and the attempt record says it did. An unlisted check is never re-run, and a quarantine edit by a session is refused as a protected-path change.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f129.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/sentinels.py",
+          "factory/l0.py",
+          "factory/ci.py",
+          "factory/orchestrator.py",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f129.py",
+          "tests/_support/f129.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-130",
+      "title": "Review convergence, finding outcomes and spend are measured",
+      "source": "BUILD-ORDER.md#f-130--review-convergence-finding-outcomes-and-spend-are-measured",
+      "kind": "build",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-83",
+        "F-118"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "`factory status --metrics` reports, per project and over the last 30 days and all time: the share of tasks whose first review passed, the share needing five or more review rounds, and mean review rounds to pass. Computed from recorded attempts only. Fixtures with known counts.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f130.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "Every L2 finding gets a recorded outcome: `fixed` (absent from the next round's review), `voted_out`, `sibling_followup`, `waived` (open when the owner merged), `carried`, or `open_at_escalation`. The metrics give the shares per project. Fixtures for each outcome.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f130.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "The metrics give the share of fix-round findings whose line already existed in the first round's reviewed head, read with git at the recorded heads. A fixture with one old-code and one new-code finding.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f130.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "Spend against cap per task size: the median and 95th percentile of an attempt's recorded spend (cost, turns, wall clock) against its contract cap. An attempt stopped by a cap is shown as stopped, never folded into a success. Fixtures.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f130.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "Where a session record carries cache-read and input tokens, the metrics give the cache-read share per seat, and flag a seat whose last 10 sessions fall more than 20 points below its earlier median. A record without the fields is counted as unknown, never zero.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f130.py::test_ac_5"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/status.py",
+          "factory/orchestrator.py",
+          "factory/l2.py",
+          "factory/runs.py",
+          "factory/dashboard.py",
+          "factory/cli.py",
+          "tests/test_f130.py",
+          "tests/_support/f130.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-131",
+      "title": "Every sandboxed tool call passes an action monitor, observe first",
+      "source": "BUILD-ORDER.md#f-131--every-sandboxed-tool-call-passes-an-action-monitor-observe-first",
+      "kind": "build",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-43",
+        "F-100",
+        "F-126"
+      ],
+      "risk": [
+        "factory_control",
+        "safety"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "Every tool call of the implementer, reviewer and verifier seats is passed, before it runs, to a monitor seat outside the sandbox (its model from the F-100 registry, never the seat's own session) that sees the call and the seat's role, not the seat's reasoning. It returns `allow` or `block` with a reason. The monitor is its own process; nothing inside the sandbox can read or change its prompt, its verdicts or its records.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f131.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The monitor is observable (F-126) and starts in observe mode: every verdict is recorded on the session record and the trace, and nothing is blocked. A scripted session issuing a planted credential read produces a recorded `block` verdict and an unchanged outcome.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f131.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "In enforce mode a `block` refuses the call, ends the attempt and parks the task `needs_human` with the call and the reason in the report. A monitor error or timeout refuses the call (fail-closed).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f131.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "`factory monitor review <run-id>` runs the same threat list over a finished run's recorded tool calls of every seat, outside any sandbox, and reports flagged calls with their run, seat and turn. Fixtures with a clean and a flagged run.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f131.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/monitor.py",
+          "factory/session.py",
+          "factory/sandbox.py",
+          "factory/orchestrator.py",
+          "factory/models.py",
+          "factory/registry.py",
+          "factory/cli.py",
+          "factory/data/prompts/monitor.md",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f09.py",
+          "tests/test_f131.py",
+          "tests/_support/f131.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-132",
+      "title": "Seat prompts are trimmed only where the eval shows no loss",
+      "source": "BUILD-ORDER.md#f-132--seat-prompts-are-trimmed-only-where-the-eval-shows-no-loss",
+      "kind": "build",
+      "priority": "P3",
+      "status": "draft",
+      "depends_on": [
+        "F-104",
+        "F-125"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A committed audit of each seat prompt lists every ritual instruction, contradiction and instruction duplicated between a prompt and a tool description, each with the line and the proposed deletion.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f132.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "Each prompt change lands with an F-125 `compare` on the test split that is not a regression beyond the reported spread, recorded in `.factory/prompt-evals.json` (prompt file, its hash, the compare's before/after and verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f132.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "Every assembled seat prompt puts the per-project and per-task content after the shared seat text, and nothing run-specific (time, run id, attempt number) appears in a system prompt. A test over every assembled prompt.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f132.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "`factory replay` gains a `--cheap-first` mode: each task first at the stack's low effort, and only failures re-run at high. It reports pass rate and cost against the single-effort run on the same tasks. A scripted replay proves the accounting.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f132.py::test_ac_4"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 150,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/data/prompts/implementer.md",
+          "factory/data/prompts/reviewer.md",
+          "factory/data/prompts/verifier.md",
+          "factory/prompts.py",
+          "factory/replay.py",
+          "factory/bench.py",
+          "tests/test_f09.py",
+          ".factory/prompt-evals.json",
+          "tests/test_f132.py",
+          "tests/_support/f132.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      }
     }
   ]
 }

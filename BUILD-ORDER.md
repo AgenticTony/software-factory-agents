@@ -1267,6 +1267,46 @@ L2 is the one model-judged layer, and a review could pass work nobody reviewed. 
 
 Acceptance: see `.factory/tasks.json` F-124 (AC-1 the reviewer sees every changed file named; AC-2 a seat accounts for every file it was not shown; AC-3 every finding names a real place; AC-4 no new false fails; AC-5 a review too large to judge is refused, never thinned).
 
+### F-125 — Every escape becomes an eval case, and the reviewer is graded per stage
+The eval grades L2 on real misses, not only seeded ones: a defect that reached a merged change becomes an answer-keyed case recreated at its reviewed state, real clean changes are the control, recall is scored at each stage (raw seat findings, after the verifier, the final verdict), and a reviewer prompt or model change is judged on a held-out split. From Anthropic's code-review and eval-design posts. Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-125 (AC-1 escape cases recorded from git, leaked fixes refused; AC-2 real clean changes as controls; AC-3 recall per stage, grader on another model; AC-4 every finding graded twice; AC-5 train/test split and a noise-aware compare; AC-6 reviewer-injection seeds).
+
+### F-126 — A new gate starts in observe mode
+A refusal rule added from now on can run in observe mode: it records what it would have refused and changes no outcome, and the owner promotes it to enforce after reading what it would have done against what really happened. From Anthropic's commit-gate and Claude Approvals rollouts. Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-126 (AC-1 one registry and per-project modes, safety rules never observable; AC-2 observe changes no outcome; AC-3 a report of would-refuse against what happened; AC-4 promotion only by profile re-approval).
+
+### F-127 — A diff-triggered reliability checklist, grown from repeated misses
+Each project keeps a checklist of known traps, each with a trigger readable from a diff, a one-line check and the runs or PRs behind it. The review prompt carries only the items whose trigger matches, and the verdict must answer each. Repeated findings become proposed items the owner approves; items that never fire are listed for pruning. From Anthropic's verification post (their 39-item reliability checklist). Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-127 (AC-1 checklist items with triggers that must match their own sources; AC-2 matched items in every review prompt and answered in the verdict; AC-3 proposals from repeats, owner-approved; AC-4 match records and a stale list; AC-5 this repo seeded).
+
+### F-128 — Each project declares how a change is run end to end, and the evidence rides on the PR
+A project declares a verify command that starts the app and exercises the change, producing evidence. The factory runs it after L1, outside the implementer's control, and attaches the evidence to the stored report and the PR body; the implementer gets the same command and must show a real check before reporting done. From Anthropic's verification and shipping posts ("verification means running the change"). Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-128 (AC-1 a protected verify declaration; AC-2 the implementer's real-check evidence rule; AC-3 the factory runs verify after L1, observe first, evidence on the PR; AC-4 verify must pass N runs on main before it enforces).
+
+### F-129 — Flaky-test workarounds are sentinels
+A change may not make a test pass by retrying it, waiting longer or re-running it until green; a deleted test needs a written reason; the one exception is a check the owner names in the profile, re-run once. From Anthropic's verification post (flaky tests are not retried, slept or skipped). Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-129 (AC-1 the test_retry_added sentinel; AC-2 fix round first, escalate on repeat; AC-3 a deleted test needs a reason; AC-4 an owner-written quarantine, re-run once).
+
+### F-130 — Review convergence, finding outcomes and spend are measured
+Status reports how often work passes review in one round, how often it drags past five, what happened to every finding, how close runs come to their budget caps and how much input is read from cache, so a change to the factory can be judged by its effect. From Anthropic's code-review post (rounds-to-pass beside recall) and its automation and caching posts. Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-130 (AC-1 first-round pass and rounds-to-pass; AC-2 an outcome for every finding; AC-3 share of findings on pre-existing code; AC-4 spend against cap per size; AC-5 cache-read share per seat).
+
+### F-131 — Every sandboxed tool call passes an action monitor, observe first
+Before a session's tool call runs, a monitor outside the sandbox classifies it for sandbox escape, boundary probing, monitor tampering and credential access; it starts in observe mode, then blocks and stops the attempt. An offline pass reads each finished run's recorded calls. Client repositories are untrusted input. From Anthropic's multi-agent safety post. Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-131 (AC-1 a monitor outside the sandbox sees every tool call; AC-2 observe first; AC-3 enforce blocks, fail-closed; AC-4 an offline review of finished runs).
+
+### F-132 — Seat prompts are trimmed only where the eval shows no loss
+The factory's seat prompts are audited for ritual steps, contradictions and duplicated guidance; each cut is kept only when F-125's held-out split holds. Prompts are laid out for caching, and cheap-first effort (build low, re-run failures and verify high) is measured on replayed tasks. From Anthropic's context-engineering, eval-design, effort and caching posts. Owner-approved draft 2026-12-06.
+
+Acceptance: see `.factory/tasks.json` F-132 (AC-1 a committed prompt audit; AC-2 each cut lands only with a held-out compare; AC-3 prompts laid out for caching; AC-4 cheap-first effort measured on replay).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
