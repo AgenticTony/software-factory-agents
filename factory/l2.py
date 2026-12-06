@@ -140,8 +140,47 @@ minor/note it now is; every outcome — applied or refused — lands in the
 report's ``rerated`` ledger with both sessions' reasons, and the
 attempt record carries the same list as ``review_rerates``.
 
+F-124 makes a review account for every changed file, and every finding
+name a real place. The review prompt cut its diff at a fixed cap and the
+round carried on: nothing said which files the cut hid, nothing recorded
+what a seat had read, and a seat could judge part of a large diff and
+declare pass. A review now carries ONE :class:`ReviewFiles` — built once
+by the orchestrator from ``diff_file_changes`` and handed to the prompt
+builder and to :func:`parse_verdict` alike, so the round, the final
+review, the accept round and the seeded eval judge alike — and the
+parent enforces two rules beside the shape checks:
+
+* **Coverage.** When the prompt did not show every changed file's hunks
+  in full (the diff, or a fix round's delta, was cut), the verdict's
+  ``reviewed_files`` must account for every file the cut hid — a rename
+  under either path, a seat's spelling met where it is, extra paths
+  allowed. A list that misses one, is empty or is absent is an invalid
+  verdict naming the missing files (:attr:`L2Report.uncovered`): the
+  seat gets NO repair turn (its instruction is to re-emit, and it has
+  not read those files) and goes straight to its one fresh re-run;
+  still invalid, the round fails closed like any invalid verdict. With
+  nothing cut the list is optional and never read.
+* **Places.** ``file`` is absent, null or a string — anything else is an
+  invalid verdict, where it used to raise out of :func:`finding_key`
+  and crash the run. Under a ``ReviewFiles`` a finding's file must be a
+  changed path or one tracked at the reviewed head (a sibling site
+  outside the diff), and a ``line`` may not point past the end of the
+  file — its longest copy is the limit. For a file the diff changed
+  both copies count, the head's and the merge-base's, because a finding
+  on the code a diff removed counts its line from the base copy (a
+  removed guard is the most valuable finding there is); an added file
+  has only the head, a deleted one only the base, and a rename is one
+  file under either name. The parse stores the diff's own spelling of
+  the path. A finding with no file stays valid, as before — absent,
+  null or blank (a blank is stored as no file).
+
+Coverage is self-reported — a seat can list a file it skimmed; the cap
+is where credibility starts to fade, and how large a diff may be
+reviewed in one round at all is an owner decision, not a parse rule.
+
 Running the reviewer sessions themselves is F-10's wiring; everything here is
-pure parsing and judgement over the text sessions produced.
+pure parsing and judgement over the text sessions produced, plus the
+path resolution F-124 borrows from :mod:`factory.siblings`.
 """
 
 from __future__ import annotations
@@ -149,11 +188,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, ClassVar, NamedTuple, Sequence, cast
+from pathlib import Path
+from typing import Any, Callable, ClassVar, Collection, Mapping, NamedTuple, Sequence, cast
 
 from factory.egress import strip_control_sequences
-from factory.gates import Finding, GateReport
+
+# The two underscored names are the diff's own path decoding, reused
+# rather than re-spelled: git's C-style quoting of exotic paths and the
+# a/ b/ prefix are read exactly as gates.py's hunk parser reads them
+# (F-124: paths are compared after the normalisation the diff uses).
+from factory.gates import FileChange, Finding, GateReport, _diff_path, _unquote_git_path
+from factory.siblings import normalise_path
 
 VALID_AXES = ("spec", "standards")
 VALID_SEVERITIES = ("blocking", "major", "minor", "note")
@@ -359,6 +406,11 @@ class L2Report(GateReport):
     # mark_siblings reads it to tell a seat's fail that rests only on
     # sibling findings from one that does not.
     declared_by: list = field(default_factory=list)
+    # F-124: on an invalid report, the changed files the seat's
+    # ``reviewed_files`` did not account for (its prompt showed them
+    # cut). The parse error names them too; this is the flag the
+    # orchestrator reads to give such a seat NO repair turn. Not stored.
+    uncovered: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -377,8 +429,336 @@ class L2Report(GateReport):
         }
 
 
+# ------------------------------------------- F-124: coverage and places --
+
+# The most missing paths an invalid-verdict reason names: the reason
+# rides into notes and bodies that have their own caps.
+_NAMED_FILES = 20
+
+# How a copy of a file is named in a finding's reason (:meth:`ReviewFiles.line_counts`).
+_WHERE = {"head": "at head", "base": "at base",
+          "reviewed": "at the last reviewed commit"}
+
+
+def _name_files(paths: "Sequence[str]") -> str:
+    """A path list for a parse error, as JSON (a path cannot break the
+    line: its own quotes and newlines stay escaped) — the first
+    :data:`_NAMED_FILES` of it, then the count of the rest."""
+    shown = json.dumps(list(paths[:_NAMED_FILES]), ensure_ascii=False)
+    rest = len(paths) - _NAMED_FILES
+    return shown if rest <= 0 else f"{shown} and {rest} more"
+
+
+def _path_spellings(file: str) -> "list[str]":
+    """What a seat's path may mean, best first: as written; decoded from
+    the C-style quoting git's diff headers use for an exotic path; and
+    each with the diff's own ``a/``/``b/`` prefix taken off."""
+    text = file.strip()
+    spellings = [text]
+    decoded = _unquote_git_path(text)
+    if decoded != text:
+        spellings.append(decoded)
+    for spelling in list(spellings):
+        for prefix in ("b/", "a/"):
+            if spelling.startswith(prefix):
+                spellings.append(spelling[len(prefix):])
+    return spellings
+
+
+def _quoted_at(text: str, start: int) -> "tuple[str, int] | None":
+    """The C-style quoted token (``"..."``) that begins at
+    ``text[start]``: its raw text and the index just past its closing
+    quote, or None when it does not start or close there."""
+    if start >= len(text) or text[start] != '"':
+        return None
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == '"':
+            return text[start:index + 1], index + 1
+        index += 1
+    return None
+
+
+def _header_paths(rest: str, known: "Collection[str]") -> set[str]:
+    """The paths a ``diff --git`` header's remainder names, among
+    ``known``. The remainder is ``a/X b/Y`` with either side C-quoted
+    when exotic; unquoted, a path holding spaces makes the split
+    ambiguous, so every split is tried and only a side naming a real
+    changed path counts."""
+    pairs: "list[tuple[str, str]]" = []
+    left = _quoted_at(rest, 0)
+    if left is not None:
+        tail = rest[left[1]:]
+        right = _quoted_at(tail, 0)
+        pairs.append((left[0], right[0] if right is not None
+                      else tail.lstrip(" ")))
+    else:
+        for index in range(1, len(rest)):
+            if rest[index] != " ":
+                continue
+            tail = rest[index + 1:]
+            right = _quoted_at(tail, 0)
+            pairs.append((rest[:index], right[0] if right is not None else tail))
+    found: set[str] = set()
+    for raw_left, raw_right in pairs:
+        for raw, prefix in ((raw_left, "a/"), (raw_right, "b/")):
+            path = _unquote_git_path(raw)
+            stripped = path[len(prefix):] if path.startswith(prefix) else path
+            found.update(p for p in (stripped, path) if p in known)
+    return found
+
+
+def _section_paths(header: str, body: "list[str]",
+                   known: "Collection[str]") -> set[str]:
+    """The changed paths ONE file section of a diff names: its rename
+    and ``---``/``+++`` lines (authoritative — an unquoted header
+    cannot spell a path holding spaces), else its header. Only the
+    lines before the first hunk are read: a hunk's own lines are content
+    (a removed line reads ``--- `` too)."""
+    names: set[str] = set()
+    for line in body:
+        if line.startswith("@@") or line.startswith("GIT binary patch"):
+            break
+        for mark in ("rename from ", "rename to ", "copy from ", "copy to "):
+            if line.startswith(mark):
+                names.add(_unquote_git_path(line[len(mark):]))
+        for mark, prefix in (("--- ", "a"), ("+++ ", "b")):
+            if line.startswith(mark):
+                path = _diff_path(line[len(mark):], prefix)
+                if path is not None:
+                    names.add(path)
+    if not names & set(known):
+        names |= _header_paths(header[len(_HEADER):], known)
+    return names & set(known)
+
+
+_HEADER = "diff --git "
+
+
+def shown_in_full(shown: str, changed: "Collection[str]") -> frozenset[str]:
+    """F-124: the changed paths whose file sections a diff TEXT shows
+    whole.
+
+    ``shown`` is what a seat received — a diff cut at the review cap
+    ends mid-section — and ``changed`` the paths the diff may name. The
+    last section STARTED in the text never counts: whether it is whole,
+    or the cut fell exactly on the next header, is not provable from the
+    text, and taking one shown file for unshown costs a seat one listed
+    path (never a false clean).
+    """
+    lines = shown.split("\n")
+    starts = [i for i, line in enumerate(lines) if line.startswith(_HEADER)]
+    known = set(changed)
+    whole: set[str] = set()
+    for first, last in zip(starts, starts[1:]):
+        whole |= _section_paths(lines[first], lines[first + 1:last], known)
+    return frozenset(whole)
+
+
+@dataclass
+class ReviewFiles:
+    """F-124: what one review's seats could see, and where a finding may
+    point.
+
+    Built once per review (:func:`factory.orchestrator.review_files`)
+    from ``diff_file_changes`` and handed to the prompt builder AND to
+    :func:`parse_verdict`, so every review site judges alike and the
+    file list a seat reads is the list its verdict is checked against.
+    Build it with :meth:`of`.
+
+    ``changes``: the ``base...head`` ``FileChange`` list (the prompt
+    renders it); ``delta_changes``: a fix round's, for the delta since
+    the last review. ``changed``: every path the diff names — a rename's
+    old AND new path — and ``renamed`` old -> new. ``tracked``: every
+    path in the head tree, so a finding on an untouched file (a sibling
+    site) is a real place. ``unshown_full`` / ``unshown_delta``: the
+    paths whose hunks the prompt does not show in full, because the diff
+    text (the full diff; the fix round's delta) was cut at the review
+    cap — a rename by its new path. ``root``: the clone the seats read
+    (an absolute path inside it is that file, F-94's rule).
+    ``base``/``head``/``delta_base``: the refs the prompt's read command
+    names. ``line_count``: ``(path, "head" | "base") -> lines | None``,
+    None when the file cannot be read there.
+    """
+
+    changed: frozenset
+    renamed: Mapping[str, str]
+    tracked: frozenset
+    unshown_full: frozenset = frozenset()
+    unshown_delta: frozenset = frozenset()
+    root: "Path | None" = None
+    base: str = ""
+    head: str = ""
+    delta_base: "str | None" = None
+    changes: Sequence[FileChange] = ()
+    delta_changes: Sequence[FileChange] = ()
+    line_count: "Callable[[str, str], int | None] | None" = None
+    known: frozenset = field(init=False, repr=False, compare=False)
+    _folded: dict = field(init=False, repr=False, compare=False)
+    _composed: dict = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.known = self.changed | self.tracked
+        # The two spelling fallbacks' lookup tables, built once: another
+        # case, and another Unicode form of the same name.
+        self._folded = {}
+        self._composed = {}
+        for path in self.known:
+            self._folded.setdefault(path.casefold(), []).append(path)
+            self._composed.setdefault(unicodedata.normalize("NFC", path), []).append(path)
+
+    @classmethod
+    def of(cls, changes: "Sequence[FileChange]", tracked: "Collection[str]",
+           *, unshown_full: "Collection[str]" = (),
+           unshown_delta: "Collection[str]" = (),
+           **rest: Any) -> "ReviewFiles":
+        """Assemble the context from the git facts a review site holds;
+        ``changed`` and ``renamed`` are derived here, never by a caller.
+        Only a RENAME pairs two paths (status ``R``): a copy is its own
+        file, so listing a copy's source never accounts for the copy —
+        and the diff reader's ``-M`` already reports a copy as an added
+        file whatever the repository's ``diff.renames`` says."""
+        return cls(
+            changed=frozenset(path for change in changes
+                              for path in (change.path, change.old_path) if path),
+            renamed={cast(str, change.old_path): change.path
+                     for change in changes
+                     if change.status == "R" and change.old_path},
+            tracked=frozenset(tracked),
+            unshown_full=frozenset(unshown_full),
+            unshown_delta=frozenset(unshown_delta),
+            changes=tuple(changes), **rest)
+
+    @property
+    def unshown(self) -> frozenset:
+        """Every file a seat must account for: cut in the full diff or in
+        the fix round's delta."""
+        return self.unshown_full | self.unshown_delta
+
+    def resolve(self, file: object) -> "str | None":
+        """The path in the diff's own spelling that ``file`` names — a
+        changed path or one tracked at head — else None.
+
+        A seat's spelling is met where it is, each candidate accepted
+        only when it names a real path, the exact spelling first:
+        ``./x`` and a trailing slash
+        (:func:`factory.siblings.normalise_path`), a path quoted the way
+        git's diff headers quote an exotic one, the diff's ``a/``/``b/``
+        prefix, an absolute path inside the clone. Last, one real path
+        spelled in another case (a macOS checkout is case-insensitive)
+        or in another Unicode form of the same name; two real paths
+        that differ only that way stay unresolved — which one was meant
+        is not provable. A path that climbs out of the clone, or an
+        absolute one outside it, names nothing.
+        """
+        if not isinstance(file, str):
+            return None
+        candidates: list[str] = []
+        for spelling in _path_spellings(file):
+            rel = normalise_path(spelling, self.root)
+            if rel is not None and rel not in candidates:
+                if rel in self.known:
+                    return rel
+                candidates.append(rel)
+        for rel in candidates:
+            if len(self._folded.get(rel.casefold(), ())) == 1:
+                return self._folded[rel.casefold()][0]
+        for rel in candidates:
+            composed = unicodedata.normalize("NFC", rel)
+            if len(self._composed.get(composed, ())) == 1:
+                return self._composed[composed][0]
+        return None
+
+    def covered_by(self, entry: object) -> frozenset:
+        """The unshown files one ``reviewed_files`` entry accounts for: a
+        rename under either path. An entry naming nothing real accounts
+        for none (extra paths are allowed, and simply add nothing)."""
+        rel = self.resolve(entry)
+        if rel is None:
+            return frozenset()
+        return frozenset({self.renamed.get(rel, rel)})
+
+    def coverage_error(self, data: dict) -> "tuple[str, list[str]] | None":
+        """Why a verdict's ``reviewed_files`` does not account for the
+        cut, with the files it missed — or None when it does, and when
+        nothing was cut (the list is optional and never read)."""
+        if not self.unshown:
+            return None
+        if data.get("reviewed_files") is None:
+            missing = sorted(self.unshown)
+            return ("the diff was cut and the verdict carries no reviewed_files: "
+                    f"it does not account for {_name_files(missing)}", missing)
+        raw = data["reviewed_files"]
+        if not isinstance(raw, list):
+            missing = sorted(self.unshown)
+            return ("reviewed_files must be a list of paths when the diff was "
+                    f"cut, not {type(raw).__name__}: it does not account for "
+                    f"{_name_files(missing)}", missing)
+        covered: set[str] = set()
+        for index, entry in enumerate(raw):
+            if not isinstance(entry, str):
+                missing = sorted(self.unshown)
+                return (f"reviewed_files[{index}] is not a path "
+                        f"({type(entry).__name__}): the verdict does not account "
+                        f"for {_name_files(missing)}", missing)
+            covered |= self.covered_by(entry)
+        missing = sorted(self.unshown - covered)
+        if missing:
+            return ("reviewed_files does not account for files the prompt did "
+                    f"not show in full: {_name_files(missing)}", missing)
+        return None
+
+    def place(self, file: object) -> "str | None":
+        """The file a finding names, in the diff's own spelling — a
+        changed path or one tracked at head — or None when the path is
+        neither (it is nowhere in what the review compares)."""
+        return self.resolve(file)
+
+    def line_counts(self, path: str) -> "dict[str, int]":
+        """How many lines each copy of ``path`` the review compares has,
+        keyed ``head``, ``base`` and ``reviewed``. ``head``: a path the
+        head holds. ``base``: a path the diff changed, at the merge-base
+        — where a line the whole change removed keeps its number.
+        ``reviewed``: on a fix round, the same paths at the last reviewed
+        commit — where a line the fix round removed keeps its number. A
+        finding on removed code counts from the copy that still had it,
+        so the longest copy is the limit. A rename is one file under
+        either name: the old side's older copies belong to the new, and
+        the new side's head copy to the old. A file the diff does not
+        change has only the head (its older copies are the same); a
+        copy that cannot be read is left out."""
+        copies: "list[tuple[str, str]]" = []
+        named = self.renamed.get(path, path)
+        if named in self.tracked:
+            copies.append((named, "head"))
+        olds = {path, *(old for old, new in self.renamed.items() if new == path)}
+        older = ("base", "reviewed") if self.delta_base else ("base",)
+        copies += [(old, at) for old in sorted(olds) if old in self.changed
+                   for at in older]
+        counts: dict[str, int] = {}
+        for copy, at in copies:
+            count = self.line_count(copy, at) if self.line_count is not None else None
+            if count is not None:
+                counts[at] = max(counts.get(at, 0), count)
+        return counts
+
+
 class _InvalidVerdict(Exception):
     """Internal: the output is not valid verdict JSON (reason in the str)."""
+
+
+class _CoverageMiss(_InvalidVerdict):
+    """Internal (F-124): the verdict does not account for the files the
+    prompt did not show in full — ``missing`` on the exception, and on
+    the report it becomes (:attr:`L2Report.uncovered`)."""
+
+    def __init__(self, reason: str, missing: "list[str]"):
+        super().__init__(reason)
+        self.missing = missing
 
 
 class _DuplicateKey(ValueError):
@@ -597,30 +977,50 @@ def _extract_json(output: Any) -> Any:
     raise _InvalidVerdict(reason)
 
 
-def _invalid(reason: str) -> L2Report:
-    """The AC-1 outcome: unparsable/invalid verdict JSON is a FAIL."""
+def _invalid(reason: str, uncovered: "Sequence[str]" = ()) -> L2Report:
+    """The AC-1 outcome: unparsable/invalid verdict JSON is a FAIL. F-124:
+    an unaccounted cut rides along as ``uncovered`` (never stored)."""
     return L2Report(
         verdict="fail",
         findings=[Finding("invalid_verdict_json", reason)],
         parse_error=reason,
+        uncovered=list(uncovered),
     )
 
 
-def _validated_report(data: Any) -> L2Report:
+def _validated_report(data: Any, files: "ReviewFiles | None" = None) -> L2Report:
     """Validate the parsed verdict object and compute the effective verdict.
+
+    F-124: under a :class:`ReviewFiles` two more rules run beside the
+    shape checks — coverage first (a seat that has not read the cut
+    files gets no repair turn, whatever else its verdict gets wrong),
+    then each finding's place.
 
     Raises:
         _InvalidVerdict: On any shape violation — the caller turns it into
-            the AC-1 FAIL.
+            the AC-1 FAIL. _CoverageMiss for an unaccounted cut.
     """
     if not isinstance(data, dict):
         raise _InvalidVerdict(f"verdict JSON is not an object: {type(data).__name__}")
+    try:
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        # JSON escapes an unpaired surrogate and Python decodes it, but it
+        # is not text: it can reach no report, prompt or key (finding_key
+        # used to raise out of here on it).
+        raise _InvalidVerdict(
+            "the verdict carries text that is not Unicode text "
+            "(a lone surrogate)") from exc
     declared = data.get("verdict")
     if not isinstance(declared, str) or declared.strip().lower() not in ("pass", "fail"):
         raise _InvalidVerdict(f'verdict must be "pass" or "fail", got {declared!r}')
     raw_findings = data.get("findings", [])
     if not isinstance(raw_findings, list):
         raise _InvalidVerdict("findings must be a list")
+    if files is not None:
+        failure = files.coverage_error(data)
+        if failure is not None:
+            raise _CoverageMiss(*failure)
 
     findings: list[L2Finding] = []
     blocking = False
@@ -688,12 +1088,48 @@ def _validated_report(data: Any) -> L2Report:
             # Delta mode is unaffected: apply_convergence treats None and
             # blank alike (out_of_delta_without_missed_earlier).
             missed = None
+        # F-124: ``file`` is absent, null or a string. Anything else used
+        # to reach finding_key, whose join raises TypeError — one
+        # malformed reviewer JSON crashed the run.
+        file = item.get("file")
+        if file is not None and not isinstance(file, str):
+            raise _InvalidVerdict(
+                f"finding {index} has a non-string file ({type(file).__name__})")
+        if files is not None and isinstance(file, str):
+            if not file.strip():
+                # A blank names no file: a fileless finding — and stored
+                # as one, so no later rule reads a stray space as a path.
+                file = None
+            else:
+                # F-124: every finding names a real place — a changed file
+                # or one tracked at head (a sibling site) — and a line
+                # lies inside the file. The file's longest copy is the
+                # limit: a finding on the code a diff removed counts its
+                # line from the base copy.
+                file = files.place(file)
+                if file is None:
+                    raise _InvalidVerdict(
+                        f"finding {index} names a file that is neither "
+                        f"changed nor in the reviewed tree: {item.get('file')!r}")
+                if line is not None:
+                    counts = files.line_counts(file)
+                    if not counts:
+                        raise _InvalidVerdict(
+                            f"finding {index} names {file!r}, which cannot be "
+                            f"read at head or at base")
+                    if line > max(counts.values()):
+                        raise _InvalidVerdict(
+                            f"finding {index} names {file!r} line {line}, past "
+                            "the end of the file ("
+                            + ", ".join(f"{size} lines {_WHERE[at]}"
+                                        for at, size in sorted(counts.items()))
+                            + ")")
         finding = L2Finding(
             id=str(item.get("id") or f"L2-{index + 1}"),
             text=text,
             axis=axis,
             severity=severity,
-            file=item.get("file"),
+            file=file,
             line=line,
             missed_earlier=missed,
             # F-94: strict — the JSON literal true and nothing else
@@ -712,18 +1148,26 @@ def _validated_report(data: Any) -> L2Report:
     return L2Report(verdict=verdict, findings=findings, declared=declared)
 
 
-def parse_verdict(output: Any) -> L2Report:
+def parse_verdict(output: Any, files: "ReviewFiles | None" = None) -> L2Report:
     """Parse and enforce the reviewer's verdict output.
 
     Args:
         output: The reviewer session's result — a string, or ``None`` /
             non-text when the session failed, aborted or timed out before
             producing one.
+        files: F-124 — what this review's seats could see
+            (:class:`ReviewFiles`). Given, two rules run beside the shape
+            checks: a cut diff's verdict must account for every file the
+            cut hid (``reviewed_files``), and every finding's ``file`` /
+            ``line`` must name a real place. ``None`` is the bare parse —
+            the ``file`` type check still runs, the two rules do not;
+            every review site passes its files.
 
     Returns:
         The :class:`L2Report`. Verdict ``fail`` whenever the output is not
         text, is not valid verdict JSON, the declared verdict is ``fail``,
-        or any finding is ``blocking`` on either axis.
+        any finding is ``blocking`` on either axis, or (under ``files``)
+        the verdict breaks one of F-124's rules.
 
     Raises:
         Nothing — invalid output is a returned FAIL, never an exception:
@@ -736,7 +1180,9 @@ def parse_verdict(output: Any) -> L2Report:
             "FAIL, not a crash"
         )
     try:
-        return _validated_report(_extract_json(output))
+        return _validated_report(_extract_json(output), files)
+    except _CoverageMiss as exc:
+        return _invalid(str(exc), uncovered=exc.missing)
     except _InvalidVerdict as exc:
         return _invalid(str(exc))
 
@@ -745,6 +1191,7 @@ def parse_reviews_with_retry(
     sessions: Sequence[Any],
     rerun: Callable[..., Any] | None = None,
     stop: Callable[[Any], bool] | None = None,
+    files: "ReviewFiles | None" = None,
 ) -> tuple[list[L2Report], int]:
     """Parse the fan-out's reviewer seats, retrying a seat that could not
     speak the verdict protocol exactly once (PR #90 round 2).
@@ -783,6 +1230,9 @@ def parse_reviews_with_retry(
             record, and every later re-run would only burn tokens
             against a dead quota. The reports list may then be short;
             the caller never merges it.
+        files: F-124 — the review's :class:`ReviewFiles`, handed to both
+            parses (the seat's own and its re-run's), so a re-run is judged
+            by the same coverage and place rules as the first run.
 
     Returns:
         ``(reports, retries)`` — one :class:`L2Report` per seat, the
@@ -792,7 +1242,8 @@ def parse_reviews_with_retry(
     retries = 0
     for seat_no, session in enumerate(sessions, start=1):
         report = parse_verdict(
-            session.result if session.status == "completed" else None
+            session.result if session.status == "completed" else None,
+            files=files,
         )
         stopped = False
         if report.parse_error is not None and rerun is not None:
@@ -805,7 +1256,8 @@ def parse_reviews_with_retry(
                     retried = parse_verdict(
                         retry_session.result
                         if retry_session.status == "completed"
-                        else None
+                        else None,
+                        files=files,
                     )
                     if retried.parse_error is None:
                         report = retried

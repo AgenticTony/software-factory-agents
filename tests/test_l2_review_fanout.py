@@ -485,7 +485,7 @@ def test_seeded_eval_json_counts_false_fails(tmp_path):
                 "id": "R-1",
                 "axis": "standards",
                 "severity": "blocking",
-                "file": "src/style.py",
+                "file": "app/store.py",
                 "text": "a style complaint on a known-clean diff",
             }
         ]

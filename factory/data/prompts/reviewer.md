@@ -147,7 +147,8 @@ for one:
       "missed_earlier": "only on fix rounds: why round one missed a finding outside the delta",
       "sibling": true
     }
-  ]
+  ],
+  "reviewed_files": ["path/from/the/changed-file list"]
 }
 ```
 
@@ -171,3 +172,13 @@ for one:
   a defect class — never a defect this diff causes; draw the line as the
   sibling section above says.
 - Findings are not re-ranked across axes; the axes stay separate.
+- `reviewed_files` lists the paths you reviewed. It is required when
+  the prompt names files not shown in full: list every one of them (a
+  renamed file under either path) — a verdict that misses one, or that
+  carries no list, is invalid and treated as a FAIL. When the prompt
+  cuts nothing it is optional and never checked.
+- Every finding's `file` is a path the change touches or a file that
+  exists at the head, and its `line` lies inside that file. A finding
+  that names a place that is not there is an invalid verdict too. A
+  finding with no file (a contract-level finding) stays valid: leave
+  `file` out rather than guess.

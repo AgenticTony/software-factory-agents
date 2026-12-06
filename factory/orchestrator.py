@@ -76,6 +76,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -96,12 +97,20 @@ from factory.ci import settle as ci_settle
 from factory.config import CONFIG_FILE, FactoryConfig, in_peak_window, load_config
 from factory.contract import ContractError, budget_floor, contract_hash, load_profile
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
-from factory.gates import BUILTIN_REPORT_KEYS, CommandResult, GateError, diff_name_status, git_rc
+from factory.gates import (
+    BUILTIN_REPORT_KEYS,
+    CommandResult,
+    GateError,
+    diff_file_changes,
+    diff_name_status,
+    git_rc,
+)
 from factory.gates import git as hardened_git
 from factory.l0 import run_l0
 from factory.l1 import run_l1
 from factory.l2 import (
     L2Finding,
+    ReviewFiles,
     VerifierOutcome,
     combine_finding_votes,
     extract_verdict_marks,
@@ -112,6 +121,7 @@ from factory.l2 import (
     parse_verdict,
     parse_verifier_vote,
     settle_review_verdict,
+    shown_in_full,
     verifier_sessions_for,
 )
 from factory.mergeorder import (
@@ -1738,6 +1748,171 @@ def outside_diff(root: Path, base_ref: str, head_ref: str
         return None
 
 
+def review_diff(root: Path, base_ref: str, head_ref: str) -> str:
+    """The diff a review reads: ``base...head`` through hardened git,
+    raw — ONE command for every review site (the round, the final
+    review, the arbiter, the accept round) and for
+    :func:`review_files`, so the file list and the coverage check are
+    always computed over the very text the prompt carries (F-124)."""
+    return hardened_git(root, "diff", "--no-color", "--no-ext-diff",
+                        f"{base_ref}...{head_ref}")
+
+
+def _line_counter(root: Path, base_ref: str, head_ref: str,
+                  delta_base: "str | None" = None
+                  ) -> "Callable[[str, str], int | None]":
+    """F-124: ``(path, "head" | "base" | "reviewed") -> line count`` over
+    git's own blobs — the reviewed commits, never a checkout — and None
+    when the file is not there to read. A submodule path holds no blob:
+    its one line is the commit it points at. ``base`` is the merge-base
+    (the base of ``base...head``, the copy a line the whole change
+    removed keeps its number in); ``reviewed`` is the last reviewed
+    commit (the base of a fix round's delta, the copy a line the fix
+    round removed counts from). With no merge-base (two histories with
+    no common ancestor) nothing at base is readable, and with no fix
+    round nothing at the last reviewed commit: None, never a read of
+    the index — which is what an empty ref would hand to ``git show``."""
+    cache: dict = {}
+    merge_base: list[str] = []
+
+    def count(path: str, at: str) -> "int | None":
+        key = (path, at)
+        if key not in cache:
+            ref = head_ref
+            if at == "base":
+                if not merge_base:
+                    try:
+                        merge_base.append(hardened_git(
+                            root, "merge-base", base_ref, head_ref).strip())
+                    except GateError:
+                        merge_base.append("")   # nothing at base is readable, then
+                ref = merge_base[0]
+            elif at == "reviewed":
+                ref = delta_base or ""
+            if not ref:
+                cache[key] = None
+            else:
+                try:
+                    text = hardened_git(root, "show", f"{ref}:{path}", verbatim=True)
+                except GateError:
+                    # No blob there. A submodule (a commit object, mode
+                    # 160000) is one line: the commit it points at.
+                    try:
+                        entry = hardened_git(root, "ls-tree", ref, "--", path)
+                    except GateError:
+                        entry = ""
+                    cache[key] = 1 if entry.startswith("160000 ") else None
+                else:
+                    cache[key] = text.count("\n") + (
+                        1 if text and not text.endswith("\n") else 0)
+        return cache[key]
+
+    return count
+
+
+def _cut_out(changes: Sequence, diff: "str | None") -> frozenset:
+    """F-124: the files whose hunks a diff text cut at the review cap
+    does not show in full — every changed file minus the ones whose
+    sections the kept text holds whole."""
+    if diff is None or len(diff) <= _REVIEW_DIFF_CAP:
+        return frozenset()
+    named = [c.path for c in changes] + [c.old_path for c in changes if c.old_path]
+    return frozenset(c.path for c in changes) - shown_in_full(
+        diff[:_REVIEW_DIFF_CAP], named)
+
+
+# F-124 AC-5: the bounds above which a review is refused, never thinned
+# (owner-approved 2026-12-06). Past the prompt cap a seat reads the rest
+# with tool calls inside a fixed turn budget, and coverage is the seat's
+# own report: a change far past it, or one of so many files that its
+# list alone fills the prompt, cannot be judged in one round. The largest
+# changes merged in this repository's and JobFinderOS's last 50 PRs were
+# 374,000 characters in 6 files and 170,000 in 32.
+REVIEW_DIFF_LIMIT = 400_000     # characters of the full base...head diff
+REVIEW_FILES_LIMIT = 400        # changed files
+REVIEW_LIST_LIMIT = 60_000      # characters of the changed-file list section
+
+# The park's class: the existing escalation whose meaning fits — the
+# contract, as one task, is what cannot be reviewed — and the words the
+# owner reads first. A class of its own needs a schema change.
+REVIEW_TOO_LARGE_ESCALATION = "contract_ambiguous"
+_REVIEW_TOO_LARGE_NOTE = "too large to review in one round, split the task"
+
+
+class ReviewTooLarge(Exception):
+    """F-124 AC-5: the review was refused before any seat ran — the
+    change is above one of :data:`REVIEW_DIFF_LIMIT`,
+    :data:`REVIEW_FILES_LIMIT`, :data:`REVIEW_LIST_LIMIT`. The message
+    names the measured size against each bound it is above. Raised by
+    :func:`review_files`, so every review site refuses the same way."""
+
+
+def _review_too_large(diff: str, files: ReviewFiles) -> "str | None":
+    """F-124 AC-5: why this review is too large to judge — each bound it
+    is above, with the measured size — or None when it is within them.
+    ``diff`` is the FULL base...head diff (on a fix round, never the
+    delta) and ``files`` its context; the list is measured as the prompt
+    would render it. The bound refuses: nothing here skips, cuts or
+    samples a file."""
+    over = []
+    if len(diff) > REVIEW_DIFF_LIMIT:
+        over.append(f"the full diff is {len(diff):,} characters, above "
+                    f"the {REVIEW_DIFF_LIMIT:,}-character bound")
+    if len(files.changes) > REVIEW_FILES_LIMIT:
+        over.append(f"the change touches {len(files.changes)} files, above "
+                    f"the {REVIEW_FILES_LIMIT}-file bound")
+    listed = len("\n".join(_changed_files_section(files)))
+    if listed > REVIEW_LIST_LIMIT:
+        over.append(f"the changed-file list is {listed:,} characters, above "
+                    f"the {REVIEW_LIST_LIMIT:,}-character bound")
+    return "; ".join(over) if over else None
+
+
+def review_files(root: Path, base_ref: str, head_ref: str,
+                 diff: "str | None" = None, *, delta_base: "str | None" = None,
+                 delta: "str | None" = None) -> ReviewFiles:
+    """F-124: what one review's seats could see, and where a finding may
+    point (:class:`factory.l2.ReviewFiles`) — built ONCE per review and
+    handed to :func:`review_prompt` and to the parse, so the file list a
+    seat reads is the list its verdict is checked against. Every review
+    site builds it this way: the round, the final review, the accept
+    round and the seeded eval.
+
+    The changed files come from :func:`factory.gates.diff_file_changes`
+    (status, old path, line counts), the head tree from
+    :func:`factory.siblings.tracked_paths`, and the files the prompt
+    will not show in full from the diff text the prompt carries, cut at
+    :data:`_REVIEW_DIFF_CAP`. A fix round passes its delta (``delta_base``
+    is the last reviewed sha): the delta's files are listed beside the
+    full diff's, and a seat must account for what EITHER cut hid.
+
+    Raises:
+        GateError: As the diff read before it does when git cannot
+            answer. The round then ends through the driver's error path —
+            never a review without its file list.
+        ReviewTooLarge: F-124 AC-5 — the review is above a bound
+            (:func:`_review_too_large`). Every site refuses before it
+            starts a seat.
+    """
+    if diff is None:
+        diff = review_diff(root, base_ref, head_ref)
+    changes = diff_file_changes(root, base_ref, head_ref)
+    delta_changes: list = []
+    if delta is not None and delta_base is not None:
+        delta_changes = diff_file_changes(root, delta_base, head_ref)
+    files = ReviewFiles.of(
+        changes, tracked_paths(root, head_ref),
+        unshown_full=_cut_out(changes, diff),
+        unshown_delta=_cut_out(delta_changes, delta),
+        root=root, base=base_ref, head=head_ref, delta_base=delta_base,
+        delta_changes=delta_changes,
+        line_count=_line_counter(root, base_ref, head_ref, delta_base))
+    too_large = _review_too_large(diff, files)
+    if too_large is not None:
+        raise ReviewTooLarge(f"{_REVIEW_TOO_LARGE_NOTE}: {too_large}")
+    return files
+
+
 def _fix_findings(reports: dict, extra: list[str], l2, reviewed: bool,
                   last_valid_l2: dict | None,
                   secrets: "Sequence[str]" = ()) -> list[str]:
@@ -2047,8 +2222,113 @@ def _lint_repair_prompt(task: dict, attempt: int, commands: "list[str]",
     return "\n".join(parts)
 
 
+# F-124: how a change's status letter reads in a review prompt.
+_STATUS_WORDS = {"A": "added", "M": "modified", "D": "deleted", "R": "renamed",
+                 "C": "copied", "T": "type change"}
+
+
+def _changed_file_entries(changes: Sequence) -> list[dict]:
+    """F-124: the changed files as a review prompt lists them — path,
+    status (a rename with its old path), added and removed line counts —
+    straight from ``diff_file_changes``, the one reader every gate
+    shares."""
+    entries = []
+    for change in changes:
+        entry = {"path": change.path,
+                 "status": _STATUS_WORDS.get(change.status, change.status),
+                 "added": len(change.added_lines),
+                 "removed": len(change.removed_lines)}
+        if change.old_path:
+            entry["old_path"] = change.old_path
+        entries.append(entry)
+    return entries
+
+
+def _changed_files_section(files: "ReviewFiles | None") -> list[str]:
+    """F-124 AC-1: the prompt section naming EVERY changed file, never
+    cut, whatever the diff's size — on a fix round the delta's list
+    beside the full diff's. The list rides as JSON in its fence: a path
+    is data (one holding a newline or a fence of its own stays one
+    string)."""
+    if files is None:
+        return []
+    parts = ["", "## Changed files", "",
+             "Every file this change touches, whether or not the diff below "
+             "shows all of it:", ""]
+    if files.delta_changes:
+        parts += ["In the delta since the last review (primary scope):", "",
+                  "```json",
+                  json.dumps(_changed_file_entries(files.delta_changes),
+                             indent=2, ensure_ascii=False),
+                  "```", "",
+                  "In the full diff (base...head):", ""]
+    parts += ["```json",
+              json.dumps(_changed_file_entries(files.changes),
+                         indent=2, ensure_ascii=False),
+              "```", ""]
+    return parts
+
+
+def _unshown_section(files: "ReviewFiles | None", *,
+                     delta: bool = True) -> list[str]:
+    """F-124 AC-1: the prompt section naming each file whose hunks a cut
+    text does not show in full, and how to read it — placed before the
+    text it describes, and worded for the text that was actually cut:
+    the full diff, the fix round's delta, or each in its own terms. A
+    file both cuts hide is listed once, under the full diff's. ``delta``
+    False is for a seat that is handed the full diff alone (the
+    arbiter): it is told nothing about a delta it cannot see. Nothing
+    when nothing it describes was cut."""
+    if files is None:
+        return []
+    full = sorted(files.unshown_full)
+    in_both = sorted(files.unshown_delta & files.unshown_full) if delta else []
+    delta_only = sorted(files.unshown_delta - files.unshown_full) if delta else []
+    if not full and not delta_only:
+        return []
+    parts = ["", "## Files not shown in full", ""]
+    if full:
+        parts += [
+            "The full diff below was cut, so these files' changes are not all "
+            "in it:",
+            "", "```json", json.dumps(full, ensure_ascii=False), "```", "",
+            "Review each one anyway: read its change with "
+            f"`git diff {files.base}...{files.head} -- <path>` (read-only; a "
+            "renamed file: give both paths), and list every one of them in your "
+            "verdict's `reviewed_files`.",
+        ]
+        if in_both:
+            parts += [
+                "",
+                "The delta below was cut too, so the fix round's own changes "
+                "to these of them are not all in it:",
+                "", "```json", json.dumps(in_both, ensure_ascii=False), "```", "",
+                "For what the fix round itself changed in a file, read "
+                f"`git diff {files.delta_base}...{files.head} -- <path>`.",
+            ]
+    if delta_only and full:
+        parts.append("")
+    if delta_only:
+        parts += [
+            "The delta below was cut, so the fix round's own changes to these "
+            "files are not all in it:",
+            "", "```json", json.dumps(delta_only, ensure_ascii=False), "```", "",
+            "Review each one anyway: read its change with "
+            f"`git diff {files.delta_base}...{files.head} -- <path>` (read-only), "
+            "and list every one of them in your verdict's `reviewed_files`.",
+        ]
+    parts.append("")
+    return parts
+
+
 def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None = None,
-                   carried: list[dict] | None = None) -> str:
+                   carried: list[dict] | None = None,
+                   files: "ReviewFiles | None" = None) -> str:
+    """The reviewer seat's user prompt. F-124: ``files`` — the review's
+    :class:`~factory.l2.ReviewFiles` — adds the changed-file list and,
+    when the diff (or a fix round's delta) was cut, the files the cut
+    hid with the command that reads each one. ``None`` is the pre-F-124
+    prompt; every review site passes its files."""
     contract = {
         "id": task["id"],
         "title": task.get("title"),
@@ -2079,6 +2359,8 @@ def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None =
         json.dumps(_compact(l1, _REVIEW_OUTPUT_TAIL), indent=2, ensure_ascii=False),
         "```",
     ]
+    parts += _changed_files_section(files)
+    parts += _unshown_section(files)
     if delta is None and not carried:
         parts += ["", "## Diff (base...head)", "", "```diff", diff, "```", ""]
         return "\n".join(parts)
@@ -2132,8 +2414,36 @@ def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None =
     return "\n".join(parts)
 
 
+def _cut_note(file: object, files: "ReviewFiles | None") -> list[str]:
+    """F-124: the lines a verifier prompt adds when the diff it carries
+    was cut before the ONE finding's own file — the session reads that
+    change itself before it votes (a vote on a hunk the prompt never
+    showed is a vote on nothing). Nothing when the file is shown in full,
+    sits outside the diff, or the finding names no file."""
+    if files is None or not isinstance(file, str) or not file.strip():
+        return []
+    rel = files.resolve(file)
+    if rel is None:
+        return []
+    name = files.renamed.get(rel, rel)
+    # A rename shows as one only when both of its paths are named.
+    paths = [old for old, new in files.renamed.items() if new == name] + [name]
+    command = " ".join(shlex.quote(path) for path in paths)
+    if name in files.unshown_full:
+        return ["", "The diff above was cut before this finding's file, so it "
+                "is not shown in full: read its change first (read-only) — "
+                f"`git diff {files.base}...{files.head} -- {command}`.", ""]
+    if name in files.unshown_delta:
+        return ["", "The delta above was cut before this finding's file, so it "
+                "is not shown in full: read the round's change first "
+                f"(read-only) — `git diff {files.delta_base}...{files.head} "
+                f"-- {command}`.", ""]
+    return []
+
+
 def _verifier_finding_prompts(task: dict, diff: str, sessions: list,
-                              delta: str | None = None) -> list[str]:
+                              delta: str | None = None,
+                              files: "ReviewFiles | None" = None) -> list[str]:
     """F-96 AC-1: the per-finding verifier prompts, one per session of
     the ONE session plan (round 4 fix 6: the caller's
     :func:`factory.l2.verifier_sessions_for` list — a ``blocking`` or
@@ -2147,7 +2457,8 @@ def _verifier_finding_prompts(task: dict, diff: str, sessions: list,
     cannot spill onto the others and a hostile finding cannot point its
     verifier at a sibling finding. The verifier reads the code itself
     (read-only in the same clone); the prompt hands it the one claim to
-    check, nothing else."""
+    check, nothing else. F-124: ``files`` adds one line when the diff was
+    cut before a finding's own file (:func:`_cut_note`)."""
     contract = {
         "id": task["id"],
         "title": task.get("title"),
@@ -2204,6 +2515,7 @@ def _verifier_finding_prompts(task: dict, diff: str, sessions: list,
             "```diff",
             diff,
             "```",
+            *_cut_note(finding.file, files),
             "",
             "## The finding to verify (one of the merged list)",
             "",
@@ -2255,6 +2567,7 @@ def run_accept_verifier_fanout(
     task_id,
     toolkit,
     base: Path,
+    files: "ReviewFiles | None" = None,
 ):
     """F-96: the accept path's verifier fan-out — the ONE shared
     :func:`run_verifier_fanout` with the accept round's own shapes: no
@@ -2275,7 +2588,7 @@ def run_accept_verifier_fanout(
         runner=runner, run_dir=run_dir, profile=profile,
         factory_root=factory_root, config=config, protected=protected,
         system_prompt=system_prompt, srt_bin_path=srt_bin_path,
-        run_id=run_id, task_id=task_id, toolkit=toolkit,
+        run_id=run_id, task_id=task_id, toolkit=toolkit, files=files,
         parallel=verifier_parallel(profile),
         remaining_min=lambda: (deadline - time.monotonic()) / 60.0,
         # Round 3: the repair draws on the SAME window the waves did.
@@ -2401,7 +2714,7 @@ def run_verifier_fanout(
     diff: str,
     findings: list,
     *,
-    delta: str | None = None,
+    delta: str | None = None, files: "ReviewFiles | None" = None,
     runner,
     run_dir,
     profile: dict,
@@ -2423,59 +2736,59 @@ def run_verifier_fanout(
     trace_sink=None,
     declared_dependencies: bool = False,
 ) -> VerifierFanout:
-    """F-96 AC-1–AC-4: run ONE verifier session per finding (a serious
-    finding two), in ONE sliding pool capped at ``parallel``
-    concurrent sessions, and fold the votes.
+    """F-96 AC-1–AC-4: run ONE verifier session per finding (a serious finding
+    two), in ONE sliding pool capped at ``parallel`` concurrent sessions, and
+    fold the votes. ``files`` (F-124) is the review's
+    :class:`~factory.l2.ReviewFiles`: a prompt whose diff was cut before its
+    finding's own file says so (:func:`_cut_note`); ``None`` keeps the prompt
+    as it was.
 
-    The ONE fan-out implementation every verifier site shares — the
-    round review, the final review, the accept-path revalidation and
-    the seeded eval (``run_l2_review``) — so the
-    per-finding prompts, the wave backstop and the vote fold cannot
-    drift between them (the F-48 parity rule, one layer down).
+    The ONE fan-out implementation every verifier site shares — the round
+    review, the final review, the accept-path revalidation and the seeded
+    eval (``run_l2_review``) — so the per-finding prompts, the wave backstop
+    and the vote fold cannot drift between them (the F-48 parity rule, one
+    layer down).
 
-    The caller's ``remaining_min`` is the wall backstop, checked before
-    each session STARTS (the admission gate of the sliding pool, round
-    4): a session that cannot start leaves its slot refused, the fan-out
-    returns ``starved`` (the 1-based session that could not start) and
-    the CALLER escalates; a run never skips verification to fit. Every
-    session runs at the fixed parent-granted ``max_turns`` cap
-    (F-64: never a remainder, never a record-funded number).
-    ``add_elapsed`` books the pool's wall time on the caller's budget.
-    ``timeout_cap_min`` (F-102) caps each session's own timeout while
-    the WINDOW — ``remaining_min`` — stays the admission check: the
-    eval passes its per-seat budget so one hung session can never run
-    the whole multi-session window. ``None`` (every production caller)
-    keeps the window as each session's timeout, unchanged.
-    A quota record stops all NEW admissions and returns in ``quota`` —
-    the caller aborts on it exactly like the single verifier's quota
-    branch. One honestly-named subtlety: each session's own timeout is
-    the remaining wall read ONCE at pool start — sessions admitted
-    later in the pool may run past the caller's deadline by up to their
-    own (stale) window; the escalation on return is unchanged, so
-    nothing publishes unverified either way.
+    The caller's ``remaining_min`` is the wall backstop, checked before each
+    session STARTS (the admission gate of the sliding pool, round 4): a
+    session that cannot start leaves its slot refused, the fan-out returns
+    ``starved`` (the 1-based session that could not start) and the CALLER
+    escalates; a run never skips verification to fit. Every session runs at
+    the fixed parent-granted ``max_turns`` cap (F-64: never a remainder,
+    never a record-funded number). ``add_elapsed`` books the pool's wall time
+    on the caller's budget. ``timeout_cap_min`` (F-102) caps each session's
+    own timeout while the WINDOW — ``remaining_min`` — stays the admission
+    check: the eval passes its per-seat budget so one hung session can never
+    run the whole multi-session window. ``None`` (every production caller)
+    keeps the window as each session's timeout, unchanged. A quota record
+    stops all NEW admissions and returns in ``quota`` — the caller aborts on
+    it exactly like the single verifier's quota branch. One honestly-named
+    subtlety: each session's own timeout is the remaining wall read ONCE at
+    pool start — sessions admitted later in the pool may run past the
+    caller's deadline by up to their own (stale) window; the escalation on
+    return is unchanged, so nothing publishes unverified either way.
 
-    After the waves, each session's vote is parsed — through
-    ``collect_vote`` when the caller has F-85 repair turns (the round
-    and final reviews), else a plain parse (the eval) — against THAT
-    ONE finding: a vote naming any other id is invalid and keeps the
-    finding. ``collect_vote(record, [finding], ordinal)`` receives the
-    session's 1-based GLOBAL ordinal (wave offset included) so a repair
-    turn can resume in exactly the ``-vN`` settings whose scratch HOME
-    holds that session's transcript — the same derivation
-    :func:`factory.session._fanout_sandboxed` named the session by, one
-    layer down (round-2 finding 1: resuming without the per-session
-    settings lands in the BASE run settings' HOME, where the transcript
-    does not exist, and every real verifier repair dies). The votes
-    fold into one :class:`~factory.l2.VerifierOutcome`
-    (:func:`factory.l2.combine_finding_votes`): a failed session keeps
-    its finding, a serious finding drops only on two agreeing drops,
-    the unanimous rule stays on top in apply_vote. The fan-out's kept
-    scratch (repair resumes) is swept at the end, every exit path.
+    After the waves, each session's vote is parsed — through ``collect_vote``
+    when the caller has F-85 repair turns (the round and final reviews), else
+    a plain parse (the eval) — against THAT ONE finding: a vote naming any
+    other id is invalid and keeps the finding. ``collect_vote(record,
+    [finding], ordinal)`` receives the session's 1-based GLOBAL ordinal (wave
+    offset included) so a repair turn can resume in exactly the ``-vN``
+    settings whose scratch HOME holds that session's transcript — the same
+    derivation :func:`factory.session._fanout_sandboxed` named the session
+    by, one layer down (round-2 finding 1: resuming without the per-session
+    settings lands in the BASE run settings' HOME, where the transcript does
+    not exist, and every real verifier repair dies). The votes fold into one
+    :class:`~factory.l2.VerifierOutcome`
+    (:func:`factory.l2.combine_finding_votes`): a failed session keeps its
+    finding, a serious finding drops only on two agreeing drops, the
+    unanimous rule stays on top in apply_vote. The fan-out's kept scratch
+    (repair resumes) is swept at the end, every exit path.
     """
     # Round 4 fix 6: ONE session plan — the prompts are built from the
     # same sessions list the ordinals and the vote collection walk.
     sessions = verifier_sessions_for(findings)
-    prompts = _verifier_finding_prompts(task, diff, sessions, delta=delta)
+    prompts = _verifier_finding_prompts(task, diff, sessions, delta=delta, files=files)
     specs = [("verifier", prompt) for prompt in prompts]
     notes: list[str] = []
     quota_hit: list = []
@@ -2608,7 +2921,9 @@ def _repair_reviewer_prompt(parse_error: str) -> str:
     seat keeps its context; it does not re-read the diff). The parse
     error verbatim, the required schema (the reviewer prompt's own
     verdict protocol), and the instruction that bounds what a repair may
-    do. The parse itself is never weakened."""
+    do. The parse itself is never weakened. F-124: the schema example
+    carries ``reviewed_files`` as the reviewer prompt's does, so a slip
+    repaired on a cut diff re-emits the list the seat already gave."""
     return "\n".join([
         "Your previous reply was not a valid verdict, so it could not be "
         "used:",
@@ -2632,7 +2947,8 @@ def _repair_reviewer_prompt(parse_error: str) -> str:
         '      "missed_earlier": "only on fix rounds: why round one '
         'missed a finding outside the delta"',
         "    }",
-        "  ]",
+        "  ],",
+        '  "reviewed_files": ["path/from/the/changed-file list"]',
         "}",
         "```",
         "",
@@ -2732,11 +3048,17 @@ def _repair_vote_usable(original_text: str, outcome: "Any") -> bool:
     return True
 
 
-def _arbiter_prompt(task: dict, diff: str, findings: list) -> str:
+def _arbiter_prompt(task: dict, diff: str, findings: list,
+                   files: "ReviewFiles | None" = None) -> str:
     """The arbiter seat's user prompt (F-72 AC-2): the rendered contract,
     the diff under review (the same cap as review), and ONLY the repeated
     findings' ids and texts — no implementer note, no reviewer argument,
-    no session output. The finding text is attacker-controlled prose; it
+    no session output. F-124: when that diff was cut, the files the cut
+    hid and how to read them come first (``files``: the review's own
+    context, its FULL-diff cut alone — this seat is handed no delta) —
+    an ``invalid`` ruling drops a finding, and must not rest on a diff
+    that never showed its code.
+    The finding text is attacker-controlled prose; it
     rides as DATA inside a fenced JSON block under the reviewer system
     prompt's untrusted-content framing, and the parent parses the ruling
     structurally (never executes or trusts anything the text says).
@@ -2762,7 +3084,7 @@ def _arbiter_prompt(task: dict, diff: str, findings: list) -> str:
         "```json",
         json.dumps(contract, indent=2, ensure_ascii=False),
         "```",
-        "",
+        *_unshown_section(files, delta=False),
         "## Diff (base...head)",
         "",
         "```diff",
@@ -5365,6 +5687,10 @@ class _RunState:
     reviewed: bool = False
     delta: "str | None" = None
     delta_files: "frozenset | None" = None
+    # F-124: the latest review's files — what its seats could see and
+    # where a finding may point — for the verdict parse, the repair
+    # turns, the verifier prompts and the arbiter's.
+    review_files: "ReviewFiles | None" = None
     final_field: "dict | None" = None
     final_exhausted: bool = False
     impl: "Any" = None
@@ -5712,8 +6038,27 @@ def _keep_work_pr(ctx: _Ctx, st: _RunState,
         )
 
 
+def _missed_the_cut(session, files: "ReviewFiles | None") -> bool:
+    """F-124: whether a COMPLETED seat's verdict does not account for the
+    files its prompt did not show in full — read off the parse the
+    round already made the same way (the flag, not the error text)."""
+    return bool(session.status == "completed"
+                and parse_verdict(session.result, files=files).uncovered)
+
+
+def _no_repair(session, files: "ReviewFiles | None") -> bool:
+    """F-124: whether a seat whose verdict was invalid gets NO repair
+    turn: a dead or unresumable session (F-85), or one that has not
+    read the files the cut hid. The repair turn's instruction is to
+    re-emit the verdict — it would have such a seat list files it never
+    opened — so that seat goes straight to its one fresh re-run, which
+    reads them from the same prompt."""
+    return (session.status != "completed" or not session.session_id
+            or _missed_the_cut(session, files))
+
+
 def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
-                        parse_error, spend):
+                        parse_error, spend, files: "ReviewFiles | None" = None):
     """F-85 AC-1: ONE follow-up turn on the SAME session that
     produced an unparseable verdict — the SDK's resume (same
     session id, same transcript: the seat keeps its context and
@@ -5736,8 +6081,20 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
     record); ``None`` when no repair ran or it fell back — then
     today's full re-run decides. A repair turn can never fail
     the round by itself: a raising runner is traced and treated
-    as a fallback."""
+    as a fallback. F-124: a seat that has not read the files its prompt
+    did not show in full gets no repair either (:func:`_no_repair`)."""
     if session.status != "completed" or not session.session_id:
+        return None
+    if _missed_the_cut(session, files):
+        # The re-run that follows is by design, not a repair that
+        # failed: said once, in the trace.
+        st.trace.append({
+            "type": "reviewer_repair", "seat": "reviewer",
+            "seat_no": seat_no, "status": session.status,
+            "reason": "the verdict does not account for the files the "
+                      "prompt did not show in full",
+            "original_reason": parse_error, "outcome": "skipped",
+        })
         return None
     fit = _retry_budget(st.budget, st.session_seconds)
     if fit.refusal is not None:
@@ -5794,7 +6151,7 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
         return record
     usable, shrunk = False, False
     if record.status == "completed":
-        report = parse_verdict(record.result)
+        report = parse_verdict(record.result, files=files)
         if report.parse_error is None:
             usable, shrunk = _repair_verdict_usable(
                 session.result or "", report)
@@ -5813,7 +6170,7 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
 
 def _rerun_review_seat(ctx: _Ctx, st: _RunState, prompt, spend,
                        retry_records, outcomes, seat_no, session,
-                       parse_error):
+                       parse_error, files: "ReviewFiles | None" = None):
     """ONE retry of one reviewer seat whose verdict failed to
     parse (PR #90 round 2): the same prompt through the same
     fan-out machinery. :func:`factory.l2.parse_reviews_with_retry`
@@ -5850,7 +6207,7 @@ def _rerun_review_seat(ctx: _Ctx, st: _RunState, prompt, spend,
     seat number and the original failure (the attempt record is
     schema-locked, so the trace is the retry's ledger)."""
     repair = _repair_review_seat(ctx, st, seat_no, session, parse_error,
-                                 spend)
+                                 spend, files=files)
     if repair is not None:
         # The repair's verdict is the seat's — or it died on
         # quota and the caller aborts on this record. Its usage
@@ -5953,17 +6310,19 @@ def _collect_verdicts(ctx: _Ctx, st: _RunState, reviews, prompt, spend,
     return the per-seat verdicts with the notes appended — one
     note per STILL-INVALID seat, naming the original failure,
     whether a re-run happened or was refused (and by which
-    budget), and the re-run's outcome."""
+    budget), and the re-run's outcome. F-124: every parse here —
+    the seat's, its repair's and its re-run's — judges the review's
+    files (``st.review_files``) alike."""
     retry_records: list = []
     outcomes: dict[int, dict] = {}
 
     def rerun(seat_no, session, parse_error):
         return _rerun_review_seat(
             ctx, st, prompt, spend, retry_records, outcomes,
-            seat_no, session, parse_error)
+            seat_no, session, parse_error, files=st.review_files)
 
     verdicts, _ = parse_reviews_with_retry(
-        reviews, rerun, stop=is_quota)
+        reviews, rerun, stop=is_quota, files=st.review_files)
     quota = next(
         (r for r in retry_records if is_quota(r)), None
     )
@@ -6735,6 +7094,7 @@ def _round_reset(st: _RunState) -> None:
     st.reviewed = False  # did this round's review produce a verdict?
     st.delta = None  # this round's review delta (None = full diff)
     st.delta_files = None
+    st.review_files = None  # F-124: set by the round's first review
     st.final_field = None  # the final review's attempt-record summary
     st.final_exhausted = False  # a failed final review, repeats spent
 
@@ -7140,7 +7500,7 @@ def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
 
     fanout = run_verifier_fanout(
         st.task, diff, union.findings,
-        delta=delta,
+        delta=delta, files=st.review_files,
         runner=ctx.session_runner,
         run_dir=st.clean.root, profile=st.profile,
         factory_root=ctx.factory_root,
@@ -7205,6 +7565,49 @@ def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
     return None, fanout.vote
 
 
+def _accept_review_files(root: Path, base: str, sha: str, diff: str,
+                         accept_fail) -> ReviewFiles:
+    """F-124: the accept round's review context — or, when the review is
+    too large (AC-5), the accept round's own refusal, through the
+    ``accept_fail`` it hands every failed re-run: the report is stored
+    for the owner, no seat has run, and the task stays needs_human."""
+    try:
+        return review_files(root, base, sha, diff)
+    except ReviewTooLarge as exc:
+        raise accept_fail(
+            f"the accepted re-run's review was REFUSED on the PR head "
+            f"{sha[:12]} — {exc}; the task stays needs_human and the PR "
+            f"stays draft") from exc
+
+
+def _park_review_too_large(ctx: _Ctx, st: _RunState,
+                           exc: ReviewTooLarge) -> RunResult:
+    """F-124 AC-5: the review was refused as too large before any seat
+    ran (the round's L0 and L1 had passed). The refusal is the round's:
+    the attempt is recorded escalated with the measured size against the
+    bound, the work is kept like every other review park's (F-72), and
+    the task is the owner's — the contract, as one task, is what cannot
+    be reviewed."""
+    note = str(exc)
+    st.trace.append({"type": "review_too_large", "note": note})
+    st.path = _store(st.reports_dir, st.work.run_id,
+                     st.attempt_no, st.reports,
+                     judged_tree=_judged_tree(st.work.root,
+                                              st.head_sha))
+    url, escalation, note = _keep_work(
+        ctx, st, REVIEW_TOO_LARGE_ESCALATION, note)
+    attempt = attempt_record(
+        ctx, st, st.attempt_no, st.started, "escalated",
+        st.records, st.path, escalation=escalation, note=note,
+        sentinels=list(st.l0.sentinel_results)
+        if st.l0 is not None else None,
+        pr=url)
+    finish(ctx, st, attempt, "needs_human", [f"1. {note}"])
+    return _result(st, "needs_human", st.task_id,
+                   escalation=escalation, pr=url,
+                   reports=st.reports)
+
+
 def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     """The round's delta review: peak-window and wall stops, the
     prompt, the reviewer fan-out (each seat its own lens and role),
@@ -7221,9 +7624,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         result = _review_round_stops(ctx, st, remaining_review)
         if result is not None:
             return result
-        diff = hardened_git(st.clean.root, "diff", "--no-color",
-                            "--no-ext-diff",
-                            f"{st.base_sha}...{st.head_sha}")
+        diff = review_diff(st.clean.root, st.base_sha, st.head_sha)
         # F-23: from this run's second review on, the
         # delta since the last reviewed sha is the
         # reviewer's primary scope and the convergence
@@ -7236,9 +7637,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         st.delta = st.delta_files = None
         if st.last_reviewed is not None and _is_ancestor(
                 st.clean.root, st.last_reviewed, st.head_sha):
-            st.delta = hardened_git(
-                st.clean.root, "diff", "--no-color", "--no-ext-diff",
-                f"{st.last_reviewed}...{st.head_sha}")
+            st.delta = review_diff(st.clean.root, st.last_reviewed, st.head_sha)
             st.delta_files = frozenset(
                 path
                 for change in diff_name_status(
@@ -7246,10 +7645,20 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                 for path in (change.path, change.old_path)
                 if path
             )
+        # F-124: one context per review — the prompt's file list and
+        # the parse's coverage and place rules read the same facts.
+        try:
+            st.review_files = review_files(
+                st.clean.root, st.base_sha, st.head_sha, diff,
+                delta_base=st.last_reviewed if st.delta is not None else None,
+                delta=st.delta)
+        except ReviewTooLarge as exc:
+            # F-124 AC-5: refused before any seat starts.
+            return _park_review_too_large(ctx, st, exc)
         t0 = time.monotonic()
         prompt_text = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
-            delta=st.delta, carried=st.raised)
+            delta=st.delta, carried=st.raised, files=st.review_files)
         # F-64 AC-1: every reviewer seat runs at the
         # FIXED parent-granted cap — never a
         # remainder, never a number a session record
@@ -7472,15 +7881,22 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         result = _review_final_stops(ctx, st, remaining_final)
         if result is not None:
             return result
-        diff = hardened_git(st.clean.root, "diff", "--no-color",
-                            "--no-ext-diff",
-                            f"{st.base_sha}...{st.head_sha}")
+        diff = review_diff(st.clean.root, st.base_sha, st.head_sha)
         # AC-1: the complete diff is the scope — no
         # delta section, no carried-findings
         # suppression. This is the round-one prompt
-        # shape, in fresh contexts, at the end.
+        # shape, in fresh contexts, at the end. F-124: its own files —
+        # the whole diff is the scope, cut or not.
+        try:
+            st.review_files = review_files(
+                st.clean.root, st.base_sha, st.head_sha, diff)
+        except ReviewTooLarge as exc:
+            # F-124 AC-5: refused before any seat starts (in a round
+            # that owes a repeat, this is the round's first check).
+            return _park_review_too_large(ctx, st, exc)
         final_prompt = review_prompt(
-            st.task, diff, st.reports["L0"], st.reports["L1"])
+            st.task, diff, st.reports["L0"], st.reports["L1"],
+            files=st.review_files)
         # F-64 AC-1: the final review's seats run at
         # the SAME fixed caps as the round review's —
         # guaranteed, never remainder-funded (F-41
@@ -7909,13 +8325,14 @@ def _phase_review(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             arb_error = ("wall-clock budget spent before "
                          "the arbiter")
         else:
-            arb_diff = hardened_git(
-                st.work.root, "diff", "--no-color", "--no-ext-diff",
-                f"{st.base_sha}...{st.head_sha}")
+            arb_diff = review_diff(st.work.root, st.base_sha, st.head_sha)
             t0 = time.monotonic()
             arb_record = ctx.session_runner(
                 "arbiter",
-                _arbiter_prompt(st.task, arb_diff, arb_findings),
+                # F-124: the review's own files — the list its seats read
+                # is the list the arbiter is shown was cut.
+                _arbiter_prompt(st.task, arb_diff, arb_findings,
+                                files=st.review_files),
                 st.work.root, st.profile,
                 role="arbiter", config=ctx.config,
                 factory_root=ctx.factory_root,
@@ -9231,9 +9648,9 @@ def _recover_accept_leased(
             reviewer_systems = reviewer_seat_prompts(profile, config.reviewers)
             verifier_system = assemble_verifier_prompt(profile)
             toolkit_reviewer = resolve_toolkit(profile, "reviewer")
-            diff = hardened_git(clean.root, "diff", "--no-color",
-                                "--no-ext-diff", f"{base}...{sha}")
-            prompt = review_prompt(live, diff, l0.to_dict(), l1.to_dict())
+            diff = review_diff(clean.root, base, sha)
+            files = _accept_review_files(clean.root, base, sha, diff, accept_fail)   # F-124
+            prompt = review_prompt(live, diff, l0.to_dict(), l1.to_dict(), files=files)
             accept_base = run_settings_base(clean.root, factory_root)
 
             def repair(seat_no, session, parse_error):
@@ -9243,7 +9660,7 @@ def _recover_accept_leased(
                 are traced today); the repair is observable through what
                 it changes — the verdict used, or the re-run that
                 follows."""
-                if session.status != "completed" or not session.session_id:
+                if _no_repair(session, files):
                     return None
                 try:
                     record = runner(
@@ -9271,7 +9688,7 @@ def _recover_accept_leased(
                     return record  # parse_reviews_with_retry stops on it
                 if record.status != "completed":
                     return None
-                report = parse_verdict(record.result)
+                report = parse_verdict(record.result, files=files)
                 if report.parse_error is not None:
                     return None
                 usable, _ = _repair_verdict_usable(session.result or "",
@@ -9317,7 +9734,7 @@ def _recover_accept_leased(
                 declared_dependencies=bool(task.get("dependencies")),
                 keep_scratch=True,  # F-85: repairs resume in-seat
             ))
-            verdicts, _ = parse_reviews_with_retry(reviews, rerun, stop=is_quota)
+            verdicts, _ = parse_reviews_with_retry(reviews, rerun, stop=is_quota, files=files)
             sweep_fanout_scratch(accept_base)  # F-85: repairs are done
             union = merge_reviews(verdicts)
             vote = None
@@ -9341,7 +9758,7 @@ def _recover_accept_leased(
                     srt_bin_path=srt_bin_path,
                     run_id=work.run_id, task_id=task_id,
                     toolkit=toolkit_reviewer,
-                    base=run_settings_base(clean.root, factory_root))
+                    base=run_settings_base(clean.root, factory_root), files=files)
             l2 = settle_review_verdict(
                 union, {}, frozenset(), delta_mode=False, vote=vote,
                 reviewers=config.reviewers, final=True,

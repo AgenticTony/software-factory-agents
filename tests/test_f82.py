@@ -235,7 +235,7 @@ def test_ac_2_scope_is_the_intersection(tmp_path: Path, monkeypatch):
     """Scope = the files the findings name, intersected with the original
     scope: a finding outside it stays a criterion but never enters
     scope.paths."""
-    neighbour = _finding(text="the neighbour file drifts", file="README.md",
+    neighbour = _finding(text="the neighbour file drifts", file="tests/test_base.py",
                          severity="minor", axis="standards")
     p = Published(tmp_path / "scope", monkeypatch,
                   open_verdict=_verdict(FINDING_A, neighbour, declared="pass"))
