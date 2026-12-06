@@ -406,8 +406,12 @@ def test_ac_1(tmp_path, monkeypatch):
     # first is an ended stream, the second ends only at the deadline.
     def short_cat_file(argv, stderr):
         if "cat-file" in argv:
+            # It reads the request first, as git does: a reader that
+            # exited before the request arrived would refuse on the write
+            # ("stopped answering") instead, depending on timing.
             return real_spawn(
-                ["/bin/sh", "-c", "printf %s \"$(printf %040d 0)\" | head -c 20"],
+                ["/bin/sh", "-c",
+                 "head -n 1 >/dev/null; printf %s \"$(printf %040d 0)\" | head -c 20"],
                 stderr)
         return real_spawn(argv, stderr)
 
