@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-05T21:59:25Z",
+  "updated_at": "2026-12-06T19:38:18Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8465,7 +8465,7 @@
       "source": "BUILD-ORDER.md#f-124--a-review-accounts-for-every-changed-file-and-every-finding-names-a-real-place",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-09",
         "F-38",
@@ -8553,7 +8553,10 @@
           "tests/test_f96.py",
           "tests/test_l2_review_fanout.py"
         ]
-      }
+      },
+      "acceptance_hash": "891a74f89af9d3246d42ced58243414e9f812b133a9c77a634cca48e3048ca65",
+      "approved_at": "2026-12-06T19:38:18Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-125",
