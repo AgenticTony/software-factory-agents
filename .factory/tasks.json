@@ -8730,7 +8730,10 @@
           ".factory/project.yaml",
           ".factory/BOOTSTRAP.md",
           "BUILD-ORDER.md",
-          "VALIDATOR-SPEC.md"
+          "VALIDATOR-SPEC.md",
+          "factory/data/schema/epochs.json",
+          "factory/contract.py",
+          "factory/approvals.py"
         ]
       }
     },

@@ -98,6 +98,11 @@ paths:
     - "factory/tick.py"
     - "factory/state.py"
     - "factory/prbody.py"
+    # F-126: the gate rule registry is where an observable rule asks
+    # whether it refuses or only records (gatemodes.decide — the one
+    # place a mode is read to act on it). A session that could edit it
+    # could switch a rule off with no protected_path_touched finding.
+    - "factory/gatemodes.py"
     # #52 finding 2 / #56 finding 3: a conftest.py (existing or new, any
     # depth) can deselect or skip the protected contract tests without
     # touching a test file or adding a skip marker, and these config
@@ -596,6 +601,17 @@ paths:
     # on. Same precedent, protected from the day they exist.
     - "tests/test_f124.py"
     - "tests/_support/f124.py"
+    # F-126: the gate rule modes' contract tests judge that a rule in
+    # observe mode records what it would have refused and changes no
+    # outcome, that the credential / sandbox / protected-path / scope
+    # rules are never observable, that the report beside what really
+    # happened reads true, and that a mode changes only through the
+    # owner's profile re-approval — the ground every later observable
+    # rule (F-128, F-129, F-131) stands on. The support module registers
+    # the test-only rules and builds the report's fixtures. Same
+    # precedent, protected from the day they exist.
+    - "tests/test_f126.py"
+    - "tests/_support/f126.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

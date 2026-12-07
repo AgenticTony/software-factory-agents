@@ -107,6 +107,10 @@ PROFILE_SECURITY_GROUPS: dict[str, tuple[str, ...]] = {
     "paths.generated": ("paths", "generated"),
     "live_checks": ("live_checks",),
     "toolkit": ("toolkit",),
+    # F-126 AC-4: which gate rules observe and which enforce is the
+    # owner's word — promoting a rule is a profile change that needs
+    # the profile re-approved, never a run's, a session's or a command's.
+    "gates": ("gates",),
 }
 
 _APPROVALS_SCHEMA = SCHEMA_DIR / "approvals.schema.json"
