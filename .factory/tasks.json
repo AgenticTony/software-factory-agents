@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-06T19:38:18Z",
+  "updated_at": "2026-12-07T07:29:41Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8660,7 +8660,7 @@
       "source": "BUILD-ORDER.md#f-126--a-new-gate-starts-in-observe-mode",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-02",
         "F-118"
@@ -8735,7 +8735,10 @@
           "factory/contract.py",
           "factory/approvals.py"
         ]
-      }
+      },
+      "acceptance_hash": "77ea3f650aef7ea688b5a8719e3b16e79925777f1b0741d2418dd85046b6fc8a",
+      "approved_at": "2026-12-07T07:29:41Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-127",
