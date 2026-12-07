@@ -28,6 +28,7 @@ from factory.l1 import run_l1
 from factory.l2 import L2Report, parse_verdict
 from factory.prompts import (
     DEFECT_HUNT_LENS,
+    GRADER_FILE,
     IMPLEMENTER_FILE,
     PROMPTS_DIR,
     REVIEWER_FILE,
@@ -66,6 +67,9 @@ PROMPT_PINS = {
     # re-pinned for F-103 (the re-rating-down vote replaces the
     # do-not-re-rate rule).
     VERIFIER_FILE: "f007adcd64b83715b1a334fa9168712b257f274db74e33cd10c1c4a203d21f28",
+    # F-125: the grader — the eval's seat that judges one review finding
+    # against one answer key (a prompt of its own; nothing assembled).
+    GRADER_FILE: "7cbc258403307660f8872397003284e9560e1ec509cc3437ed63751e0e278770",
 }
 
 
