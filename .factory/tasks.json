@@ -9331,7 +9331,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "A committed audit of each seat prompt lists every ritual instruction, contradiction and instruction duplicated between a prompt and a tool description, each with the line and the proposed deletion.",
+          "text": "A committed audit of each seat prompt lists every ritual instruction, contradiction, instruction duplicated between a prompt and a tool description, and instruction that restates what the seat's model already does unprompted (shown by a scripted or recorded run without it), each with the line and the proposed deletion. An instruction that supplies something the model cannot know or do on its own (a fact about this factory, a format the parser requires, a boundary the sandbox enforces) is listed as kept, with that reason.",
           "check": {
             "type": "test",
             "ref": "tests/test_f132.py::test_ac_1"
@@ -9339,7 +9339,7 @@
         },
         {
           "id": "AC-2",
-          "text": "Each prompt change lands with an F-125 `compare` on the test split that is not a regression beyond the reported spread, recorded in `.factory/prompt-evals.json` (prompt file, its hash, the compare's before/after and verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI.",
+          "text": "Each prompt change lands with an F-125 `compare` on the test split, run on the model stack the project's profile uses, that reports recall plus tokens, cache-hit rate and dollars per case, each with its run-to-run spread. The change is accepted only when recall is not a regression beyond its spread and dollars per case is not worse beyond its spread; a cost rise beyond the spread needs the owner's recorded acceptance. Each is recorded in `.factory/prompt-evals.json` (prompt file, its hash, the stack, the compare's before/after for every measure, and the verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI.",
           "check": {
             "type": "test",
             "ref": "tests/test_f132.py::test_ac_2"
@@ -9376,6 +9376,7 @@
           "factory/data/prompts/reviewer.md",
           "factory/data/prompts/verifier.md",
           "factory/prompts.py",
+          "factory/eval.py",
           "factory/replay.py",
           "factory/bench.py",
           "tests/test_f09.py",
