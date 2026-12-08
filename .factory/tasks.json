@@ -4566,13 +4566,15 @@
     },
     {
       "id": "F-55",
-      "title": "Module hygiene",
-      "source": "BUILD-ORDER.md#f-55--module-hygiene",
+      "title": "Module hygiene and the orchestrator split",
+      "source": "BUILD-ORDER.md#f-55--module-hygiene-and-the-orchestrator-split",
       "kind": "build",
-      "priority": "P3",
+      "priority": "P1",
       "status": "draft",
       "depends_on": [
-        "F-54"
+        "F-54",
+        "F-127",
+        "F-128"
       ],
       "risk": [
         "factory_control"
@@ -4606,6 +4608,38 @@
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_3"
           }
+        },
+        {
+          "id": "AC-4",
+          "text": "Guards land first and pass on the unsplit code. (a) Seam integrity: every `monkeypatch.setattr` in `tests/` that targets a factory module (by object or by dotted string) names an attribute that exists on that module AND that the module's own code reads (AST), so a patch left on a name's old home fails instead of silently patching nothing. (b) Fence coverage: every module holding code that was in `factory/orchestrator.py` at the F-55 base is matched by `.factory/project.yaml` `paths.protected` and by every `paths.risk` glob that matched `orchestrator.py`. (c) Golden runs: scripted end-to-end runs through the existing fixtures record the stored report, the trace, the fix list and the PR body, compared byte for byte with run ids, timestamps and temporary paths normalised. Together they exercise a pass, a fix round, a park, and each of the six functions F-53 froze at a ceiling (`run_once`, `run_verifier_fanout`, `_sweep_stale_prs`, `_recover_accept_leased`, `revalidate_pr_base`, `_record_publish_followup`), so the move of each is proven by a run that went through it.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "The split: `factory/orchestrator.py` keeps only the run driver and is at most 1,500 lines; the code moved out lives in modules under `factory/run/`, each at most 1,500 lines; every function in `factory/` is at most 150 lines, so F-53's ceiling allowlist is empty. No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_5"
+          }
+        },
+        {
+          "id": "AC-6",
+          "text": "Every reference follows the code. Every importer in `factory/` and `tests/`, module-level and function-local imports alike, imports a name from the module that defines it (no `from factory.orchestrator import X` for an X defined elsewhere); every monkeypatch seam passes AC-4(a); every test that reads orchestrator source text or AST reads the new home and still fails on a mutant of the property it pins (one recorded mutant per such test); AC-4(c)'s golden runs are byte-identical; and the collected test ids before and after differ only by renames listed in the BOOTSTRAP entry, with no test deleted, skipped or marked xfail.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_6"
+          }
+        },
+        {
+          "id": "AC-7",
+          "text": "Docs and fences: the current docs (BUILD-ORDER's open sections, VALIDATOR-SPEC, TASK-CONTRACT, DESIGN-LOCAL-FACTORY, README, CLAUDE.md, docs/run-loop.md) name each moved function's new home; historical records (closed BOOTSTRAP entries, `CODE-REVIEW-*.md`, `corpus/**`) are byte-identical; `.factory/project.yaml` protects `factory/run/**` and its risk paths cover it wherever they covered `orchestrator.py` (owner re-approval of the profile).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_7"
+          }
         }
       ],
       "attempts": [],
@@ -4615,7 +4649,60 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "scope": {
+        "paths": [
+          "factory/*.py",
+          "factory/run/**",
+          "tests/*.py",
+          "tests/_support/**",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md",
+          "TASK-CONTRACT.md",
+          "DESIGN-LOCAL-FACTORY.md",
+          "README.md",
+          "CLAUDE.md",
+          "docs/run-loop.md"
+        ]
+      },
+      "slices": [
+        {
+          "id": "S1",
+          "text": "Guards first: seam integrity, fence coverage and the golden runs (AC-4), green on the unsplit code.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-4"
+          ]
+        },
+        {
+          "id": "S2",
+          "text": "The orchestrator split, every reference, the docs and the fences (AC-5, AC-6, AC-7), proven by S1's guards.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-5",
+            "AC-6",
+            "AC-7"
+          ]
+        },
+        {
+          "id": "S3",
+          "text": "The original hygiene items (AC-1, AC-2, AC-3) on the split code.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-1",
+            "AC-2",
+            "AC-3"
+          ]
+        }
+      ],
+      "out_of_scope": [
+        "Any behaviour change: a new feature, or a changed refusal, message, record or output format",
+        "factory/data/** (prompts and schemas)",
+        "Historical records: closed BOOTSTRAP entries, CODE-REVIEW-*.md, corpus/**"
+      ]
     },
     {
       "id": "F-56",
@@ -8932,7 +9019,8 @@
       "depends_on": [
         "F-25",
         "F-105",
-        "F-126"
+        "F-126",
+        "F-55"
       ],
       "risk": [
         "factory_control"
@@ -8990,6 +9078,7 @@
           "factory/l0.py",
           "factory/ci.py",
           "factory/orchestrator.py",
+          "factory/run/**",
           "factory/data/schema/project.schema.json",
           "factory/data/schema/epochs.json",
           "factory/contract.py",
@@ -9013,7 +9102,8 @@
       "status": "draft",
       "depends_on": [
         "F-83",
-        "F-118"
+        "F-118",
+        "F-55"
       ],
       "risk": [
         "factory_control"
@@ -9077,6 +9167,7 @@
         "paths": [
           "factory/status.py",
           "factory/orchestrator.py",
+          "factory/run/**",
           "factory/l2.py",
           "factory/runs.py",
           "factory/dashboard.py",
@@ -9101,7 +9192,8 @@
       "depends_on": [
         "F-43",
         "F-100",
-        "F-126"
+        "F-126",
+        "F-55"
       ],
       "risk": [
         "factory_control",
@@ -9160,6 +9252,7 @@
           "factory/session.py",
           "factory/sandbox.py",
           "factory/orchestrator.py",
+          "factory/run/**",
           "factory/models.py",
           "factory/registry.py",
           "factory/cli.py",
