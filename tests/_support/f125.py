@@ -843,6 +843,10 @@ class CaptureEntry:
         self.results = results or {}
         self.specs: list[dict] = []
         self.settings: list[dict] = []
+        # The seats run in parallel threads: a spec and its settings are
+        # appended as ONE step, so specs[i] and settings[i] always belong
+        # to the same session (two bare appends could interleave).
+        self._lock = threading.Lock()
         self.token = fake_token("f125-seat")
         monkeypatch.setattr(
             "factory.provider._keychain_token",
@@ -855,8 +859,10 @@ class CaptureEntry:
 
         def fake_entry(cmd, run_dir, settings_path, **kwargs):
             spec = json.loads(Path(cmd[-1]).read_text())
-            self.specs.append(spec)
-            self.settings.append(json.loads(Path(settings_path).read_text()))
+            settings = json.loads(Path(settings_path).read_text())
+            with self._lock:
+                self.specs.append(spec)
+                self.settings.append(settings)
             record_path = session_module.record_path_for(Path(settings_path))
             record_path.parent.mkdir(parents=True, exist_ok=True)
             record_path.write_text(json.dumps(SessionRecord(
