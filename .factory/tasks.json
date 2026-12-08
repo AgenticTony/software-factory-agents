@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-07T07:29:41Z",
+  "updated_at": "2026-12-08T14:07:13Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8564,7 +8564,7 @@
       "source": "BUILD-ORDER.md#f-125--every-escape-becomes-an-eval-case-and-the-reviewer-is-graded-per-stage",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-16",
         "F-95",
@@ -8657,7 +8657,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "85298765ab79faed986eda4dcc5b97fcde81cb023060f511fce862e3a486324b",
+      "approved_at": "2026-12-08T14:07:13Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-126",
