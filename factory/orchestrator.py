@@ -6767,12 +6767,6 @@ def _phase_prepare(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     st.repo_cfg = profile["repo"]
     st.default_branch = st.repo_cfg["default_branch"]
     st.source = Path(st.repo_cfg["path"]).expanduser()
-    if profile.get("checklist"):
-        from factory.checklist import check_sources
-
-        cl_violations = check_sources(profile, st.source)
-        if cl_violations:
-            raise RunError("; ".join(cl_violations))
     st.task = queue.get(task_id)
     st.slice_id = st.slice_["id"] if st.slice_ else task_id
     st.budget = st.task["budget"]
@@ -7738,9 +7732,7 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         except ReviewTooLarge as exc:
             # F-124 AC-5: refused before any seat starts.
             return _park_review_too_large(ctx, st, exc)
-        from factory.checklist import changes_from_diff, matched_items
-        st.review_checklist = matched_items(
-            st.profile, changes_from_diff(diff, st.review_files.changed))
+        st.review_checklist = _match_checklist(st.profile, diff, st.review_files)
         t0 = time.monotonic()
         prompt_text = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
@@ -7982,9 +7974,7 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             # F-124 AC-5: refused before any seat starts (in a round
             # that owes a repeat, this is the round's first check).
             return _park_review_too_large(ctx, st, exc)
-        from factory.checklist import build_checklist_records, changes_from_diff, matched_items
-        st.review_checklist = matched_items(
-            st.profile, changes_from_diff(diff, st.review_files.changed))
+        st.review_checklist = _match_checklist(st.profile, diff, st.review_files)
         final_prompt = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
             files=st.review_files, checklist=st.review_checklist)
@@ -8042,9 +8032,6 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             run_settings_base(st.clean.root,
                               ctx.factory_root))
         union = merge_reviews(verdicts)
-        if st.review_checklist:
-            union.checklist_records = build_checklist_records(
-                st.review_checklist, union.checklist)
         vote = None
         if union.parse_error is None and union.findings:
             # F-96: the final review's verifier

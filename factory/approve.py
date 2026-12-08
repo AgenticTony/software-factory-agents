@@ -2505,19 +2505,24 @@ def approve_profile(
     entry hashes the SAME dict the caller will run with (load once,
     approve what you loaded).
 
+    F-127: ``repo`` is the checkout holding the profile. A profile with a
+    checklist is checked against it first (:func:`factory.checklist
+    .check_sources`) and refused — nothing recorded — when an item's trigger
+    is dead, a source does not resolve there, or there is no checkout to
+    check against: the approval is where an item enters, so it is where a
+    dead one is stopped.
+
     Raises:
-        ApprovalError: On a declined prompt or a ledger refusal
-            (nothing recorded).
+        ApprovalError: On a refused checklist, a declined prompt's
+            ledger counterpart, or a ledger refusal (nothing recorded).
         ApprovalDeclined: When the human answers no (or EOF).
     """
     if profile.get("checklist"):
         from factory.checklist import check_sources
 
-        if repo is None:
-            raise ApprovalError(
-                f"{profile.get('name')}: checklist source check requires a repo path"
-            )
-        violations = check_sources(profile, repo)
+        # F-127: refuse BEFORE anything is recorded — a dead trigger, or a
+        # source this checkout's history cannot show, is the owner's to fix.
+        violations = check_sources(profile, repo, origin=str(profile.get("name")))
         if violations:
             raise ApprovalError("; ".join(violations))
     echo(render_profile_security(profile))

@@ -537,6 +537,11 @@ def build_parser() -> argparse.ArgumentParser:
     cl_propose.add_argument(
         "--out", default=None,
         help="optional output directory for drafts")
+    cl_propose.add_argument(
+        "--repo", default=None,
+        help="project repo whose history verifies a draft's sources "
+             "(default: the checkout the approval ledger records for the "
+             "project)")
 
     cl_stale = checklist_sub.add_parser(
         "stale",
@@ -702,13 +707,11 @@ def _run_approve(args: argparse.Namespace) -> int:
                 Path(args.queue).parent / "project.yaml"
             )
             resolved_p = Path(path).resolve()
-            prof_repo = (
-                resolved_p.parent.parent
-                if resolved_p.parent.name == ".factory"
-                else resolved_p.parent
-            )
+            from factory.checklist import repo_holding
+
             approve_profile(
-                load_profile(path), root, approved_by=approver, repo=prof_repo
+                load_profile(path), root, approved_by=approver,
+                repo=repo_holding(resolved_p),
             )
             print(f"profile approved: {path}")
             return 0
@@ -1629,24 +1632,58 @@ def _run_bench(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_checklist(args: argparse.Namespace) -> int:
-    from factory.checklist import propose_drafts, stale_items
+def _unreadable_line(factory_root: "Path | None", project: str, *,
+                     consequence: str, more: "tuple[str, ...]" = ()) -> str | None:
+    """F-127: the warning a checklist command prints when a stored record it
+    reads could not be read — a reader that skips silently shows a result
+    that may be wrong without saying so. ``more`` names records beyond the
+    stored reports, each already described (the approval ledger)."""
+    from factory.checklist import unreadable_reports
 
+    root = Path(factory_root if factory_root is not None else FACTORY_ROOT_DEFAULT)
+    reports = unreadable_reports(root, project)
+    count = len(reports) + len(more)
+    if not count:
+        return None
+    named = "; ".join([*(f"reports/{project}/{entry}" for entry in reports[:4]),
+                       *more])
+    return (f"warning: {count} stored record(s) of {project} under {root} could "
+            f"not be read and were skipped — {consequence}: " + named)
+
+
+def _run_checklist(args: argparse.Namespace) -> int:
     if args.checklist_command == "propose":
-        written = propose_drafts(
+        from factory.checklist import propose_drafts
+
+        proposals = propose_drafts(
             args.project,
-            factory_root=args.factory_root,
+            factory_root=(Path(args.factory_root) if args.factory_root
+                          else FACTORY_ROOT_DEFAULT),
             out_dir=args.out,
+            repo=args.repo,
         )
-        if not written:
+        for path in proposals.written:
+            print(f"drafted: {path}")
+        for reason in proposals.dropped:
+            print(f"dropped: {reason}")
+        if not proposals.written and not proposals.dropped:
             print(f"checklist propose ({args.project}): no recurring misses found")
         else:
-            for path in written:
-                print(f"drafted: {path}")
+            print(f"checklist propose ({args.project}): {len(proposals.written)} "
+                  f"draft(s) written, {len(proposals.dropped)} recurring "
+                  "candidate(s) dropped — drafts enter only through the owner's "
+                  "profile change")
+        warning = _unreadable_line(
+            args.factory_root, args.project,
+            consequence="what it says may be incomplete",
+            more=(proposals.unreadable_ledger,)
+            if proposals.unreadable_ledger else ())
+        if warning:
+            print(warning)
         return 0
 
     if args.checklist_command == "stale":
-        from factory.checklist import DEFAULT_STALE_DAYS
+        from factory.checklist import DEFAULT_STALE_DAYS, stale_items
 
         days = DEFAULT_STALE_DAYS if args.days is None else args.days
         profile = load_profile(Path(args.profile))
@@ -1657,21 +1694,17 @@ def _run_checklist(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-        f_root = (
-            Path(args.factory_root)
-            if args.factory_root is not None
-            else Path.home() / "factory"
-        )
-        reports_dir = f_root / "reports" / args.project
+        factory_root = (Path(args.factory_root) if args.factory_root
+                        else FACTORY_ROOT_DEFAULT)
+        reports_dir = factory_root / "reports" / args.project
         if not reports_dir.is_dir() or not any(reports_dir.rglob("*.json")):
             print(f"unknown: no reports under {reports_dir}")
             return 0
-        items = stale_items(
-            args.project,
-            profile,
-            days=days,
-            factory_root=args.factory_root,
-        )
+        warning = _unreadable_line(args.factory_root, args.project,
+                                   consequence="this list may be too old")
+        if warning:
+            print(warning)
+        items = stale_items(args.project, profile, factory_root=factory_root, days=days)
         if not items:
             print(f"checklist stale ({args.project}, {days}d): none")
         else:
