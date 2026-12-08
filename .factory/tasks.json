@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-08T14:07:13Z",
+  "updated_at": "2026-12-08T22:34:21Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8868,7 +8868,7 @@
       "source": "BUILD-ORDER.md#f-127--a-diff-triggered-reliability-checklist-grown-from-repeated-misses",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-124",
         "F-126"
@@ -8954,7 +8954,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "8cb7e0ffa4a677779c75eb525b3dcd9057ed5f061e486b0ac736f21629847187",
+      "approved_at": "2026-12-08T22:34:21Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-128",
