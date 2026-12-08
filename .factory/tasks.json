@@ -8770,7 +8770,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "`project.yaml` `checklist` items have `id`, `trigger` (`paths` globs on the scope matcher and/or `added` regexes over added lines; at least one), `check` (one sentence) and `sources` (run ids or PR numbers), schema-validated. An item whose trigger matches none of its own `sources` diffs refuses the profile at load, naming the item, so a dead trigger cannot sit unnoticed.",
+          "text": "`project.yaml` `checklist` items have `id`, `trigger` (`paths` globs on the scope matcher and/or `added` regexes over added lines; at least one), `check` (one sentence) and `sources` (PR numbers or commit shas), schema-validated. `load_profile` checks only their shape, that every glob is a valid scope pattern and that every regex compiles, and makes no git call. One function checks, against local git history, that each item's trigger matches at least one of its own sources' diffs; `factory approve --profile`, `factory doctor` and the start of every run call it, and a dead trigger or a source git cannot resolve refuses there, naming the item and the source (a shallow checkout is named as the reason), so a dead trigger cannot sit unnoticed.",
           "check": {
             "type": "test",
             "ref": "tests/test_f127.py::test_ac_1"
@@ -8802,7 +8802,7 @@
         },
         {
           "id": "AC-5",
-          "text": "This repository's profile is seeded with items for the diff-visible lessons already recorded (each with its trigger and sources), and each item's trigger matches its own sources at load.",
+          "text": "This repository's profile is seeded with items for the diff-visible lessons already recorded (each with its trigger and sources), and each item's trigger matches its own sources through AC-1's check, run against this repository.",
           "check": {
             "type": "test",
             "ref": "tests/test_f127.py::test_ac_5"
@@ -8824,6 +8824,8 @@
           "factory/orchestrator.py",
           "factory/eval.py",
           "factory/cli.py",
+          "factory/doctor.py",
+          "factory/approve.py",
           "factory/data/prompts/reviewer.md",
           "factory/data/schema/project.schema.json",
           "factory/data/schema/epochs.json",
