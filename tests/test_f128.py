@@ -366,11 +366,19 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     with pytest.raises(ApprovalLedgerError, match="verify-check"):
         require_verify_check(profile, ledger)
 
-    # All-pass for older command text -> refused.
-    old_cfg = {**verify_cfg, "command": f"{sys.executable} -c 'pass'"}
-    ledger.record_verify_check(old_cfg, sha="a" * 40, runs=5, passed=5)
-    with pytest.raises(ApprovalLedgerError, match="verify-check"):
-        require_verify_check(profile, ledger)
+    # All-pass for a declaration differing in ANY ONE of the five fields
+    # (command, health_check, timeout_sec, evidence, files) -> refused.
+    for field, alt in (
+        ("command", f"{sys.executable} -c 'pass'"),
+        ("health_check", "true"),
+        ("timeout_sec", 30),
+        ("evidence", ["other.txt"]),
+        ("files", ["scripts/other.py"]),
+    ):
+        altered_cfg = {**verify_cfg, field: alt}
+        ledger.record_verify_check(altered_cfg, sha="a" * 40, runs=5, passed=5)
+        with pytest.raises(ApprovalLedgerError, match="verify-check"):
+            require_verify_check(profile, ledger)
 
     # The owner's CLI, end to end: a fresh clone of main, the default
     # (sandboxed) runner, N as asked, the result in the ledger.
