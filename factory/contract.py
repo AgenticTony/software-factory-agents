@@ -1469,6 +1469,14 @@ def _profile_semantic_violations(data: dict, origin: str, *,
     from factory.gatemodes import gates_violations
 
     out.extend(("baseline", message) for message in gates_violations(data, origin))
+    # F-127: diff-triggered reliability checklist — shape, globs, regexes
+    # and source shapes only (no git call at load).
+    from factory.checklist import checklist_semantic_violations
+
+    out.extend(
+        ("baseline", message)
+        for message in checklist_semantic_violations(data, origin)
+    )
     return out
 
 

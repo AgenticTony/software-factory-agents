@@ -111,6 +111,9 @@ PROFILE_SECURITY_GROUPS: dict[str, tuple[str, ...]] = {
     # owner's word — promoting a rule is a profile change that needs
     # the profile re-approved, never a run's, a session's or a command's.
     "gates": ("gates",),
+    # F-127 AC-3: reliability checklist items enter only through the
+    # owner's profile change, re-approval-gated like every other policy.
+    "checklist": ("checklist",),
     # F-128 AC-1: the project's end-to-end verify declaration is owner-
     # approved security content — changing the command, health check,
     # timeout, evidence paths or protected scenario files needs re-approval.

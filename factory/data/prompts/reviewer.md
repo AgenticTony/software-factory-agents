@@ -182,3 +182,13 @@ for one:
   that names a place that is not there is an invalid verdict too. A
   finding with no file (a contract-level finding) stays valid: leave
   `file` out rather than guess.
+- A **Reliability checklist** section in the prompt lists item ids the
+  project has learned to check on a change of this shape. Answer every
+  listed id and no other, in ONE top-level `"checklist"` object — each
+  listed id mapped to `held`, `broken` or `n/a`. A `broken` answer is
+  valid only with a finding that names that same id in its OWN
+  `"checklist"` field (the id alone; a list of ids when one finding backs
+  several items) and carries a `file` and `line` inside the changed
+  files. A missing id, an extra id, a `broken` with no such finding, or a
+  finding that names an id the prompt did not list makes the whole
+  verdict invalid. When the prompt lists no items, carry neither field.

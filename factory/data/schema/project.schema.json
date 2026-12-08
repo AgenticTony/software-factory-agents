@@ -331,6 +331,54 @@
         }
       }
     },
+    "checklist": {
+      "type": "array",
+      "description": "F-127: diff-triggered reliability checklist items. Each item fires when its trigger matches a review's changed files and/or added lines and must then be answered in the verdict. load_profile checks only its shape, that its paths globs are valid scope patterns and that its added regexes compile, with no git call; factory approve --profile, factory doctor and so the start of every run check, against local git history, that its trigger matches at least one of its own sources diffs. Owner-approved profile security content (F-63 group checklist).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "trigger", "check", "sources"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "trigger": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "paths": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "added": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "check": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "description": "PR numbers or commit shas: the merged changes whose diffs the trigger must match (a shallow checkout that cannot show one is named as the reason).",
+            "items": {
+              "oneOf": [
+                { "type": "integer", "minimum": 1 },
+                { "type": "string", "minLength": 1 }
+              ]
+            }
+          }
+        }
+      }
+    },
     "verify": {
       "type": "object",
       "additionalProperties": false,

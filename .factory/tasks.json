@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-07T07:29:41Z",
+  "updated_at": "2026-12-08T14:07:13Z",
   "tasks": [
     {
       "id": "F-00",
@@ -4566,13 +4566,15 @@
     },
     {
       "id": "F-55",
-      "title": "Module hygiene",
-      "source": "BUILD-ORDER.md#f-55--module-hygiene",
+      "title": "Module hygiene and the orchestrator split",
+      "source": "BUILD-ORDER.md#f-55--module-hygiene-and-the-orchestrator-split",
       "kind": "build",
-      "priority": "P3",
+      "priority": "P1",
       "status": "draft",
       "depends_on": [
-        "F-54"
+        "F-54",
+        "F-127",
+        "F-128"
       ],
       "risk": [
         "factory_control"
@@ -4606,6 +4608,38 @@
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_3"
           }
+        },
+        {
+          "id": "AC-4",
+          "text": "Guards land first and pass on the unsplit code. (a) Seam integrity: every `monkeypatch.setattr` in `tests/` that targets a factory module (by object or by dotted string) names an attribute that exists on that module AND that the module's own code reads (AST), so a patch left on a name's old home fails instead of silently patching nothing; a target the guard cannot resolve statically (a name held in a variable) fails it, closed, naming the file and line. (b) Fence coverage: every module holding code that was in `factory/orchestrator.py` at the F-55 base is matched by `.factory/project.yaml` `paths.protected` and by every `paths.risk` glob that matched `orchestrator.py`. (c) Golden runs: scripted end-to-end runs through the existing fixtures record the stored report, the trace, the fix list and the PR body, compared byte for byte with run ids, timestamps and temporary paths normalised. Together they exercise a pass, a fix round, a park, and each of the six functions F-53 froze at a ceiling (`run_once`, `run_verifier_fanout`, `_sweep_stale_prs`, `_recover_accept_leased`, `revalidate_pr_base`, `_record_publish_followup`), so the move of each is proven by a run that went through it.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-54 gate-layer seam, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/` is at most 150 lines, so F-53's ceiling allowlist is empty. No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_5"
+          }
+        },
+        {
+          "id": "AC-6",
+          "text": "Every reference follows the code. Every importer in `factory/` and `tests/`, module-level and function-local imports alike, imports a name from the module that defines it (no `from factory.orchestrator import X` for an X defined elsewhere); every monkeypatch seam passes AC-4(a); every test that reads orchestrator source text or AST reads the new home and still fails on a mutant of the property it pins (one recorded mutant per such test); AC-4(c)'s golden runs are byte-identical; and the collected test ids before and after differ only by renames listed in the BOOTSTRAP entry, with no test deleted, skipped or marked xfail.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_6"
+          }
+        },
+        {
+          "id": "AC-7",
+          "text": "Docs and fences: the current docs (BUILD-ORDER's open sections, VALIDATOR-SPEC, TASK-CONTRACT, DESIGN-LOCAL-FACTORY, README, CLAUDE.md, docs/run-loop.md) name each moved function's new home; historical records (closed BOOTSTRAP entries, `CODE-REVIEW-*.md`, `corpus/**`) are byte-identical; `.factory/project.yaml` protects `factory/pipeline/**` and its risk paths cover it wherever they covered `orchestrator.py` (owner re-approval of the profile).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f55.py::test_ac_7"
+          }
         }
       ],
       "attempts": [],
@@ -4615,7 +4649,87 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "scope": {
+        "paths": [
+          "factory/*.py",
+          "factory/pipeline/**",
+          "tests/*.py",
+          "tests/_support/**",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md",
+          "TASK-CONTRACT.md",
+          "DESIGN-LOCAL-FACTORY.md",
+          "README.md",
+          "CLAUDE.md",
+          "docs/run-loop.md"
+        ]
+      },
+      "slices": [
+        {
+          "id": "S1",
+          "text": "Guards first: seam integrity, fence coverage and the golden runs (AC-4), green on the unsplit code.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-4"
+          ]
+        },
+        {
+          "id": "S2a",
+          "text": "Move the accept recovery (`recover_accept_round`, `_recover_accept_leased`) and the spend, quota and attempt-record bookkeeping (`is_quota`, `attempt_record`, `_record_publish_followup`, …) into `factory/pipeline/`, every reference following.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-6",
+            "AC-7"
+          ]
+        },
+        {
+          "id": "S2b",
+          "text": "Move the seat-prompt and diff-window builders (`review_prompt`, `review_diff`, `review_files`, the repair and arbiter prompts, …) and the gate sandbox and clone operations (`gate_settings`, `sandboxed_runner`, `reclaim_runs`, `_ready_clone`, …) into `factory/pipeline/`, every reference following.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-6",
+            "AC-7"
+          ]
+        },
+        {
+          "id": "S2c",
+          "text": "Move the L2 review and verifier execution (`run_verifier_fanout`, `_collect_verdicts`, `_review_round`, `_review_final`, …) into `factory/pipeline/`, every reference following.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-6",
+            "AC-7"
+          ]
+        },
+        {
+          "id": "S2d",
+          "text": "Move the pre-pick PR sweep and base revalidation (`_sweep_stale_prs`, `revalidate_pr_base`, `revalidate_stale_pr`, …) and enough of the publish and keep-work helpers to meet every cap; F-53's ceiling allowlist ends empty.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-5",
+            "AC-6",
+            "AC-7"
+          ]
+        },
+        {
+          "id": "S3",
+          "text": "The original hygiene items (AC-1, AC-2, AC-3) on the split code.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-1",
+            "AC-2",
+            "AC-3"
+          ]
+        }
+      ],
+      "out_of_scope": [
+        "Any behaviour change: a new feature, or a changed refusal, message, record or output format",
+        "factory/data/** (prompts and schemas)",
+        "Historical records: closed BOOTSTRAP entries, CODE-REVIEW-*.md, corpus/**"
+      ]
     },
     {
       "id": "F-56",
@@ -8564,7 +8678,7 @@
       "source": "BUILD-ORDER.md#f-125--every-escape-becomes-an-eval-case-and-the-reviewer-is-graded-per-stage",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-16",
         "F-95",
@@ -8657,7 +8771,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "85298765ab79faed986eda4dcc5b97fcde81cb023060f511fce862e3a486324b",
+      "approved_at": "2026-12-08T14:07:13Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-126",
@@ -8767,7 +8884,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "`project.yaml` `checklist` items have `id`, `trigger` (`paths` globs on the scope matcher and/or `added` regexes over added lines; at least one), `check` (one sentence) and `sources` (run ids or PR numbers), schema-validated. An item whose trigger matches none of its own `sources` diffs refuses the profile at load, naming the item, so a dead trigger cannot sit unnoticed.",
+          "text": "`project.yaml` `checklist` items have `id`, `trigger` (`paths` globs on the scope matcher and/or `added` regexes over added lines; at least one), `check` (one sentence) and `sources` (PR numbers or commit shas), schema-validated. `load_profile` checks only their shape, that every glob is a valid scope pattern and that every regex compiles, and makes no git call. One function checks, against local git history, that each item's trigger matches at least one of its own sources' diffs; `factory approve --profile`, `factory doctor` and the start of every run call it, and a dead trigger or a source git cannot resolve refuses there, naming the item and the source (a shallow checkout is named as the reason), so a dead trigger cannot sit unnoticed.",
           "check": {
             "type": "test",
             "ref": "tests/test_f127.py::test_ac_1"
@@ -8799,7 +8916,7 @@
         },
         {
           "id": "AC-5",
-          "text": "This repository's profile is seeded with items for the diff-visible lessons already recorded (each with its trigger and sources), and each item's trigger matches its own sources at load.",
+          "text": "This repository's profile is seeded with items for the diff-visible lessons already recorded (each with its trigger and sources), and each item's trigger matches its own sources through AC-1's check, run against this repository.",
           "check": {
             "type": "test",
             "ref": "tests/test_f127.py::test_ac_5"
@@ -8821,6 +8938,8 @@
           "factory/orchestrator.py",
           "factory/eval.py",
           "factory/cli.py",
+          "factory/doctor.py",
+          "factory/approve.py",
           "factory/data/prompts/reviewer.md",
           "factory/data/schema/project.schema.json",
           "factory/data/schema/epochs.json",
@@ -8901,19 +9020,24 @@
       "scope": {
         "paths": [
           "factory/verify.py",
+          "factory/gatemodes.py",
           "factory/orchestrator.py",
           "factory/l1.py",
+          "factory/l0.py",
           "factory/sandbox.py",
           "factory/prbody.py",
           "factory/cli.py",
           "factory/data/prompts/implementer.md",
           "factory/data/schema/project.schema.json",
+          "factory/data/schema/approvals.schema.json",
           "factory/data/schema/epochs.json",
           "factory/contract.py",
           "factory/approvals.py",
           "tests/test_f09.py",
           "tests/test_f128.py",
+          "tests/test_f126.py",
           "tests/_support/f128.py",
+          "tests/_support/f126.py",
           ".factory/tasks.json",
           ".factory/project.yaml",
           ".factory/BOOTSTRAP.md",
@@ -8932,7 +9056,8 @@
       "depends_on": [
         "F-25",
         "F-105",
-        "F-126"
+        "F-126",
+        "F-55"
       ],
       "risk": [
         "factory_control"
@@ -8990,6 +9115,7 @@
           "factory/l0.py",
           "factory/ci.py",
           "factory/orchestrator.py",
+          "factory/pipeline/**",
           "factory/data/schema/project.schema.json",
           "factory/data/schema/epochs.json",
           "factory/contract.py",
@@ -9013,7 +9139,8 @@
       "status": "draft",
       "depends_on": [
         "F-83",
-        "F-118"
+        "F-118",
+        "F-55"
       ],
       "risk": [
         "factory_control"
@@ -9077,6 +9204,7 @@
         "paths": [
           "factory/status.py",
           "factory/orchestrator.py",
+          "factory/pipeline/**",
           "factory/l2.py",
           "factory/runs.py",
           "factory/dashboard.py",
@@ -9101,7 +9229,8 @@
       "depends_on": [
         "F-43",
         "F-100",
-        "F-126"
+        "F-126",
+        "F-55"
       ],
       "risk": [
         "factory_control",
@@ -9160,6 +9289,7 @@
           "factory/session.py",
           "factory/sandbox.py",
           "factory/orchestrator.py",
+          "factory/pipeline/**",
           "factory/models.py",
           "factory/registry.py",
           "factory/cli.py",
@@ -9201,7 +9331,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "A committed audit of each seat prompt lists every ritual instruction, contradiction and instruction duplicated between a prompt and a tool description, each with the line and the proposed deletion.",
+          "text": "A committed audit of each seat prompt lists every ritual instruction, contradiction, instruction duplicated between a prompt and a tool description, and instruction that restates what the seat's model already does unprompted (shown by a scripted or recorded run without it), each with the line and the proposed deletion. An instruction that supplies something the model cannot know or do on its own (a fact about this factory, a format the parser requires, a boundary the sandbox enforces) is listed as kept, with that reason.",
           "check": {
             "type": "test",
             "ref": "tests/test_f132.py::test_ac_1"
@@ -9209,7 +9339,7 @@
         },
         {
           "id": "AC-2",
-          "text": "Each prompt change lands with an F-125 `compare` on the test split that is not a regression beyond the reported spread, recorded in `.factory/prompt-evals.json` (prompt file, its hash, the compare's before/after and verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI.",
+          "text": "Each prompt change lands with an F-125 `compare` on the test split, run on the model stack the project's profile uses, that reports recall plus tokens, cache-hit rate and dollars per case, each with its run-to-run spread. The change is accepted only when recall is not a regression beyond its spread and dollars per case is not worse beyond its spread; a cost rise beyond the spread needs the owner's recorded acceptance. Each is recorded in `.factory/prompt-evals.json` (prompt file, its hash, the stack, the compare's before/after for every measure, and the verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI.",
           "check": {
             "type": "test",
             "ref": "tests/test_f132.py::test_ac_2"
@@ -9246,6 +9376,7 @@
           "factory/data/prompts/reviewer.md",
           "factory/data/prompts/verifier.md",
           "factory/prompts.py",
+          "factory/eval.py",
           "factory/replay.py",
           "factory/bench.py",
           "tests/test_f09.py",

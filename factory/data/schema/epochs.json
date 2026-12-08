@@ -192,6 +192,20 @@
     {
       "epoch": 5,
       "date": "2026-12-08",
+      "wo": "F-127",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "project.schema.json gains the optional checklist array (F-127: diff-triggered reliability checklist items with id, trigger.paths/added, check and sources — PR numbers or commit shas). load_profile checks only each item's shape, that its paths globs are valid scope patterns and that its added regexes compile, with no git call; factory.checklist.check_sources checks, against local git history, that each item's trigger matches at least one of its own sources' diffs, and factory approve --profile, factory doctor and so the start of every run call it (a dead trigger or a source git cannot resolve refuses there, naming the item and the source, a shallow checkout named as the reason); checklist joins the F-63 security groups — additive: a profile without checklist loads under exactly the pre-F-127 rules",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "an optional additive key: profiles without checklist load unchanged"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-08",
       "wo": "F-128",
       "surfaces": [
         "profile"
@@ -205,7 +219,7 @@
       "fingerprint": {
         "schemas": {
           "tasks.schema.json": "e2369abacee53d948fa94ea05220fafeca99c816b13cd2d8788ca79586082865",
-          "project.schema.json": "64568194bb989cd4114d0370cf499aecbfed5e5154647e0816d380a3f6a63ac6"
+          "project.schema.json": "c489f33cbbc2ffc8cc6f59975308933b0b374f81ba38b510eb7215e1d814bc5c"
         },
         "functions": {
           "NON_EXECUTABLE_KINDS": "754109e838ef8dde8d170cbb6743eda5288735c39ebc908a134c4f4b93ba5b7d",

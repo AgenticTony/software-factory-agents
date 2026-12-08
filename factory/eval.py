@@ -1416,8 +1416,10 @@ def run_l2_review(
         files = orchestrator.review_files(repo, base_ref, head_ref, diff)
     except (GateError, orchestrator.ReviewTooLarge) as exc:
         raise EvalError(f"L2 review of {head_ref[:12]}: {exc}") from exc
+    from factory.checklist import changes_from_diff, matched_items
+    matched_cl = matched_items(profile, changes_from_diff(diff, files.changed))
     prompt_text = orchestrator.review_prompt(
-        task, diff, l0_dict, l1_dict, files=files)
+        task, diff, l0_dict, l1_dict, files=files, checklist=matched_cl)
     retry_records: list = []
     # F-94 (F-48 parity): the run's seat lenses, seat for seat — and a
     # re-run of seat N keeps seat N's lens, exactly as production's.
@@ -1466,7 +1468,8 @@ def run_l2_review(
     if any(orchestrator.is_quota(r) for r in reviews):
         return None, 0
     reports, retries = parse_reviews_with_retry(
-        reviews, _rerun_review_seat, stop=orchestrator.is_quota, files=files)
+        reviews, _rerun_review_seat, stop=orchestrator.is_quota,
+        files=files, checklist=matched_cl)
     if any(orchestrator.is_quota(r) for r in retry_records):
         return None, retries
     union = merge_reviews(reports)

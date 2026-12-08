@@ -62,8 +62,9 @@ PROMPT_PINS = {
     # re-pinned for F-128 (the real-check evidence rule).
     IMPLEMENTER_FILE: "0d3cad2dc4f81654ea817723548430ec3d80e2059b0d1c1e7b54d846f063f95d",
     # F-41; re-pinned for AC-6 (a surviving major fails the round);
-    # re-pinned for F-124 (the verdict example carries `reviewed_files`).
-    REVIEWER_FILE: "f86c442a710d700c7f48f053cba08c1276b68c40ea8a4b7f983087d8ceabd24f",
+    # re-pinned for F-124 (the verdict example carries `reviewed_files`);
+    # re-pinned for F-127 (the checklist answer rule, stated in prose).
+    REVIEWER_FILE: "732bb0b7d72a7939ec7c922b4ed3683d7d073d2ff41863e953ee689dd8867110",
     # F-38; re-pinned in its review round (the unanimous-rule paragraph);
     # re-pinned for F-103 (the re-rating-down vote replaces the
     # do-not-re-rate rule).

@@ -624,6 +624,11 @@ paths:
     # protected from the day they exist.
     - "tests/test_f125.py"
     - "tests/_support/f125.py"
+    # F-127: the diff-triggered reliability checklist tests judge trigger
+    # matching, load-time dead-trigger refusal, verdict answer enforcement,
+    # proposal drafting, and staleness reporting. Protected from day one.
+    - "tests/test_f127.py"
+    - "tests/_support/f127.py"
     # F-128: the project verify-run tests judge that verify reads from the
     # owner's approved profile (never the task branch), protects scenario
     # files, clears stale evidence, kills leftover process groups, stays
@@ -685,3 +690,51 @@ sandbox:
   allow_local_binding: true
 
 cross_repo: []
+
+# F-127: the diff-triggered reliability checklist. An item fires when its
+# trigger matches a review's diff (paths: scope globs; added: regexes over
+# the added lines inside those paths) and the reviewer must then answer it.
+# Each item cites the merged change that recorded the lesson (a PR number or
+# commit sha in this repository's history): `factory approve --profile`,
+# `factory doctor` and every run refuse a trigger that matches none of its
+# sources. Add items only from real misses (`factory checklist propose`),
+# prune with `factory checklist stale`. Editing this block needs the profile
+# re-approved.
+checklist:
+  - id: prompt-hash-pin
+    trigger:
+      paths:
+        - "factory/data/prompts/*.md"
+    check: "A prompt-file change updates its hash pin in tests/test_f09.py."
+    sources: [215]
+  - id: schema-epoch-entry
+    trigger:
+      paths:
+        - "factory/data/schema/project.schema.json"
+    check: "A project.schema.json change adds its corresponding entry and fingerprint in factory/data/schema/epochs.json."
+    sources: [218]
+  - id: linux-memory-vmhwm
+    trigger:
+      paths:
+        - "factory/**/*.py"
+        - "tests/**/*.py"
+      added:
+        - "ru_maxrss"
+    check: "Child memory measurement on Linux reads VmHWM rather than inheriting the parent's ru_maxrss."
+    sources: [212]
+  - id: git-show-empty-ref
+    trigger:
+      paths:
+        - "factory/**/*.py"
+      added:
+        - 'hardened_git\([^\n]*"show"|\bgit\([^\n]*"show"'
+    check: "A git show call guards against an empty ref so it never silently reads the index."
+    sources: [215]
+  - id: gatemodes-rule-registry
+    trigger:
+      paths:
+        - "factory/**/*.py"
+      added:
+        - "RULE_MODULES"
+    check: "A new observable gate rule module is listed in gatemodes.RULE_MODULES so registration does not depend on import order."
+    sources: [218]

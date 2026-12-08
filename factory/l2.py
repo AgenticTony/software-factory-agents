@@ -321,6 +321,8 @@ class L2Finding:
     sibling: bool = False
     rerate: str | None = None
     rerate_reasons: list = field(default_factory=list)
+    # F-127: checklist item id(s) this finding backs when answered "broken".
+    checklist: list[str] = field(default_factory=list)
 
 
 def _normalise_summary(text: str) -> str:
@@ -411,9 +413,13 @@ class L2Report(GateReport):
     # cut). The parse error names them too; this is the flag the
     # orchestrator reads to give such a seat NO repair turn. Not stored.
     uncovered: list = field(default_factory=list)
+    # F-127: checklist answers {<item-id>: held | broken | n/a} and
+    # structured per-item match/answer records for the stored report.
+    checklist: dict[str, str] = field(default_factory=dict)
+    checklist_records: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "layer": self.layer,
             "verdict": self.verdict,
             "findings": self.findings_as_dicts(),
@@ -427,6 +433,11 @@ class L2Report(GateReport):
             "verifier_error": self.verifier_error,
             "rerated": self.rerated,
         }
+        if self.checklist:
+            out["checklist"] = dict(self.checklist)
+        if self.checklist_records:
+            out["checklist_records"] = list(self.checklist_records)
+        return out
 
 
 # ------------------------------------------- F-124: coverage and places --
@@ -988,7 +999,11 @@ def _invalid(reason: str, uncovered: "Sequence[str]" = ()) -> L2Report:
     )
 
 
-def _validated_report(data: Any, files: "ReviewFiles | None" = None) -> L2Report:
+def _validated_report(
+    data: Any,
+    files: "ReviewFiles | None" = None,
+    checklist: "Sequence[dict[str, Any] | str] | None" = None,
+) -> L2Report:
     """Validate the parsed verdict object and compute the effective verdict.
 
     F-124: under a :class:`ReviewFiles` two more rules run beside the
@@ -1124,6 +1139,14 @@ def _validated_report(data: Any, files: "ReviewFiles | None" = None) -> L2Report
                             + ", ".join(f"{size} lines {_WHERE[at]}"
                                         for at, size in sorted(counts.items()))
                             + ")")
+        raw_cl_field = item.get("checklist")
+        finding_cl: list[str] = []
+        if isinstance(raw_cl_field, str) and raw_cl_field.strip():
+            finding_cl = [raw_cl_field.strip()]
+        elif isinstance(raw_cl_field, list):
+            finding_cl = [
+                s.strip() for s in raw_cl_field if isinstance(s, str) and s.strip()
+            ]
         finding = L2Finding(
             id=str(item.get("id") or f"L2-{index + 1}"),
             text=text,
@@ -1137,18 +1160,91 @@ def _validated_report(data: Any, files: "ReviewFiles | None" = None) -> L2Report
             # verdict: the flag can only ever lower a bar, so an
             # unreadable flag lowers none).
             sibling_claim=item.get("sibling") is True,
+            checklist=finding_cl,
         )
         finding.key = finding_key(finding)
         findings.append(finding)
         if severity == "blocking":
             blocking = True
 
+    parsed_checklist: dict[str, str] = {}
+    if checklist:
+        if files is None:
+            raise _InvalidVerdict(
+                "verdict checklist cannot be verified without ReviewFiles"
+            )
+        expected_ids = {
+            item["id"] if isinstance(item, dict) else str(item)
+            for item in checklist
+        }
+        for f in findings:
+            bad_cl = sorted(set(f.checklist) - expected_ids)
+            if bad_cl:
+                raise _InvalidVerdict(
+                    f"finding {f.id} names unmatched checklist item(s): {bad_cl}"
+                )
+        raw_cl = data.get("checklist")
+        if not isinstance(raw_cl, dict):
+            raise _InvalidVerdict(
+                "verdict must carry a checklist object answering every "
+                f"matched item: {sorted(expected_ids)}"
+            )
+        actual_ids = set(raw_cl.keys())
+        missing = sorted(expected_ids - actual_ids)
+        if missing:
+            raise _InvalidVerdict(
+                f"verdict checklist is missing matched item(s): {missing}"
+            )
+        extra = sorted(actual_ids - expected_ids)
+        if extra:
+            raise _InvalidVerdict(
+                f"verdict checklist carries unexpected item(s): {extra}"
+            )
+        changed_set = set(files.changed)
+        for item_id in sorted(expected_ids):
+            ans = raw_cl[item_id]
+            if not isinstance(ans, str) or ans.strip().lower() not in (
+                "held",
+                "broken",
+                "n/a",
+            ):
+                raise _InvalidVerdict(
+                    f"verdict checklist[{item_id!r}] must be 'held', 'broken' "
+                    f"or 'n/a', got {ans!r}"
+                )
+            canonical = ans.strip().lower()
+            parsed_checklist[item_id] = canonical
+            if canonical == "broken":
+                backed = any(
+                    item_id in f.checklist
+                    and isinstance(f.file, str)
+                    and bool(f.file)
+                    and f.line is not None
+                    and f.file in changed_set
+                    for f in findings
+                )
+                if not backed:
+                    raise _InvalidVerdict(
+                        f"verdict checklist[{item_id!r}] is 'broken' without "
+                        "a backing finding naming that item id with a file "
+                        "and line inside the changed files"
+                    )
+
     declared = declared.strip().lower()
     verdict = "fail" if declared == "fail" or blocking else "pass"
-    return L2Report(verdict=verdict, findings=findings, declared=declared)
+    return L2Report(
+        verdict=verdict,
+        findings=findings,
+        declared=declared,
+        checklist=parsed_checklist,
+    )
 
 
-def parse_verdict(output: Any, files: "ReviewFiles | None" = None) -> L2Report:
+def parse_verdict(
+    output: Any,
+    files: "ReviewFiles | None" = None,
+    checklist: "Sequence[dict[str, Any] | str] | None" = None,
+) -> L2Report:
     """Parse and enforce the reviewer's verdict output.
 
     Args:
@@ -1180,7 +1276,7 @@ def parse_verdict(output: Any, files: "ReviewFiles | None" = None) -> L2Report:
             "FAIL, not a crash"
         )
     try:
-        return _validated_report(_extract_json(output), files)
+        return _validated_report(_extract_json(output), files, checklist)
     except _CoverageMiss as exc:
         return _invalid(str(exc), uncovered=exc.missing)
     except _InvalidVerdict as exc:
@@ -1192,6 +1288,7 @@ def parse_reviews_with_retry(
     rerun: Callable[..., Any] | None = None,
     stop: Callable[[Any], bool] | None = None,
     files: "ReviewFiles | None" = None,
+    checklist: "Sequence[dict[str, Any] | str] | None" = None,
 ) -> tuple[list[L2Report], int]:
     """Parse the fan-out's reviewer seats, retrying a seat that could not
     speak the verdict protocol exactly once (PR #90 round 2).
@@ -1244,6 +1341,7 @@ def parse_reviews_with_retry(
         report = parse_verdict(
             session.result if session.status == "completed" else None,
             files=files,
+            checklist=checklist,
         )
         stopped = False
         if report.parse_error is not None and rerun is not None:
@@ -1258,6 +1356,7 @@ def parse_reviews_with_retry(
                         if retry_session.status == "completed"
                         else None,
                         files=files,
+                        checklist=checklist,
                     )
                     if retried.parse_error is None:
                         report = retried
@@ -1582,6 +1681,8 @@ def apply_convergence(
         verifier_dropped=report.verifier_dropped,
         verifier_error=report.verifier_error,
         rerated=report.rerated,
+        checklist=dict(report.checklist),
+        checklist_records=list(report.checklist_records),
     )
 
 
@@ -1729,11 +1830,19 @@ def merge_reviews(reports: Sequence[L2Report]) -> L2Report:
         else "pass"
     )
     blocking = any(f.severity == "blocking" for f in merged)
+    merged_checklist: dict[str, str] = {}
+    _rank = {"n/a": 0, "held": 1, "broken": 2}
+    for report in reports:
+        for item_id, ans in report.checklist.items():
+            prev = merged_checklist.get(item_id)
+            if prev is None or _rank.get(ans, 0) > _rank.get(prev, 0):
+                merged_checklist[item_id] = ans
     return L2Report(
         verdict="fail" if declared == "fail" or blocking else "pass",
         findings=merged,
         declared=declared,
         declared_by=[report.declared for report in reports],
+        checklist=merged_checklist,
     )
 
 
@@ -2734,6 +2843,8 @@ def apply_vote(
         verifier_dropped=drops,
         verifier_error=outcome.error,
         rerated=rerates,
+        checklist=dict(report.checklist),
+        checklist_records=list(report.checklist_records),
     )
 
 
