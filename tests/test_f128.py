@@ -1027,3 +1027,60 @@ def test_verify_end_to_end_round(tmp_path: Path, monkeypatch):
         assert f"[verify {VERIFY_RULE_ID}]" in prompt
         assert "verify-e2e-fail" in prompt
 
+
+def test_verify_and_checklist_interaction(tmp_path: Path):
+    """F-127 + F-128: a profile with both checklist and verify loads/approves;
+    verify fail in enforce skips L2 (no checklist owed/recorded); verify pass
+    stores checklist records as before."""
+    from _support.f72 import Env72, Seats
+    from _support.f127 import CHECK_ITEM, answered, answers, attempt_l2, commit_files
+    from _support.f128 import FAILING_VERIFY, PASSING_VERIFY
+
+    from factory.approvals import ApprovalLedger, require_profile_approval
+
+    def make_world(name: str, verify_cfg: dict, *, enforce: bool = False):
+        extra: dict = {"checklist": [CHECK_ITEM], "verify": verify_cfg}
+        if enforce:
+            extra["gates"] = {"modes": {"verify_failed": "enforce"}}
+        env = Env72(tmp_path / name, profile_extra=extra)
+        commit_files(
+            env.repo,
+            {"impl.py": "def answer():\n    return 0  # the past miss\n"},
+            "fix past miss (#1)",
+        )
+        # Re-sync bare remote so clones see the checklist source commit.
+        git(env.repo, "push", "-q", str(env.remote), "main")
+        loaded = load_profile(env.repo / ".factory" / "project.yaml")
+        assert loaded["checklist"] and loaded["verify"]
+        ledger = ApprovalLedger.for_project(env.root, loaded["name"])
+        ledger.record_profile_for(loaded)
+        require_profile_approval(loaded, env.root)
+        if enforce:
+            ledger.record_verify_check(verify_cfg, sha="a" * 40, runs=5, passed=5)
+        return env
+
+    # 1. Verify failing in enforce: L2 never runs, so no checklist answer is
+    #    owed (the task parks on its attempt budget, not on an unanswered
+    #    item) and none is recorded.
+    env_fail = make_world("both-fail", FAILING_VERIFY, enforce=True)
+    seats_fail = Seats(reviews=(answered(),))
+    res_fail = env_fail.run(seats_fail)
+    assert res_fail.outcome == "needs_human"
+    assert res_fail.escalation == "attempts_exhausted"
+    assert not [s for s in seats_fail.seats() if s != "implementer"]
+    for attempt in env_fail.task()["attempts"]:
+        rep = json.loads(Path(attempt["validator_report"]).read_text(encoding="utf-8"))
+        assert rep["verify"]["verdict"] == "fail"
+        assert rep.get("L2") is None
+        assert "checklist_records" not in json.dumps(rep)
+
+    # 2. Verify passing: L2 runs and the checklist answers are recorded as
+    #    before, and the PR carries the Testing section beside them.
+    env_pass = make_world("both-pass", PASSING_VERIFY, enforce=True)
+    seats_pass = Seats(reviews=(answered(),))
+    res_pass = env_pass.run(seats_pass)
+    assert res_pass.outcome == "pr_opened"
+    l2_rep = attempt_l2(env_pass, 1)
+    assert answers(l2_rep) == [("impl-answer", "held")]
+    assert "## Testing" in env_pass.prs[0].body
+
