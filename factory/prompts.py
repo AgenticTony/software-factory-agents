@@ -48,6 +48,11 @@ PROMPTS_DIR = Path(
 IMPLEMENTER_FILE = "implementer.md"
 REVIEWER_FILE = "reviewer.md"
 VERIFIER_FILE = "verifier.md"
+# F-125: the grader — the eval's seat that judges one review finding
+# against one answer key. Its own file and nothing assembled around it
+# (no standards, no rubric: it rates nothing and reads no code), pinned
+# by hash in tests/test_f09.py like every seat prompt.
+GRADER_FILE = "grader.md"
 
 
 # F-103: the severity rubric — ONE shared block, defined here and
@@ -362,6 +367,27 @@ def assemble_verifier_prompt(profile: dict | None = None) -> str:
         + "\n\n" + SEVERITY_RUBRIC
         + "\n\n## Project standards\n\n" + "\n".join(sections)
     )
+
+
+def assemble_grader_prompt(profile: dict | None = None) -> str:
+    """The grader's system prompt (F-125): the base file and nothing else.
+
+    The grader judges whether ONE finding's text names the defect an
+    answer key names. That needs no project mechanics, no standards and
+    no severity rubric — it rates nothing — so nothing is assembled
+    around the file (``profile`` is accepted for the seat-prompt call
+    shape and not read).
+
+    Args:
+        profile: Unused; the seat-prompt signature every assembler shares.
+
+    Returns:
+        The prompt text.
+
+    Raises:
+        PromptError: If the file is missing or unreadable.
+    """
+    return load_prompt(GRADER_FILE)
 
 
 def prompt_versions(profile: dict | None = None, *, reviewers: int = 2) -> dict[str, str]:

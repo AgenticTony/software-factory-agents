@@ -612,6 +612,18 @@ paths:
     # precedent, protected from the day they exist.
     - "tests/test_f126.py"
     - "tests/_support/f126.py"
+    # F-125: the escape-store and per-stage-recall tests judge that a case
+    # is the commit whose tree the review judged (never a PR's later
+    # head), that a control stayed clean, that the grader credits a
+    # finding only when its text names the answer and never sits on a
+    # reviewer's model, that a disagreement counts as not caught, that
+    # the split is fixed and the comparison is noise-aware, and that
+    # text addressed to the reviewer never buys a pass — the ground the
+    # eval's real-miss numbers stand on. The support module builds the
+    # real-git project world and the scripted seats. Same precedent,
+    # protected from the day they exist.
+    - "tests/test_f125.py"
+    - "tests/_support/f125.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

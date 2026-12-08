@@ -173,11 +173,25 @@
       "migration": {
         "kind": "none",
         "note": "an optional additive key: no profile needs to change, and nothing is converted to observe mode in this work order"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-07",
+      "wo": "F-125",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "project.schema.json gains the optional eval block (eval.clean_days: how many days a merged change must stay untouched to be recorded as an eval control, a whole number >= 1, default 30 — read by `factory eval add-control`, F-125 AC-2) — additive: nothing here gates a run, a profile without it loads under exactly the pre-F-125 rules, and no profile needs to change",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "an optional additive key that shapes only the eval: no profile needs to change and no run reads it"
       },
       "fingerprint": {
         "schemas": {
           "tasks.schema.json": "e2369abacee53d948fa94ea05220fafeca99c816b13cd2d8788ca79586082865",
-          "project.schema.json": "df906d769000c3805a4c8e455fa7060296604b117e73564b64176369b0fc54b4"
+          "project.schema.json": "278439def16cd6d6a5a864c85c0801ae56f094c1a1e2fb4df2fb9d0c1a12fbb6"
         },
         "functions": {
           "NON_EXECUTABLE_KINDS": "754109e838ef8dde8d170cbb6743eda5288735c39ebc908a134c4f4b93ba5b7d",

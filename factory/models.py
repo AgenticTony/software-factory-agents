@@ -50,8 +50,10 @@ __all__ = [
     "DEFAULT_STACK_NAME",
     "MODEL_ID_RE",
     "MODEL_ROLES",
+    "OPTIONAL_STACK_ROLES",
     "REQUIRED_STACK_ROLES",
     "RESTRICTIONS",
+    "REVIEWER_LENS_ROLES",
     "ROLE_DEFAULTS",
     "RegistryError",
     "RoleTarget",
@@ -62,8 +64,10 @@ __all__ = [
     "deprecation_notes",
     "expand_alias",
     "model_family",
+    "model_identity",
     "model_ids_outside_registry",
     "registry_from_raw",
+    "resolve_grader",
     "resolve_role",
     "reviewer_seat_role",
     "seat_role",
@@ -86,7 +90,9 @@ class RegistryError(Exception):
 # tiers read ``final_review.fix``/``final_review.strong`` from the same
 # stack. ``arbiter`` and ``contract_reviewer`` have no required entry of
 # their own (F-72/F-80): a stack that leaves them out runs them on
-# ``reviewer.conformance`` (ROLE_DEFAULTS).
+# ``reviewer.conformance`` (ROLE_DEFAULTS). ``grader`` (F-125) has no
+# default at all: a stack that leaves it out names none, and only a
+# graded eval asks for it (OPTIONAL_STACK_ROLES).
 MODEL_ROLES = (
     "implementer",
     "reviewer.conformance",
@@ -97,6 +103,7 @@ MODEL_ROLES = (
     "importer",
     "final_review.fix",
     "final_review.strong",
+    "grader",
 )
 
 ROLE_DEFAULTS = {
@@ -104,10 +111,29 @@ ROLE_DEFAULTS = {
     "contract_reviewer": "reviewer.conformance",
 }
 
+# F-125: the roles a stack MAY leave out. The grader — the eval's seat
+# that grades reviewer findings against an answer key — is one, and it
+# is deliberately in NO default: a default would put it on a reviewer's
+# model, and a grader on a reviewer's model grades its own findings
+# (self-preference). So it is never defaulted (it is in no ROLE_DEFAULTS
+# entry) and never required (the standard stack is zai-only today and
+# names none; a run needs no grader). A stack that names it must name a
+# model no reviewer lens role runs — :func:`resolve_grader` refuses
+# otherwise, at load, naming both.
+OPTIONAL_STACK_ROLES = ("grader",)
+
 # Every role a stack MUST name (the AC-1 "missing required role"
-# refusal): the AC-2 list minus the two that default to conformance.
+# refusal): the AC-2 list minus the two that default to conformance and
+# the ones a stack may leave out.
 REQUIRED_STACK_ROLES = tuple(
-    role for role in MODEL_ROLES if role not in ROLE_DEFAULTS)
+    role for role in MODEL_ROLES
+    if role not in ROLE_DEFAULTS and role not in OPTIONAL_STACK_ROLES)
+
+# The reviewer lens roles: what the reviewer SEATS of a fan-out resolve
+# to (the odd seats conformance, the even ones the hunt — a one-seat
+# fan-out runs conformance alone). The grader's model must differ from
+# both, whatever the fan-out's width.
+REVIEWER_LENS_ROLES = ("reviewer.conformance", "reviewer.hunt")
 
 RESTRICTIONS = ("none", "no_china", "contained")
 DEFAULT_STACK_NAME = "standard"
@@ -189,6 +215,55 @@ def model_family(model_id: str) -> "str | None":
     if match is None:
         return None
     return "zai" if match.group(1).lower() == "glm" else "anthropic"
+
+
+# What a model id carries besides the model (F-125, review round 1 A2).
+# Bedrock ends an id with its version (``:0``) after the release stamp it
+# writes as ``-v1`` (``<vendor>.<model>-v1:0``), and its inference-profile
+# ids put a region before the vendor (``us.``, ``eu.``, ``global.``) —
+# the same model, reached through another route. The region labels are
+# deliberately NOT listed: a list would go stale with the first region it
+# does not name, and one missed label is a self-grading grader.
+_VERSION_QUALIFIER_RE = re.compile(r"(?:-v\d+)?:\d+$|-v\d+$")
+
+
+def model_identity(model: "str | None") -> str:
+    """ONE model's identity, however the registry's kinds spell it: what
+    the self-grading guard compares (:func:`resolve_grader`), never the
+    raw strings — a reviewer on a provider's own model id and a grader
+    on a Bedrock stack entry naming the same model are one model.
+
+    Stripped: surrounding space and case; a provider written as a prefix
+    (everything before the last ``/`` — ``bedrock/``, ``anthropic/``, no
+    list to go stale); for a family-shaped id (``glm-*``, ``claude-*``
+    — :data:`MODEL_ID_RE`) everything OUTSIDE the family-shaped run, so
+    the vendor (``anthropic.``) and any region label before it go
+    whatever they are, and so does anything after it (a bracketed
+    variant); for another id of Bedrock's shape (one that ends in its
+    version) the labels before the last, which is the model; any other
+    id as written; then a trailing version qualifier (``-v1:0``,
+    ``:0``, ``-v1``).
+
+    Which error this leans toward: two spellings of ONE model reading as
+    two would seat a grader on a reviewer's model unnoticed — the
+    expensive side. Two models reading as one is a refusal at load that
+    names both spellings. An id that hides its model's name (a custom
+    inference profile's) can be compared only as written.
+
+    Args:
+        model: A model id, spelled any way a stack, a seat pin or an
+            alias's target spells it.
+
+    Returns:
+        The identity, lowercased (``""`` for no model).
+    """
+    text = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    match = _MODEL_ID_RE.search(text)
+    if match is not None:
+        text = match.group()
+    elif _VERSION_QUALIFIER_RE.search(text):
+        text = text.rsplit(".", 1)[-1]
+    return _VERSION_QUALIFIER_RE.sub("", text)
 
 
 # Per kind, which model-id families may fill its roles. zai runs GLM;
@@ -888,6 +963,19 @@ def resolve_role(profile: Mapping[str, Any], config: Any, role: str,
         base_url = block.get("base_url")
     elif role in ROLE_DEFAULTS and role not in stack.roles:
         return resolve_role(profile, config, ROLE_DEFAULTS[role])
+    elif role in OPTIONAL_STACK_ROLES and role not in stack.roles:
+        # F-125: reachable for the grader alone — the one role a stack
+        # may leave out and no default covers, on purpose (see
+        # OPTIONAL_STACK_ROLES). Loud, and it says where one is named.
+        raise ProviderError(
+            f"project {profile.get('name') or '<unnamed project>'!r}: "
+            f"stack {stack_name!r} names no role {role!r} and no default "
+            "covers it — the grader is never defaulted to a reviewer (a "
+            "grader on a reviewer's model grades its own findings, "
+            "F-125). A graded eval needs the stack to name `grader`, on a "
+            "model no reviewer seat runs; the standard stack is zai-only "
+            "today, so a real graded run needs a stack with another "
+            "provider that names a grader")
     elif role in stack.roles:
         target = stack.roles[role]
         kind = target.kind
@@ -937,6 +1025,74 @@ def resolve_role(profile: Mapping[str, Any], config: Any, role: str,
     return spec
 
 
+def resolve_grader(profile: Mapping[str, Any], config: Any) -> ProviderSpec:
+    """F-125: the grader seat's spec, held to the grader's own rule.
+
+    The grader grades reviewer findings against an answer key, so its
+    model must differ from every reviewer seat's RESOLVED model (aliases
+    expanded — the same model under two names is the same model): a
+    grader on a reviewer's model grades its own findings. Both reviewer
+    lens roles are compared whatever the fan-out's width.
+
+    "The same model" is ONE normalised identity (:func:`model_identity`,
+    review round 1 A2), never the raw strings: the same model reached
+    through another provider kind or spelled with a vendor, a region or
+    a version qualifier is still the reviewer's model.
+
+    Args:
+        profile: The loaded, defaulted profile mapping.
+        config: The factory config (its registry, and for the eval only
+            its in-memory ``role_overrides`` — applied before this
+            check, so an override cannot seat the grader on a reviewer).
+
+    Returns:
+        The grader's :class:`~factory.provider.ProviderSpec`.
+
+    Raises:
+        ProviderError: The stack names no grader (as :func:`resolve_role`
+            says), or the grader's model is a reviewer lens role's — the
+            message names the grader's model, the reviewer role and its
+            model, as the stack spelled each.
+    """
+    grader = resolve_role(profile, config, "grader")
+    registry = getattr(config, "models", None) or DEFAULT_REGISTRY
+    stack = registry.stacks.get(_stack_name(profile))
+
+    def spelled(role: str) -> str:
+        """Where the role's RESOLVED model came from, as written there —
+        the line the owner edits. :func:`resolve_role`'s own order: a
+        ``--role`` override, a seat pin, the deprecated ``provider.models``
+        block, then the stack (the alias, where one is used)."""
+        written = (getattr(config, "role_overrides", None) or {}).get(role)
+        if written is not None:
+            return f"--role {role}={written}"
+        seat = seat_for_role(role)
+        pin = (profile.get("seat_providers") or {}).get(seat)
+        if isinstance(pin, Mapping) and pin:
+            return f"seat_providers.{seat} `{pin.get('model')}`"
+        block = profile.get("provider")
+        if (isinstance(block, Mapping) and isinstance(block.get("models"), Mapping)
+                and seat in block["models"]):
+            return f"provider.models.{seat} `{block['models'].get(seat)}`"
+        target = stack.roles.get(role) if stack is not None else None
+        return f"stack entry `{target.model if target is not None else '?'}`"
+
+    identity = model_identity(grader.model)
+    for role in REVIEWER_LENS_ROLES:
+        reviewer = resolve_role(profile, config, role)
+        if model_identity(reviewer.model) == identity:
+            raise ProviderError(
+                f"project {profile.get('name') or '<unnamed project>'!r}: "
+                f"the grader resolves to {grader.kind}/{grader.model} "
+                f"({spelled('grader')}) — the same model "
+                f"({identity}) as reviewer "
+                f"role {role!r} ({reviewer.kind}/{reviewer.model}, "
+                f"{spelled(role)}). A grader on a reviewer's model "
+                "grades its own findings (self-preference, F-125): name the "
+                "grader a model no reviewer seat runs")
+    return grader
+
+
 def check_profile_stack(profile: Mapping[str, Any], config: Any) -> None:
     """The load-time sweep: EVERY role the stack names resolves for this
     profile — the guard, the restrictions and the missing-answer rule
@@ -944,6 +1100,12 @@ def check_profile_stack(profile: Mapping[str, Any], config: Any) -> None:
     known (the run, import and eval loaders pass the config), so a
     stack edit that would move a project outside what it approved
     refuses at load, named — before any session or spend.
+
+    F-125: a role a stack may leave out (:data:`OPTIONAL_STACK_ROLES`)
+    is skipped when the stack does not name it (a run needs no grader);
+    when it does name it, the grader's own rule holds at load too — a
+    grader seated on a reviewer lens role's model refuses the profile,
+    both models named (:func:`resolve_grader`).
 
     Raises:
         ProviderError: As :func:`resolve_role`, for the first refusing
@@ -963,9 +1125,13 @@ def check_profile_stack(profile: Mapping[str, Any], config: Any) -> None:
             f"(known: {sorted(registry.stacks)})")
     # EVERY role, not only the stack's own entries: a seat pin on any
     # role (review R1/R2) resolves through the same precedence and meets
-    # the same restriction checks at load, before any session.
+    # the same restriction checks at load, before any session. A role
+    # the stack may leave out is asked for only when the stack names it.
     for role in MODEL_ROLES:
-        resolve_role(profile, config, role)
+        if role not in OPTIONAL_STACK_ROLES or role in stack.roles:
+            resolve_role(profile, config, role)
+    if "grader" in stack.roles:
+        resolve_grader(profile, config)
 
 
 def deprecation_notes(profile: Mapping[str, Any]) -> "list[str]":

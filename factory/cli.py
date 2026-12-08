@@ -2,12 +2,14 @@
 
 ``approve`` (F-04), ``run`` and ``loop`` (F-10), ``status`` (F-11),
 ``tick`` (F-29), ``trace`` (F-30), ``sentinels replay`` (F-33),
-``import`` (F-12), ``toolkit vet`` (F-22), ``doctor`` (F-66) and
-``gates report`` (F-126) are real. Every other subcommand is a stub
+``import`` (F-12), ``toolkit vet`` (F-22), ``doctor`` (F-66),
+``gates report`` (F-126) and ``eval add-escape`` / ``eval add-control`` /
+``eval compare`` (F-125) are real. Every other subcommand is a stub
 naming the work order that implements it (BUILD-ORDER.md).
 """
 
 import argparse
+import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -26,6 +28,7 @@ from factory.config import CONFIG_FILE, ConfigError, load_config
 from factory.contract import ContractError, load_profile, load_tasks, read_file
 from factory.contractreview import finding_lines, review_contract
 from factory.dashboard import DEFAULT_PORT, make_server
+from factory.egress import escape_approval_text
 from factory.eval import DEFAULT_REPEATS, EvalError, run_on_demand_eval
 from factory.gates import GateError
 from factory.importer import (
@@ -319,8 +322,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     eval_cmd = sub.add_parser(
         "eval",
-        help="seeded-bug validator eval, on demand (F-16) — drives real "
-             "model sessions; never part of run, loop or CI",
+        help="validator eval, on demand (F-16, F-125) — the seeded bugs, "
+             "the reviewer-injection seeds and the stored escape and "
+             "control cases; drives real model sessions, never part of run, "
+             "loop or CI. One eval at a time per factory root (a second "
+             "refuses, naming the holder's pid). `add-escape` and "
+             "`add-control` record real cases in the factory-owned store "
+             "(no session); `compare` judges two reports on the held-out "
+             "split",
     )
     eval_cmd.add_argument(
         "--out", default=None,
@@ -353,6 +362,62 @@ def build_parser() -> argparse.ArgumentParser:
              "oversized work order was split; needs the explicit "
              "FACTORY_LIVE_TESTS=1 opt-in (a credential alone never "
              "turns it on)")
+    # F-125: the eval's real cases. A bare `factory eval` is the whole
+    # eval as before (the seeds, the injections, the stored cases).
+    eval_sub = eval_cmd.add_subparsers(
+        dest="eval_command", metavar="{add-escape,add-control,compare}")
+    add_escape = eval_sub.add_parser(
+        "add-escape",
+        help="record an escape case — a defect that reached a change the "
+             "factory passed. The case is the commit whose tree the run's "
+             "stored report judged, never the PR's later head; the answer "
+             "is the key the grader judges findings by. Writes only the "
+             "store under the factory root; no session runs")
+    add_escape.add_argument(
+        "run_id", metavar="RUN-ID",
+        help="the run that passed the change (its reports are "
+             "<run-id>-aN.json under <factory-root>/reports)")
+    add_escape.add_argument(
+        "--answer", required=True, metavar="SENTENCE",
+        help="the defect in one sentence — the answer key")
+    add_escape.add_argument(
+        "--file", required=True, metavar="PATH",
+        help="the file the defect lives in (it exists at the change's head "
+             "or at its base)")
+    add_escape.add_argument(
+        "--line", type=int, default=None, metavar="N",
+        help="the defect's line, when known")
+    add_escape.add_argument(
+        "--factory-root", default=None,
+        help="factory root (default: ~/factory)")
+    add_control = eval_sub.add_parser(
+        "add-control",
+        help="record a control — a merged change that stayed clean: no "
+             "later change touched its files for eval.clean_days. Writes "
+             "only the store under the factory root; no session runs")
+    add_control.add_argument(
+        "project", metavar="PROJECT",
+        help="the project (a slug) whose checkout the approval ledger records")
+    add_control.add_argument(
+        "--base", required=True, metavar="REF",
+        help="the change's base commit (an ancestor of --head)")
+    add_control.add_argument(
+        "--head", required=True, metavar="REF",
+        help="the change's head commit (merged into the default branch)")
+    add_control.add_argument(
+        "--factory-root", default=None,
+        help="factory root (default: ~/factory)")
+    compare = eval_sub.add_parser(
+        "compare",
+        help="judge two eval reports (the earlier first) on the held-out "
+             "split: each stage's recall delta against the run-to-run "
+             "spread, and whether it is within that noise. No verdict "
+             "while a grading failed on either side (a run the grader "
+             "left not graded is never a miss)")
+    compare.add_argument("before", metavar="BEFORE.json",
+                         help="the report written before the change")
+    compare.add_argument("after", metavar="AFTER.json",
+                         help="the report written after it")
 
     sentinels = sub.add_parser(
         "sentinels", help="built-in sentinel utilities")
@@ -1091,7 +1156,18 @@ def _run_eval(args: argparse.Namespace) -> int:
     ``--role`` (F-100 AC-5) overrides registry roles for THIS eval only
     — never written anywhere, named in the report, still under the
     AC-3 provider guard. Known failures exit 2 with a message, not a
-    traceback."""
+    traceback.
+
+    F-125: a subcommand is the case store or the comparison — none of
+    them runs a session; a bare ``factory eval`` is the whole eval.
+    """
+    subcommand = getattr(args, "eval_command", None)
+    if subcommand == "add-escape":
+        return _run_eval_add_escape(args)
+    if subcommand == "add-control":
+        return _run_eval_add_control(args)
+    if subcommand == "compare":
+        return _run_eval_compare(args)
     if args.importer:
         return _run_importer_eval(args)
     factory_root = (Path(args.factory_root) if args.factory_root
@@ -1123,6 +1199,79 @@ def _run_eval(args: argparse.Namespace) -> int:
         return 2
     print(result["rendered_path"].read_text(), end="")
     print(f"factory eval: report written to {result['report_path']}")
+    return 0
+
+
+def _run_eval_add_escape(args: argparse.Namespace) -> int:
+    """``factory eval add-escape`` (F-125 AC-1): record one escape case in
+    the factory-owned store, from git and the factory's records. A
+    refusal exits 2 with its reason (which ref, commit or file) and
+    writes nothing."""
+    from factory.escapes import EscapeError, add_escape
+
+    try:
+        case = add_escape(args.factory_root or FACTORY_ROOT_DEFAULT,
+                          args.run_id, answer=args.answer,
+                          file=args.file, line=args.line)
+    except EscapeError as exc:
+        print(f"factory eval: {exc}", file=sys.stderr)
+        return 2
+    answer = case["answer"]
+    # The owner's own words, echoed through the egress seam (m-16: text
+    # printed to a terminal never carries control sequences raw).
+    print(f"factory eval: recorded escape case {case['id']} "
+          f"({case['split']} split) — head {case['head'][:12]}, base "
+          f"{case['base'][:12]}, the tree {case['judged_tree'][:12]} the "
+          f"review judged, found on {case['found_on']}; answer: "
+          f"{escape_approval_text(str(answer['defect']))} ({answer['file']}"
+          + (f":{answer['line']}" if answer["line"] else "") + ")")
+    return 0
+
+
+def _run_eval_add_control(args: argparse.Namespace) -> int:
+    """``factory eval add-control`` (F-125 AC-2): record one merged change
+    and the evidence it stayed clean, read from git. A refusal exits 2
+    with the commit or the window that disqualifies it."""
+    from factory.escapes import EscapeError, add_control
+
+    try:
+        case = add_control(args.factory_root or FACTORY_ROOT_DEFAULT,
+                           args.project, base=args.base, head=args.head)
+    except EscapeError as exc:
+        print(f"factory eval: {exc}", file=sys.stderr)
+        return 2
+    clean = case["clean"]
+    print(f"factory eval: recorded control {case['id']} "
+          f"({case['split']} split) — {case['base'][:12]}..{case['head'][:12]} "
+          f"landed {clean['landed_at']} and stayed clean for "
+          f"{clean['days']} days ({clean['commits_in_window']} later "
+          "changes on the default branch, none touching its files)")
+    return 0
+
+
+def _run_eval_compare(args: argparse.Namespace) -> int:
+    """``factory eval compare <before> <after>`` (F-125 AC-5): the
+    held-out split's recall delta per stage against the run-to-run
+    spread. A report that cannot be read or carries no escape cases
+    exits 2, naming it."""
+    from factory.eval import EvalError, compare_reports, render_comparison
+
+    reports: list[dict] = []
+    for which, raw in (("before", args.before), ("after", args.after)):
+        path = Path(raw)
+        try:
+            reports.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            print(f"factory eval: the {which} report {path} cannot be read "
+                  f"— {str(exc)[:120]}", file=sys.stderr)
+            return 2
+    try:
+        comparison = compare_reports(*reports)
+    except EvalError as exc:
+        print(f"factory eval: {args.before} · {args.after}: {exc}",
+              file=sys.stderr)
+        return 2
+    print(render_comparison(comparison), end="")
     return 0
 
 

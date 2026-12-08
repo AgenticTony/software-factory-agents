@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://factory.local/schema/escape.schema.json",
+  "title": "Factory eval case (F-125)",
+  "description": "One line of a project's escape store (<factory-root>/eval/escapes/<project>.jsonl, one case per line): an ESCAPE \u2014 a defect that reached a change the factory passed, with the owner's one-sentence answer key \u2014 or a CONTROL, a merged change that stayed clean. Both pin the exact change by commit: base and head are full shas, so a later commit on the branch never moves the case. Written only by `factory eval add-escape` and `factory eval add-control`; validated against this schema on every load, and an invalid line refuses the eval naming the line. The store lives under the factory root and never in a project repo: escape answers are the eval's answer key, and a session that could read them could learn them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "kind",
+    "project",
+    "split",
+    "base",
+    "head",
+    "default_branch",
+    "task",
+    "created_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^(esc|ctl)-[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "maxLength": 160,
+      "description": "The case id: esc-<run id>-<hash of the answer> for an escape, ctl-<base>-<head> for a control. It names no defect (it reaches a seat as the contract id and the branch name) and it is the split's only input."
+    },
+    "kind": {
+      "enum": [
+        "escape",
+        "control"
+      ]
+    },
+    "project": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$",
+      "description": "The project slug (the store's file stem)."
+    },
+    "split": {
+      "enum": [
+        "train",
+        "test"
+      ],
+      "description": "train or test, a fixed hash of the case id, recorded at creation and never re-drawn. A line whose split disagrees with its id's hash refuses the load (factory.escapes.split_for is the one function)."
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$",
+      "description": "Escape only: the run whose stored report judged the case's tree."
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Escape only: the number of the run's attempt that passed \u2014 the N of the stored report read (<run_id>-aN.json), the factory's own numbering; never the queue's rounds value."
+    },
+    "judged_tree": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "Escape only: the tree the stored report recorded (F-117). The head is the commit on the run's published branch or its PR's head ref whose tree equals it."
+    },
+    "found_on": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Escape only: the ref the head commit was found on."
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "The change's base: the head's merge-base with the default branch."
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "The change's head commit."
+    },
+    "default_branch": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The project's default branch at creation."
+    },
+    "answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "defect",
+        "file",
+        "line"
+      ],
+      "description": "Escape only: the owner's answer key \u2014 one sentence naming the defect, the file it lives in, and its line when known.",
+      "properties": {
+        "defect": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "A repo-relative path; it exists at the head or at the base."
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "acceptance",
+        "out_of_scope",
+        "risk",
+        "scope"
+      ],
+      "description": "The contract the reviewers see, as the reviewed change's run saw it (an escape: the queue task at creation; a control: the change's commit subject and no acceptance).",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptance": {
+          "type": "array"
+        },
+        "out_of_scope": {
+          "type": "array"
+        },
+        "risk": {
+          "type": "array"
+        },
+        "scope": {
+          "type": "object"
+        }
+      }
+    },
+    "clean": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "days",
+        "landed_at",
+        "window_until",
+        "default_tip",
+        "commits_in_window"
+      ],
+      "description": "Control only: the evidence the change stayed clean, read from git \u2014 no commit on the default branch touched its files between landing and clean_days after it.",
+      "properties": {
+        "days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The window in days (the profile's eval.clean_days at creation)."
+        },
+        "landed_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The head commit's committer date."
+        },
+        "window_until": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "default_tip": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "The default branch's tip the evidence was read against."
+        },
+        "commits_in_window": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Default-branch commits inside the window, none touching the case's files."
+        }
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "escape"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "run_id",
+          "attempt",
+          "judged_tree",
+          "found_on",
+          "answer"
+        ],
+        "not": {
+          "required": [
+            "clean"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "control"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "clean"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "run_id"
+              ]
+            },
+            {
+              "required": [
+                "attempt"
+              ]
+            },
+            {
+              "required": [
+                "judged_tree"
+              ]
+            },
+            {
+              "required": [
+                "found_on"
+              ]
+            },
+            {
+              "required": [
+                "answer"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

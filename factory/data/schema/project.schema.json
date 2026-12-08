@@ -317,6 +317,19 @@
           "additionalProperties": { "enum": ["observe", "enforce"] }
         }
       }
+    },
+    "eval": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "F-125: the validator eval's per-project knobs. Nothing here gates a run: a profile's eval block changes no gate, it only shapes what counts as a clean control for `factory eval`. Not profile security content (no F-63 group reads it).",
+      "properties": {
+        "clean_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30,
+          "description": "F-125 AC-2: how many days a merged change must stay untouched to be recorded as an eval control (default 30). `factory eval add-control` refuses a change whose clean window has not elapsed and one that a later change on the default branch touched inside it (a revert or a fix-forward), both read from git."
+        }
+      }
     }
   }
 }
