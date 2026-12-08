@@ -196,3 +196,58 @@ The L0 sentinels carry their own standing eval (F-33), run by CI on every PR: a 
 - Mutation testing of every PR: too slow and costly on a coding-plan quota. Monthly seeded bugs instead.
 - Computer-use UI testing: L3 Cypress/pytest flows cover the critical paths first.
 - Auto-merge: no task auto-merges in v0. It's earned per task category once catch rate and revert rate are measured.
+
+## Diff-triggered reliability checklist (F-127)
+
+A project profile (`project.yaml`) may carry a `checklist` array of
+diff-triggered items, each with `id`, `trigger` (`paths` globs on the
+declared-scope matcher `scope_matches` and/or `added` regexes over added
+lines only; at least one; when both are present the regex runs only inside
+the files the globs select), `check` (one sentence: a property the change
+should hold) and `sources` (PR numbers or commit shas). `checklist` is
+owner-approved profile security content: an item enters only through a
+profile change the owner re-approves.
+
+- **What the load checks, and what it does not.** `load_profile` validates
+  the schema, unique ids, that every `paths` glob is a valid scope pattern,
+  that every `added` regex compiles and that every source is a PR number or
+  commit sha — with no git call, so a profile loads anywhere (CI's depth-1
+  wheel job, an exported tree).
+- **Whether a trigger is live.** `factory.checklist.check_sources(profile,
+  repo)` checks, against the local git history of the checkout holding the
+  profile, that every source resolves and that the item's trigger matches at
+  least one of its own sources' diffs. `factory approve --profile` (before
+  recording), `factory doctor` and so the start of every run (through its
+  preflight) call it. A dead trigger or a source git cannot resolve refuses
+  there, naming the item and the source; a shallow checkout is named as the
+  reason. A profile outside any checkout cannot be checked and is refused
+  the same way.
+- **The answer rule.** One function, `factory.checklist.matched_items`,
+  computes the items a review's diff matches; every review site (the round,
+  the final review, the accept round, the eval) passes them to the prompt
+  (under `## Reliability checklist`) and to the parse. The verdict then
+  carries `checklist: {<id>: held | broken | n/a}` with exactly the matched
+  ids. A `broken` answer is valid only with a finding that names that id in
+  its own `checklist` field and carries a file and line inside the changed
+  files. A missing id, an extra id, a `broken` without such a finding, or a
+  finding naming an id that was not matched makes the verdict invalid:
+  re-run once, then fail closed (the F-124 rule). With no matched items
+  nothing new is required.
+- **Records.** Each review that answered stores `L2.checklist_records` —
+  one `{id, matched: true, answer, at}` per matched item. `answer` is the
+  answer accepted, or `null` when the verdict was invalid; it is never
+  filled with a default.
+- **How items enter and leave.** `factory checklist propose <project>`
+  reads the L2 findings in the stored reports and the owner's
+  `escalation_waiver` ledger entries and drafts what recurs in at least two
+  different PRs (a finding by its `finding_key`, a waiver by its escalation
+  class). A draft cites PR numbers and is written only when its own trigger
+  passes the source check; drafts sit in `drafts/`, which no review reads,
+  and enter only through the owner's profile change. `factory checklist
+  stale <project> [--days N]` (default 90) lists the items with no recorded
+  match in the window, for pruning; it says `unknown` when it could read no
+  report and warns about the reports it could not read.
+- **Stated residual (pre-existing F-72 behaviour, not changed here):** a
+  passing accept round stores no report, so an item that matched only in
+  passing accept rounds leaves no record and may be listed stale earlier
+  than it is.

@@ -140,6 +140,12 @@ def _epoch_context(tag: str, *, wo: str | None = None
 REAPPROVE_FIX = ("`factory approve --profile`, run in the project's repo "
                  "(records its real path)")
 
+# The action that clears a dead checklist trigger (F-127): the owner edits
+# the item, and the approval that records it runs the same check.
+CHECKLIST_FIX = ("edit the item's trigger or sources in project.yaml (a source "
+                 "is a PR number or commit sha in this repo's history), then "
+                 "re-approve the profile (`factory approve --profile`)")
+
 
 def _finding(repo: str, check: str, message: str, *, tag: str = "baseline",
              fatal: bool = True, wo: str | None = None,
@@ -221,6 +227,17 @@ def project_report(
                 for tag, message in _profile_semantic_violations(
                         data, origin):
                     add(_finding(repo, "profile-semantics", message, tag=tag))
+                if data.get("checklist"):
+                    # F-127: whether each checklist item's trigger is live
+                    # needs the project's history — the checkout holding the
+                    # profile, never a path read from the profile itself. A
+                    # profile without a checklist starts no git process here.
+                    from factory.checklist import check_sources, repo_holding
+
+                    for message in check_sources(data, repo_holding(profile_path),
+                                                 origin=origin):
+                        add(_finding(repo, "profile-checklist", message, wo="F-127",
+                                     fix=CHECKLIST_FIX))
                 # F-100: the provider.models deprecation note —
                 # informational (never fatal): the block still overrides
                 # the stack for one release, but a registry edit cannot
