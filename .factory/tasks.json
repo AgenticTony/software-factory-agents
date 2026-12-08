@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-08T14:07:49Z",
+  "updated_at": "2026-12-08T14:07:13Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8754,7 +8754,7 @@
       "source": "BUILD-ORDER.md#f-127--a-diff-triggered-reliability-checklist-grown-from-repeated-misses",
       "kind": "build",
       "priority": "P1",
-      "status": "ready",
+      "status": "draft",
       "depends_on": [
         "F-124",
         "F-126"
@@ -8838,10 +8838,7 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      },
-      "acceptance_hash": "24ca11c5995ed37965f22872517c3bb3ab1ddacd8cb9bd5d0ee96eccb4ff439f",
-      "approved_at": "2026-12-08T14:07:39Z",
-      "approved_by": "Anthony"
+      }
     },
     {
       "id": "F-128",
@@ -8849,7 +8846,7 @@
       "source": "BUILD-ORDER.md#f-128--each-project-declares-how-a-change-is-run-end-to-end-and-the-evidence-rides-on-the-pr",
       "kind": "build",
       "priority": "P1",
-      "status": "ready",
+      "status": "draft",
       "depends_on": [
         "F-06",
         "F-126"
@@ -8926,10 +8923,7 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      },
-      "acceptance_hash": "a3ad34e3d6d36b554a150a4843bc55b504c42d92fb730815c43ed1e6402fa8d9",
-      "approved_at": "2026-12-08T14:07:49Z",
-      "approved_by": "Anthony"
+      }
     },
     {
       "id": "F-129",
