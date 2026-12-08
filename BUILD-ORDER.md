@@ -585,13 +585,25 @@ Acceptance:
 - AC-1 (A-2, amended 2026-12-04) The per-round gate sequence is a data list of `(name, callable)`. `tests/test_f54.py::test_ac_1` registers a dummy layer (without editing `orchestrator.py`) and proves, through a scripted run: (a) it runs after L1 in sequence order; (b) its report lands in the stored report file and the attempt record; (c) it renders in the PR body; (d) a dummy `fail` with one finding fails the round, and that finding is in the next round's implementer prompt; (e) with the dummy absent, nothing changes.
 - AC-2 (A-6) `eval.py` imports only public orchestrator functions; a test asserts no `orchestrator._*` import in `eval.py`. The five privates eval reached (`_review_prompt`, `_is_quota`, `_verifier_parallel`, `_outside_diff`, `_gate_settings`) become public names production itself calls; a test catches every reach shape (attribute, from-import, aliased from-import, literal `getattr`, function-local import) and proves at runtime that eval calls the orchestrator's own objects.
 
-### F-55 — Module hygiene
-CODE-REVIEW-2026-11-05.md §5.1, A-3 to A-5: misplaced primitives, one import cycle, and six git wrappers on a security-relevant surface.
+### F-55 — Module hygiene and the orchestrator split
+CODE-REVIEW-2026-11-05.md §5.1, A-3 to A-5: misplaced primitives, one import cycle, and six git wrappers on a security-relevant surface. Widened 2026-12-08 (owner): `factory/orchestrator.py` is ~10,000 lines and 162 functions. Every build session reads it in slices, every open work order touches it (so parallel builds collide there), and F-53 froze six functions at their length as ceilings for this work order to split. The split moves the code into modules of one protected package, `factory/pipeline/`, under size caps, and every reference follows it: importers (module-level and function-local), test monkeypatch seams, tests that read the source, docs and the protected-path fences.
 
-Acceptance:
+Guards land first (slice S1), so every move is proven by checks that already pass on the unsplit code. The move then goes in four slices, least coupled first:
+- S2a the accept recovery and the spend, quota and attempt-record bookkeeping;
+- S2b the seat-prompt and diff-window builders, and the gate sandbox and clone operations;
+- S2c the L2 review and verifier execution;
+- S2d the PR sweep and base revalidation, plus whatever else the caps need.
+
+After S2 the approval and review modules (`approve.py`, `contractreview.py`, `eval.py`, `importer.py`) no longer import `orchestrator.py`. The original hygiene items follow (S3). It runs after F-127 and F-128 merge and before F-129, F-130 and F-131, whose scopes gain `factory/pipeline/**`. A move slice starts only when no other open branch touches `factory/orchestrator.py` or `factory/pipeline/**`, and no factory loop runs from the main checkout while it merges (a loop runs editable from that checkout; pulling the split mid-run mixes two layouts).
+
+Acceptance: see `.factory/tasks.json` F-55.
 - AC-1 (A-3) Venv creation, the prompt builders and `reclaim_runs` move out of `orchestrator.py`; `now_iso()` moves to `runs.py`; `importer.py` no longer imports `_atomic_write_json` privately.
 - AC-2 (A-4) The `contract`/`toolkit` import cycle is broken and an import-graph test asserts the package layering is acyclic.
 - AC-3 (A-5) One git wrapper; a test asserts no direct `subprocess` git call outside it.
+- AC-4 guards first: seam integrity (an unresolvable patch target fails closed), fence coverage, golden end-to-end runs through each of the six frozen functions.
+- AC-5 the split into `factory/pipeline/` (orchestrator.py at most 3,000 lines, each new module at most 1,600, every function at most 150), no re-exports, nothing moved into an unprotected module, no behaviour change.
+- AC-6 every importer, seam and source-reading test follows the code; golden runs byte-identical; no test lost.
+- AC-7 current docs name the new homes; historical records unchanged; `factory/pipeline/**` protected.
 
 ### F-56 — Session record transport
 Found in the 2026-11-05 jobfinderos import (F-13 step 3), not in CODE-REVIEW-2026-11-05.md: the sandboxed entry's record crosses the srt stdout pipe as one JSON line, and three of four real importer runs lost it to a truncated line. The fourth run's record line was exactly 81,920 bytes (5 × 16 KiB), cut inside `permission_denials` (the reviewer's denied Bash commands echoed back in full). The cause is unproven: probes ruled out a non-blocking stdout, the pump and record size alone (a 400 KB record survives). A truncated record loses a completed session, which any seat on a real run can hit, so this gates F-13 step 5 alongside Tier 1.
