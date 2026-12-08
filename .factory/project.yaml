@@ -624,6 +624,13 @@ paths:
     # protected from the day they exist.
     - "tests/test_f125.py"
     - "tests/_support/f125.py"
+    # F-128: the project verify-run tests judge that verify reads from the
+    # owner's approved profile (never the task branch), protects scenario
+    # files, clears stale evidence, kills leftover process groups, stays
+    # inert in observe mode, and requires an all-pass verify-check ledger
+    # record before enforce mode runs.
+    - "tests/test_f128.py"
+    - "tests/_support/f128.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

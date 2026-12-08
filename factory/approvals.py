@@ -111,6 +111,10 @@ PROFILE_SECURITY_GROUPS: dict[str, tuple[str, ...]] = {
     # owner's word — promoting a rule is a profile change that needs
     # the profile re-approved, never a run's, a session's or a command's.
     "gates": ("gates",),
+    # F-128 AC-1: the project's end-to-end verify declaration is owner-
+    # approved security content — changing the command, health check,
+    # timeout, evidence paths or protected scenario files needs re-approval.
+    "verify": ("verify",),
 }
 
 _APPROVALS_SCHEMA = SCHEMA_DIR / "approvals.schema.json"
@@ -132,6 +136,24 @@ def _canonical(value) -> str:
 
 def _group_hash(value) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _verify_digest(verify: dict) -> str:
+    """SHA-256 of a ``verify`` declaration's canonical content (F-128 AC-4).
+
+    THE one place a verify-check record and the lookup that admits enforce
+    mode agree on the key: the command, the health check, the timeout, the
+    evidence paths and the scenario files together, so changing any of
+    them needs a new ``factory verify-check``. Two copies of this rule
+    could drift apart (a record written under one, read under the other).
+    """
+    return _group_hash({
+        "command": verify.get("command"),
+        "health_check": verify.get("health_check"),
+        "timeout_sec": verify.get("timeout_sec"),
+        "evidence": list(verify.get("evidence") or []),
+        "files": list(verify.get("files") or []),
+    })
 
 
 # Groups whose value is a filesystem path: hashed (and rendered) on the
@@ -382,6 +404,38 @@ class ApprovalLedger(ProgressLog):
                     and record.get("contract_hash") != contract_hash_value):
                 continue
             return True
+        return False
+
+    def record_verify_check(self, verify: dict, *, sha: str, runs: int,
+                            passed: int, approved_by: str = "owner") -> dict:
+        """Record one owner-run ``factory verify-check`` result (F-128 AC-4)."""
+        digest = _verify_digest(verify)
+        entry = {
+            "kind": "verify_check",
+            "project": self.project,
+            "verify_digest": digest,
+            "verify_command": str(verify.get("command") or ""),
+            "sha": sha,
+            "runs": int(runs),
+            "passed": int(passed),
+            "all_passed": bool(runs >= 1 and passed == runs),
+            "approved_by": approved_by,
+            "approved_at": now_iso(),
+        }
+        return self._append(entry)
+
+    def has_passing_verify_check(self, verify: dict) -> bool:
+        """Whether the ledger holds an all-pass verify-check for this exact
+        verify declaration (F-128 AC-4)."""
+        digest = _verify_digest(verify)
+        for record in self.entries():
+            if (record.get("kind") == "verify_check"
+                    and record.get("verify_digest") == digest
+                    and record.get("all_passed") is True
+                    and isinstance(record.get("runs"), int)
+                    and record["runs"] >= 1
+                    and record.get("passed") == record["runs"]):
+                return True
         return False
 
 

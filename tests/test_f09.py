@@ -58,8 +58,9 @@ PROMPT_PINS = {
     # F-42; re-pinned for AC-3 (the attribution and sandbox-bypass rules);
     # re-pinned for F-65 (the declared-file-scope / request_scope rule);
     # re-pinned for F-87 (a registry network refusal = the install
-    # refusal: report it as a finding).
-    IMPLEMENTER_FILE: "6cce5ef8e41d576cb46672690ee82f4b22f3bc9017fd92ad91f21402a2679fe5",
+    # refusal: report it as a finding);
+    # re-pinned for F-128 (the real-check evidence rule).
+    IMPLEMENTER_FILE: "0d3cad2dc4f81654ea817723548430ec3d80e2059b0d1c1e7b54d846f063f95d",
     # F-41; re-pinned for AC-6 (a surviving major fails the round);
     # re-pinned for F-124 (the verdict example carries `reviewed_files`).
     REVIEWER_FILE: "f86c442a710d700c7f48f053cba08c1276b68c40ea8a4b7f983087d8ceabd24f",

@@ -652,9 +652,80 @@ def build_parser() -> argparse.ArgumentParser:
         "--factory-root", default=None,
         help="factory root (default: ~/factory)")
 
+    verify_check_cmd = sub.add_parser(
+        "verify-check",
+        help="run a project's declared verify command N times on the default "
+             "branch's head inside the sandbox and record the result in the "
+             "approval ledger (F-128 AC-4)",
+    )
+    verify_check_cmd.add_argument("project", help="project slug")
+    verify_check_cmd.add_argument(
+        "--runs", type=int, default=5,
+        help="number of consecutive runs to execute (default: %(default)s)",
+    )
+    verify_check_cmd.add_argument(
+        "--profile", default=None,
+        help="path to project.yaml (default: resolved from the ledger or .factory/project.yaml)",
+    )
+    verify_check_cmd.add_argument(
+        "--factory-root", default=None,
+        help="factory root (default: ~/factory)",
+    )
+
     for name, wo in STUBS.items():
         sub.add_parser(name, help=f"stub — implemented in {wo}")
     return parser
+
+
+def _run_verify_check(args: argparse.Namespace) -> int:
+    """Dispatch ``factory verify-check <project> [--runs N]`` (F-128 AC-4)."""
+    from factory.approvals import recorded_repos
+    from factory.verify import run_verify_check
+
+    root = Path(args.factory_root) if args.factory_root else Path.home() / "factory"
+    try:
+        profile_path: Path | None = Path(args.profile) if args.profile else None
+        if profile_path is None:
+            for rec in recorded_repos(root):
+                if rec.project == args.project and rec.repo_path is not None:
+                    candidate = Path(rec.repo_path) / ".factory" / "project.yaml"
+                    if candidate.is_file():
+                        profile_path = candidate
+                        break
+        if profile_path is None:
+            local = Path(".factory/project.yaml")
+            if local.is_file():
+                cand = load_profile(local)
+                if cand.get("name") == args.project:
+                    profile_path = local
+        if profile_path is None:
+            print(
+                f"error: could not locate project.yaml for project {args.project!r} "
+                "(pass --profile or approve the profile first)",
+                file=sys.stderr,
+            )
+            return 1
+        profile = load_profile(profile_path)
+        if profile.get("name") != args.project:
+            print(
+                f"error: profile {profile_path} is for project {profile.get('name')!r}, "
+                f"expected {args.project!r}",
+                file=sys.stderr,
+            )
+            return 1
+        result = run_verify_check(profile, factory_root=root, runs=args.runs)
+        status = "PASS" if result["all_passed"] else "FAIL"
+        print(
+            f"verify-check {result['project']}: {status} "
+            f"({result['passed']}/{result['runs']} on {result['sha'][:12]}, "
+            f"digest {result['verify_digest'][:12]})"
+        )
+        for line in result["failures"]:
+            print(f"  - {line}", file=sys.stderr)
+        return 0 if result["all_passed"] else 1
+    except (ContractError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 def _run_approve(args: argparse.Namespace) -> int:
@@ -1648,6 +1719,8 @@ def main(argv: list | None = None) -> int:
         return _run_doctor(args)
     if args.command == "bench":
         return _run_bench(args)
+    if args.command == "verify-check":
+        return _run_verify_check(args)
     print(
         f"factory {args.command}: not implemented yet (scheduled in {STUBS[args.command]})",
         file=sys.stderr,

@@ -187,9 +187,19 @@ class RuleFixture:
 
     trip: dict
     reason: str
-    file: str = "impl.py"
-    line: int = MARKER_LINE
+    file: "str | None" = "impl.py"
+    line: "int | None" = MARKER_LINE
+    layer: str = "L0"
+    verify: "dict | None" = None
 
+
+_VERIFY_TRIP_CMD = (
+    "python3 -c \"import sys; from pathlib import Path; "
+    "s = Path('impl.py').read_text(); "
+    "print('verify-trip') if 'verify-trip' in s "
+    "else Path('evidence.txt').write_text('ok\\n'); "
+    "sys.exit(1 if 'verify-trip' in s else 0)\""
+)
 
 RULE_FIXTURES: "dict[str, RuleFixture]" = {
     RULE: RuleFixture({"impl.py": IMPL_TRIP},
@@ -197,6 +207,19 @@ RULE_FIXTURES: "dict[str, RuleFixture]" = {
     SECOND_RULE: RuleFixture({"impl.py": IMPL_TRIP_SECOND},
                              f"{SECOND_RULE}: impl.py carries the "
                              f"{SECOND_MARKER} line"),
+    "verify_failed": RuleFixture(
+        {"impl.py": IMPL_GOOD + "# verify-trip\n"},
+        "verify command failed (exit 1): verify-trip\n",
+        file=None,
+        line=None,
+        layer="verify",
+        verify={
+            "command": _VERIFY_TRIP_CMD,
+            "timeout_sec": 15,
+            "health_check": "python3 -c 'pass'",
+            "evidence": ["evidence.txt"],
+        },
+    ),
 }
 
 
@@ -234,6 +257,50 @@ def stable(value, root: "Path | str | None" = None) -> str:
     text = _SHA.sub("<SHA>", text)
     text = _SHA12.sub("<SHA12>", text)
     return _DURATION.sub("<DUR>s", text)
+
+
+def same_run(reference: Round, other: Round, *, rounds: int,
+             other_pr_body: "str | None" = None) -> None:
+    """``other`` is ``reference`` run for run: same outcome and attempt
+    story, byte-identical layer sections, same fix list, same PR.
+
+    ``other_pr_body`` stands in for ``other``'s PR body — for a rule
+    whose PASSING adds to the PR in any mode (F-128's verify: a passing
+    round carries the Testing section), so the rest of the body is still
+    compared whole through this one oracle. ``None`` compares the body
+    as it is.
+    """
+    assert other.outcomes() == reference.outcomes(), (reference.name, other.name)
+    assert (other.result.outcome, other.result.reason) == (
+        reference.result.outcome, reference.result.reason)
+    assert other.seats.seats() == reference.seats.seats()
+    assert len(other.reports) == len(reference.reports) == rounds
+    for index in range(rounds):
+        for layer in _LAYERS:
+            assert stable(other.layer(index, layer), other.env.tmp) == \
+                stable(reference.layer(index, layer), reference.env.tmp), \
+                (reference.name, other.name, index, layer)
+        assert set(other.reports[index]) - set(reference.reports[index]) <= {
+            "would_refuse"}, (reference.name, other.name, index)
+        assert "would_refuse" not in reference.reports[index]
+    assert stable(other.seats.prompts("implementer")[1:], other.env.tmp) == \
+        stable(reference.seats.prompts("implementer")[1:], reference.env.tmp)
+    assert other.pr.title == reference.pr.title
+    body = other.pr.body if other_pr_body is None else other_pr_body
+    assert stable(body, other.env.tmp) == stable(reference.pr.body, reference.env.tmp)
+
+
+# F-128: the PR body's optional ``## Testing`` section (factory.prbody).
+_TESTING_SECTION = re.compile(r"## Testing\n.*?(?=^## |\Z)", re.M | re.S)
+
+
+def split_testing_section(body: str) -> "tuple[str | None, str]":
+    """``(section, body_without_it)`` of a PR body; the section is ``None``
+    when the body carries none."""
+    match = _TESTING_SECTION.search(body)
+    if match is None:
+        return None, body
+    return match.group(0), body[:match.start()] + body[match.end():]
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -298,7 +365,8 @@ class Round:
 def script_round(tmp: Path, name: str, monkeypatch, *,
                  trip: "dict | None" = None, without: Sequence[str] = (),
                  modes: "dict | None" = None, extra: Sequence[Any] = (),
-                 rounds: int = 2, persist: bool = False) -> Round:
+                 rounds: int = 2, persist: bool = False,
+                 verify: "dict | None" = None) -> Round:
     """One scripted run on a fresh fixture project.
 
     ``install`` registers the test rules (less ``without``) plus
@@ -313,7 +381,15 @@ def script_round(tmp: Path, name: str, monkeypatch, *,
     profile_extra: dict = {}
     if modes is not None:
         profile_extra["gates"] = {"modes": dict(modes)}
+    if verify is not None:
+        profile_extra["verify"] = dict(verify)
     env = Env72(tmp / name, profile_extra=profile_extra)
+    if verify is not None and (modes or {}).get("verify_failed") == "enforce":
+        from factory.approvals import ApprovalLedger
+
+        ApprovalLedger.for_project(env.root, "fixture").record_verify_check(
+            verify, sha="a" * 40, runs=5, passed=5
+        )
     later: dict = {} if persist else {"impl.py": IMPL_GOOD}
     scripts = [dict(trip or {}), *([later] * (rounds - 1))]
     seats = Seats(
@@ -342,18 +418,26 @@ def in_three_modes(tmp: Path, rule_id: str, monkeypatch, *,
         "absent": script_round(tmp, f"{rule_id}-absent", monkeypatch,
                                trip=fixture.trip, without=(rule_id,)),
         "observe": script_round(tmp, f"{rule_id}-observe", monkeypatch,
-                                trip=fixture.trip),
+                                trip=fixture.trip, verify=fixture.verify),
         "enforce": script_round(tmp, f"{rule_id}-enforce", monkeypatch,
-                                trip=fixture.trip, modes={rule_id: "enforce"}),
+                                trip=fixture.trip, modes={rule_id: "enforce"},
+                                verify=fixture.verify),
     }
 
 
 def would_refuse(rule_id: str, reason: str, *, run_id: str, attempt_no: int,
-                 head_sha: str, **extra) -> dict:
+                 head_sha: str, layer: str = "L0",
+                 file: "str | None" = "impl.py",
+                 line: "int | None" = MARKER_LINE, **extra) -> dict:
     """The stored form of one would-refuse entry, as the test expects it."""
-    return {"rule": rule_id, "reason": reason, "layer": "L0",
-            "file": "impl.py", "line": MARKER_LINE, "run_id": run_id,
-            "attempt": attempt_no, "head_sha": head_sha, **extra}
+    rec: dict = {"rule": rule_id, "reason": reason, "layer": layer,
+                 "run_id": run_id, "attempt": attempt_no,
+                 "head_sha": head_sha, **extra}
+    if file is not None:
+        rec["file"] = file
+    if line is not None:
+        rec["line"] = line
+    return rec
 
 
 # -------------------------------------------------------------- profiles --

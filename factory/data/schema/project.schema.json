@@ -330,6 +330,46 @@
           "description": "F-125 AC-2: how many days a merged change must stay untouched to be recorded as an eval control (default 30). `factory eval add-control` refuses a change whose clean window has not elapsed and one that a later change on the default branch touched inside it (a revert or a fix-forward), both read from git."
         }
       }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "timeout_sec", "health_check", "evidence"],
+      "description": "F-128: end-to-end verification run executed by the factory after L1 inside the same sandbox, with no production credentials and the run's egress allowlist. Owner-approved profile security content (F-63 group verify); scenario files are protected paths and the command is always read from the owner's approved profile.",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Shell command that starts the app or exercises the change and produces the declared evidence files."
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Wall-clock timeout in seconds for the health check and the verify scenario."
+        },
+        "health_check": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Command that must exit 0 before the verify scenario runs."
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Relative paths inside the checkout that the verify scenario must freshly produce on every run."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional relative paths or globs of the verify scenario's own files; structurally protected by L0."
+        }
+      }
     }
   }
 }

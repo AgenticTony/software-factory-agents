@@ -540,9 +540,10 @@ def check_diff_policy(profile: dict, changes: list, task: dict | None = None,
     # whatever the profile (or a hand-built dict) says.
     runner_globs = [*runner_config_policy()["protected_globs"],
                     *default_protected_control()]
+    verify_files = list((profile.get("verify") or {}).get("files") or [])
     protected = (
         declared + sorted(contract_files)
-        + [glob for glob in runner_globs if glob not in declared]
+        + [glob for glob in (*runner_globs, *verify_files) if glob not in declared]
     )
     manifests = profile.get("dependency_manifests") or []
     # F-65 AC-2: the declared file scope. Present only when the task

@@ -52,6 +52,10 @@ REQUIRED_SECTIONS = (
 # REQUIRED_SECTIONS; check_pr_body never demands it and the fence below
 # is what keeps it from ever being forged into a second heading).
 OPEN_FINDINGS_SECTION = "Review findings left open"
+# F-128: optional Testing section, present only when verify passed and stored
+# evidence (not in REQUIRED_SECTIONS; check_pr_body accepts it and never
+# demands it, keeping pre-F-128 PR bodies byte-identical).
+TESTING_SECTION = "Testing"
 # The render caps for that section: at most this many finding lines and
 # this many characters of section body (GitHub's whole-body limit is
 # 65,536; the caps keep the section's contribution bounded whatever the
@@ -236,6 +240,7 @@ def build_pr_body(
     attempt: int,
     implementer_turns: int | None = None,
     implementer_model: str | None = None,
+    verify_evidence: list[dict] | None = None,
 ) -> str:
     """Assemble the full PR body from validator facts.
 
@@ -316,10 +321,13 @@ def build_pr_body(
     # section; a round with none adds the section not at all (it is
     # optional, so check_pr_body never demands it).
     open_findings = build_open_findings_section(reports, task["id"])
+    testing_section = build_testing_section(verify_evidence)
     ordered = [
         ("Summary", sections["Summary"]),
         ("Evidence", sections["Evidence"]),
     ]
+    if testing_section is not None:
+        ordered.append((TESTING_SECTION, testing_section))
     if open_findings is not None:
         ordered.append((OPEN_FINDINGS_SECTION, open_findings))
     ordered += [
@@ -518,6 +526,22 @@ def build_open_findings_section(reports: dict, task_id: str) -> "str | None":
         "automatically; approve the task to schedule the work):"
     )
     return intro + "\n\n" + fence("\n".join(lines), "text")
+
+
+def build_testing_section(verify_evidence: list[dict] | None) -> str | None:
+    """F-128: render stored verify evidence for the optional ``## Testing``
+    section, or ``None`` when no verify evidence was produced."""
+    if not verify_evidence:
+        return None
+    lines = ["End-to-end verify passed. Stored evidence files:", ""]
+    rows = []
+    for item in verify_evidence:
+        path = _flat(str(item.get("path", "")))
+        size = item.get("size_bytes", "?")
+        sha = str(item.get("sha256", ""))[:12]
+        rows.append(f"{path} ({size} bytes, sha256:{sha})")
+    lines.append(fence("\n".join(rows), "text"))
+    return "\n".join(lines)
 
 
 def check_pr_body(body: str) -> None:
