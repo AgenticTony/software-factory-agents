@@ -2494,6 +2494,7 @@ def approve_profile(
     approved_by: str,
     confirm: Callable[[str], bool] = input_confirm,
     echo: Callable[[str], None] = print,
+    repo: Path | str | None = None,
 ) -> None:
     """Show the profile's security-relevant content, confirm, record it.
 
@@ -2509,6 +2510,16 @@ def approve_profile(
             (nothing recorded).
         ApprovalDeclined: When the human answers no (or EOF).
     """
+    if profile.get("checklist"):
+        from factory.checklist import check_sources
+
+        if repo is None:
+            raise ApprovalError(
+                f"{profile.get('name')}: checklist source check requires a repo path"
+            )
+        violations = check_sources(profile, repo)
+        if violations:
+            raise ApprovalError("; ".join(violations))
     echo(render_profile_security(profile))
     if not confirm(f"Approve this profile's security content for "
                    f"{profile.get('name')}?"):

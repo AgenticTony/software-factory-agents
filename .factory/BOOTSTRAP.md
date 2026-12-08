@@ -4960,3 +4960,19 @@ Each stage in its own process, peak RSS read with `/usr/bin/time -l`. The brief'
 **What could NOT be verified:** a live paid run — the real grader's judgement on a real finding (injected or adversarial text included), real seats on a real escape, and the grader's CLI starting in an empty workspace; a stored REAL case end to end on the real command path (JobFinderOS's own setup, lint and tests under srt in a scratch clone — each half is proven: the sandboxed per-case runner on the fixture, the three real cases located and based, the pre-flight on the real store refusing under the default config before any session); CI's Ubuntu host (the gate is macOS, the factory's own host). The mutation battery ran on macOS only. **Review round 1:** the eval lease on CI's Ubuntu host (`flock` is the kernel's; its cross-process test runs on both hosts); a real second `factory eval` process holding the lease while a real paid eval runs — the cross-process proof uses scripted seats; the real grader failing on a real finding (every failed-grading shape here is scripted).
 
 **Status to set at reconcile:** `done` (AC-1 … AC-6 proven by tests/test_f125.py).
+
+---
+
+### F-127 — A diff-triggered reliability checklist, grown from repeated misses
+
+**Status:** implemented on branch `feat/f127-checklist` (local commit; awaiting review).
+
+- **AC-1** proven: `tests/test_f127.py::test_ac_1` — `project.schema.json` gains `checklist` (`id`, `trigger.paths`/`trigger.added`, `check`, `sources`), `epochs.json` gains the additive F-127 entry, and `factory/contract.py` (`load_profile` / `_profile_semantic_violations`) calls `factory.checklist.checklist_semantic_violations`. Bad globs (`scope_pattern_error`), invalid regexes (`re.compile`), unresolvable PR or run-id sources, and dead triggers (matching none of their own sources or matching only removed lines) each refuse the profile at load, naming the item and source.
+- **AC-2** proven: `tests/test_f127.py::test_ac_2` — `factory.checklist.matched_items` is the single matcher (`scope_matches` for `paths`, added hunk lines only for `added`). All four review sites (`orchestrator.py` round, final review, accept round; `eval.py` seeded review) pass matched items to `review_prompt` and to `parse_verdict` / `parse_reviews_with_retry`. Exact key equality (`held | broken | n/a`) is enforced, `broken` requires a finding naming that item id with a file and line inside the changed files, missing/extra answers trigger one re-run then fail closed, and empty matches leave `checklist` optional and unchecked.
+- **AC-3** proven: `tests/test_f127.py::test_ac_3` — `factory checklist propose <project>` groups findings and owner waivers by `l2.finding_key`, counts distinct PRs/runs (same-PR repeats count as one), and writes drafts to `drafts/` (never read by any review path). `checklist` joins `PROFILE_SECURITY_GROUPS`.
+- **AC-4** proven: `tests/test_f127.py::test_ac_4` — `L2Report.checklist_records` stores per-item match/answer/timestamp facts in the stored report; `factory checklist stale <project> [--days N]` (default 90) lists items with no match in the window.
+- **AC-5** proven: `tests/test_f127.py::test_ac_5` — `.factory/project.yaml` is seeded with five diff-visible lessons (`prompt-hash-pin`, `schema-epoch-entry`, `linux-memory-vmhwm`, `git-show-empty-ref`, `gatemodes-rule-registry`) using PR-number sources (#212, #215, #218) that resolve offline and match their own source PR diffs at load.
+
+**What could NOT be verified:** a live paid reviewer session answering the checklist; CI's Ubuntu host (gate ran on macOS).
+
+**Status to set at reconcile:** `done` (AC-1 … AC-5 proven by tests/test_f127.py).

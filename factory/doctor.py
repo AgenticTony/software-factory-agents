@@ -221,6 +221,16 @@ def project_report(
                 for tag, message in _profile_semantic_violations(
                         data, origin):
                     add(_finding(repo, "profile-semantics", message, tag=tag))
+                from factory.checklist import check_sources
+
+                resolved_prof = profile_path.resolve()
+                prof_repo = (
+                    resolved_prof.parent.parent
+                    if resolved_prof.parent.name == ".factory"
+                    else resolved_prof.parent
+                )
+                for message in check_sources(data, prof_repo, origin=origin):
+                    add(_finding(repo, "profile-checklist", message))
                 # F-100: the provider.models deprecation note —
                 # informational (never fatal): the block still overrides
                 # the stack for one release, but a registry edit cannot

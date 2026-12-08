@@ -2322,9 +2322,50 @@ def _unshown_section(files: "ReviewFiles | None", *,
     return parts
 
 
+def _match_checklist(profile: dict, diff: str, files: "ReviewFiles") -> list[dict]:
+    from factory.checklist import changes_from_diff, matched_items
+
+    return matched_items(profile, changes_from_diff(diff, files.changed))
+
+
+def _attach_checklist_records(union, matched: Sequence[dict]):
+    if matched:
+        from factory.checklist import build_checklist_records
+
+        union.checklist_records = build_checklist_records(matched, union.checklist)
+    return union
+
+
+def _accept_review_context(live: dict, diff: str, l0, l1, profile: dict,
+                           files: "ReviewFiles") -> tuple[str, list[dict]]:
+    matched = _match_checklist(profile, diff, files)
+    prompt = review_prompt(live, diff, l0.to_dict(), l1.to_dict(),
+                           files=files, checklist=matched)
+    return prompt, matched
+
+
+def _checklist_section(checklist: Sequence[dict] | None) -> list[str]:
+    """F-127: matched reliability checklist items listed by id under their own heading."""
+    if not checklist:
+        return []
+    lines = [
+        "",
+        "## Reliability checklist (answer every item)",
+        "",
+        'Answer every item below in `"checklist": {"<id>": "held" | "broken" | "n/a"}`. '
+        'Any `"broken"` answer MUST be backed by a finding naming that item id in '
+        '`"checklist"` with a file and line inside the changed files.',
+        "",
+    ]
+    for item in checklist:
+        lines.append(f"- `{item['id']}`: {item['check']}")
+    return lines
+
+
 def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None = None,
                    carried: list[dict] | None = None,
-                   files: "ReviewFiles | None" = None) -> str:
+                   files: "ReviewFiles | None" = None,
+                   checklist: Sequence[dict] | None = None) -> str:
     """The reviewer seat's user prompt. F-124: ``files`` — the review's
     :class:`~factory.l2.ReviewFiles` — adds the changed-file list and,
     when the diff (or a fix round's delta) was cut, the files the cut
@@ -2362,6 +2403,7 @@ def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None =
     ]
     parts += _changed_files_section(files)
     parts += _unshown_section(files)
+    parts += _checklist_section(checklist)
     if delta is None and not carried:
         parts += ["", "## Diff (base...head)", "", "```diff", diff, "```", ""]
         return "\n".join(parts)
@@ -5692,6 +5734,7 @@ class _RunState:
     # where a finding may point — for the verdict parse, the repair
     # turns, the verifier prompts and the arbiter's.
     review_files: "ReviewFiles | None" = None
+    review_checklist: list = field(default_factory=list)
     final_field: "dict | None" = None
     final_exhausted: bool = False
     impl: "Any" = None
@@ -6178,7 +6221,8 @@ def _repair_review_seat(ctx: _Ctx, st: _RunState, seat_no, session,
         return record
     usable, shrunk = False, False
     if record.status == "completed":
-        report = parse_verdict(record.result, files=files)
+        report = parse_verdict(record.result, files=files,
+                               checklist=st.review_checklist)
         if report.parse_error is None:
             usable, shrunk = _repair_verdict_usable(
                 session.result or "", report)
@@ -6349,7 +6393,8 @@ def _collect_verdicts(ctx: _Ctx, st: _RunState, reviews, prompt, spend,
             seat_no, session, parse_error, files=st.review_files)
 
     verdicts, _ = parse_reviews_with_retry(
-        reviews, rerun, stop=is_quota, files=st.review_files)
+        reviews, rerun, stop=is_quota, files=st.review_files,
+        checklist=st.review_checklist)
     quota = next(
         (r for r in retry_records if is_quota(r)), None
     )
@@ -6722,6 +6767,12 @@ def _phase_prepare(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     st.repo_cfg = profile["repo"]
     st.default_branch = st.repo_cfg["default_branch"]
     st.source = Path(st.repo_cfg["path"]).expanduser()
+    if profile.get("checklist"):
+        from factory.checklist import check_sources
+
+        cl_violations = check_sources(profile, st.source)
+        if cl_violations:
+            raise RunError("; ".join(cl_violations))
     st.task = queue.get(task_id)
     st.slice_id = st.slice_["id"] if st.slice_ else task_id
     st.budget = st.task["budget"]
@@ -7687,10 +7738,14 @@ def _review_round(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         except ReviewTooLarge as exc:
             # F-124 AC-5: refused before any seat starts.
             return _park_review_too_large(ctx, st, exc)
+        from factory.checklist import changes_from_diff, matched_items
+        st.review_checklist = matched_items(
+            st.profile, changes_from_diff(diff, st.review_files.changed))
         t0 = time.monotonic()
         prompt_text = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
-            delta=st.delta, carried=st.raised, files=st.review_files)
+            delta=st.delta, carried=st.raised, files=st.review_files,
+            checklist=st.review_checklist)
         # F-64 AC-1: every reviewer seat runs at the
         # FIXED parent-granted cap — never a
         # remainder, never a number a session record
@@ -7843,6 +7898,7 @@ def _settle_round_l2(ctx: _Ctx, st: _RunState, union, vote,
     # (factory.l2.settle_review_verdict), so the
     # eval measures the verdict this queue
     # actually renders, not a drifting copy.
+    _attach_checklist_records(union, st.review_checklist)
     st.l2 = settle_review_verdict(
         union, st.prior, st.delta_files,
         delta_mode=st.delta is not None,
@@ -7926,9 +7982,12 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             # F-124 AC-5: refused before any seat starts (in a round
             # that owes a repeat, this is the round's first check).
             return _park_review_too_large(ctx, st, exc)
+        from factory.checklist import build_checklist_records, changes_from_diff, matched_items
+        st.review_checklist = matched_items(
+            st.profile, changes_from_diff(diff, st.review_files.changed))
         final_prompt = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
-            files=st.review_files)
+            files=st.review_files, checklist=st.review_checklist)
         # F-64 AC-1: the final review's seats run at
         # the SAME fixed caps as the round review's —
         # guaranteed, never remainder-funded (F-41
@@ -7983,6 +8042,9 @@ def _review_final(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             run_settings_base(st.clean.root,
                               ctx.factory_root))
         union = merge_reviews(verdicts)
+        if st.review_checklist:
+            union.checklist_records = build_checklist_records(
+                st.review_checklist, union.checklist)
         vote = None
         if union.parse_error is None and union.findings:
             # F-96: the final review's verifier
@@ -8084,6 +8146,7 @@ def _settle_final_l2(ctx: _Ctx, st: _RunState, union, vote,
     # the nit budget). F-48 (M-3): the chain is
     # the ONE shared function, final=True for
     # F-41's failure rule.
+    _attach_checklist_records(union, st.review_checklist)
     st.l2 = settle_review_verdict(
         union, st.prior, frozenset(),
         delta_mode=False, vote=vote,
@@ -9709,9 +9772,8 @@ def _recover_accept_leased(
             toolkit_reviewer = resolve_toolkit(profile, "reviewer")
             diff = review_diff(clean.root, base, sha)
             files = _accept_review_files(clean.root, base, sha, diff, accept_fail)   # F-124
-            prompt = review_prompt(live, diff, l0.to_dict(), l1.to_dict(), files=files)
+            prompt, matched_cl = _accept_review_context(live, diff, l0, l1, profile, files)
             accept_base = run_settings_base(clean.root, factory_root)
-
             def repair(seat_no, session, parse_error):
                 """F-85 on the accept path: the same ONE repair turn
                 :func:`_run_task` gives a seat whose verdict failed to
@@ -9747,7 +9809,7 @@ def _recover_accept_leased(
                     return record  # parse_reviews_with_retry stops on it
                 if record.status != "completed":
                     return None
-                report = parse_verdict(record.result, files=files)
+                report = parse_verdict(record.result, files=files, checklist=matched_cl)
                 if report.parse_error is not None:
                     return None
                 usable, _ = _repair_verdict_usable(session.result or "",
@@ -9793,9 +9855,10 @@ def _recover_accept_leased(
                 declared_dependencies=bool(task.get("dependencies")),
                 keep_scratch=True,  # F-85: repairs resume in-seat
             ))
-            verdicts, _ = parse_reviews_with_retry(reviews, rerun, stop=is_quota, files=files)
+            verdicts, _ = parse_reviews_with_retry(
+                reviews, rerun, stop=is_quota, files=files, checklist=matched_cl)
             sweep_fanout_scratch(accept_base)  # F-85: repairs are done
-            union = merge_reviews(verdicts)
+            union = _attach_checklist_records(merge_reviews(verdicts), matched_cl)
             vote = None
             if union.parse_error is None and union.findings:
                 # F-96: the same per-finding verifier fan-out as the

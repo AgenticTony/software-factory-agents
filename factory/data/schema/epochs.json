@@ -8,7 +8,7 @@
         "queue",
         "profile"
       ],
-      "change": "genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them — the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)",
+      "change": "genesis: the queue/profile schemas and semantic checks as the F-13 pilot met them \u2014 the baseline JobFinderOS's 5 Nov queue was written under (registered retroactively by F-66)",
       "tightens": true,
       "migration": {
         "kind": "none",
@@ -22,7 +22,7 @@
       "surfaces": [
         "queue"
       ],
-      "change": "budget caps: budget.max_turns <= 200 and wall_clock_min <= 150 (owner-confirmed) — work that needs more must be sliced",
+      "change": "budget caps: budget.max_turns <= 200 and wall_clock_min <= 150 (owner-confirmed) \u2014 work that needs more must be sliced",
       "tightens": true,
       "checks": [
         "budget"
@@ -78,7 +78,7 @@
       "surfaces": [
         "profile"
       ],
-      "change": "project.schema.json gains the verification block (one verifier per finding) — additive: nothing that loaded before refuses",
+      "change": "project.schema.json gains the verification block (one verifier per finding) \u2014 additive: nothing that loaded before refuses",
       "tightens": false,
       "migration": {
         "kind": "none",
@@ -116,7 +116,7 @@
       "migration": {
         "kind": "owner_action",
         "command": "factory approve --profile",
-        "note": "record the client's onboarding answer in the profile's model_restrictions block (the default answer is none — clients are open by default, F-59's blanket client/zai refusal is replaced by that answer) and re-approve the profile"
+        "note": "record the client's onboarding answer in the profile's model_restrictions block (the default answer is none \u2014 clients are open by default, F-59's blanket client/zai refusal is replaced by that answer) and re-approve the profile"
       }
     },
     {
@@ -126,7 +126,7 @@
       "surfaces": [
         "queue"
       ],
-      "change": "tasks.schema.json's attempt record gains the optional review_rerates field (F-103: the severity re-rates the verifier applied or had refused, with both sessions' reasons) — additive: nothing that loaded before refuses, no stored attempt changes shape",
+      "change": "tasks.schema.json's attempt record gains the optional review_rerates field (F-103: the severity re-rates the verifier applied or had refused, with both sessions' reasons) \u2014 additive: nothing that loaded before refuses, no stored attempt changes shape",
       "tightens": false,
       "migration": {
         "kind": "none",
@@ -140,7 +140,7 @@
       "surfaces": [
         "profile"
       ],
-      "change": "sandbox.toolchain: a profile may list its own toolchain (binary names, executable files, SDK bin dirs named bin) to run inside the sandbox — additive only; every entry fence-checked at load (the shape rule, home/ancestors, credential locations and the factory root, through symlinks)",
+      "change": "sandbox.toolchain: a profile may list its own toolchain (binary names, executable files, SDK bin dirs named bin) to run inside the sandbox \u2014 additive only; every entry fence-checked at load (the shape rule, home/ancestors, credential locations and the factory root, through symlinks)",
       "tightens": false,
       "migration": {
         "kind": "none",
@@ -154,7 +154,7 @@
       "surfaces": [
         "queue"
       ],
-      "change": "$defs/attempt gains two OPTIONAL fields: reason (string, maxLength 300 — one line from the record that decided a non-pass outcome) and cost_estimated (boolean — the total holds an estimate priced from the registry's table). Additive only: every attempt recorded before F-118 loads unchanged, no field became required, no value narrowed",
+      "change": "$defs/attempt gains two OPTIONAL fields: reason (string, maxLength 300 \u2014 one line from the record that decided a non-pass outcome) and cost_estimated (boolean \u2014 the total holds an estimate priced from the registry's table). Additive only: every attempt recorded before F-118 loads unchanged, no field became required, no value narrowed",
       "tightens": false,
       "migration": {
         "kind": "none",
@@ -168,7 +168,7 @@
       "surfaces": [
         "profile"
       ],
-      "change": "project.schema.json gains the optional gates block (gates.modes: a registered observable rule's id -> observe | enforce; a registered rule the map omits runs in observe), and gates joins the F-63 security groups — additive: a profile without it loads under exactly the pre-F-126 rules, and no existing rule is converted. At load, a gates.modes entry naming a rule the registry (factory/gatemodes.py) does not list, a never-observable rule (the factory's safety floor: credential, sandbox, protected-path and scope rules, the checks the owner answers, attribution, test integrity), or any other spelling than the two modes refuses the profile, named",
+      "change": "project.schema.json gains the optional gates block (gates.modes: a registered observable rule's id -> observe | enforce; a registered rule the map omits runs in observe), and gates joins the F-63 security groups \u2014 additive: a profile without it loads under exactly the pre-F-126 rules, and no existing rule is converted. At load, a gates.modes entry naming a rule the registry (factory/gatemodes.py) does not list, a never-observable rule (the factory's safety floor: credential, sandbox, protected-path and scope rules, the checks the owner answers, attribution, test integrity), or any other spelling than the two modes refuses the profile, named",
       "tightens": false,
       "migration": {
         "kind": "none",
@@ -182,16 +182,30 @@
       "surfaces": [
         "profile"
       ],
-      "change": "project.schema.json gains the optional eval block (eval.clean_days: how many days a merged change must stay untouched to be recorded as an eval control, a whole number >= 1, default 30 — read by `factory eval add-control`, F-125 AC-2) — additive: nothing here gates a run, a profile without it loads under exactly the pre-F-125 rules, and no profile needs to change",
+      "change": "project.schema.json gains the optional eval block (eval.clean_days: how many days a merged change must stay untouched to be recorded as an eval control, a whole number >= 1, default 30 \u2014 read by `factory eval add-control`, F-125 AC-2) \u2014 additive: nothing here gates a run, a profile without it loads under exactly the pre-F-125 rules, and no profile needs to change",
       "tightens": false,
       "migration": {
         "kind": "none",
         "note": "an optional additive key that shapes only the eval: no profile needs to change and no run reads it"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-08",
+      "wo": "F-127",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "project.schema.json gains the optional checklist array (F-127: diff-triggered reliability checklist items with id, trigger.paths/added, check, sources; dead triggers and unresolvable sources refuse at load; checklist joins PROFILE_SECURITY_GROUPS) \u2014 additive: a profile without checklist loads under exactly the pre-F-127 rules",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "an optional additive key: profiles without checklist load unchanged"
       },
       "fingerprint": {
         "schemas": {
           "tasks.schema.json": "e2369abacee53d948fa94ea05220fafeca99c816b13cd2d8788ca79586082865",
-          "project.schema.json": "278439def16cd6d6a5a864c85c0801ae56f094c1a1e2fb4df2fb9d0c1a12fbb6"
+          "project.schema.json": "fbe90553416da2403b5951eb7dead4724cafd8193ac83ad1c1e48d98e5447756"
         },
         "functions": {
           "NON_EXECUTABLE_KINDS": "754109e838ef8dde8d170cbb6743eda5288735c39ebc908a134c4f4b93ba5b7d",

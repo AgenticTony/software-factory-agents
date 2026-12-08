@@ -519,6 +519,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="project repo, for merge commits, reverts and the merged "
              "head's tree (default: the profile's repo.path)")
 
+    checklist_cmd = sub.add_parser(
+        "checklist",
+        help="diff-triggered reliability checklist (F-127): propose drafts "
+             "from recurring misses and list stale items for pruning")
+    checklist_sub = checklist_cmd.add_subparsers(
+        dest="checklist_command", required=True)
+    cl_propose = checklist_sub.add_parser(
+        "propose",
+        help="draft checklist items from findings and owner waivers that "
+             "recur in >=2 different PRs or runs; written to drafts/ and "
+             "never served")
+    cl_propose.add_argument("project", help="project name")
+    cl_propose.add_argument(
+        "--factory-root", default=None,
+        help="factory root (default: ~/factory)")
+    cl_propose.add_argument(
+        "--out", default=None,
+        help="optional output directory for drafts")
+
+    cl_stale = checklist_sub.add_parser(
+        "stale",
+        help="list checklist items with no match in the last N days "
+             "(default 90), for pruning")
+    cl_stale.add_argument("project", help="project name")
+    cl_stale.add_argument(
+        "--days", type=int, default=None,
+        help="window in days (default: 90)")
+    cl_stale.add_argument(
+        "--profile", default=".factory/project.yaml",
+        help="profile file (default: %(default)s)")
+    cl_stale.add_argument(
+        "--factory-root", default=None,
+        help="factory root (default: ~/factory)")
+
     import_cmd = sub.add_parser(
         "import", help="propose tasks.json from the planning docs (F-12)"
     )
@@ -667,8 +701,14 @@ def _run_approve(args: argparse.Namespace) -> int:
             path = args.profile or str(
                 Path(args.queue).parent / "project.yaml"
             )
+            resolved_p = Path(path).resolve()
+            prof_repo = (
+                resolved_p.parent.parent
+                if resolved_p.parent.name == ".factory"
+                else resolved_p.parent
+            )
             approve_profile(
-                load_profile(path), root, approved_by=approver
+                load_profile(path), root, approved_by=approver, repo=prof_repo
             )
             print(f"profile approved: {path}")
             return 0
@@ -1589,6 +1629,59 @@ def _run_bench(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_checklist(args: argparse.Namespace) -> int:
+    from factory.checklist import propose_drafts, stale_items
+
+    if args.checklist_command == "propose":
+        written = propose_drafts(
+            args.project,
+            factory_root=args.factory_root,
+            out_dir=args.out,
+        )
+        if not written:
+            print(f"checklist propose ({args.project}): no recurring misses found")
+        else:
+            for path in written:
+                print(f"drafted: {path}")
+        return 0
+
+    if args.checklist_command == "stale":
+        from factory.checklist import DEFAULT_STALE_DAYS
+
+        days = DEFAULT_STALE_DAYS if args.days is None else args.days
+        profile = load_profile(Path(args.profile))
+        if profile.get("name") != args.project:
+            print(
+                f"checklist stale: profile {args.profile} is for project "
+                f"{profile.get('name')!r}, not {args.project!r}",
+                file=sys.stderr,
+            )
+            return 1
+        f_root = (
+            Path(args.factory_root)
+            if args.factory_root is not None
+            else Path.home() / "factory"
+        )
+        reports_dir = f_root / "reports" / args.project
+        if not reports_dir.is_dir() or not any(reports_dir.rglob("*.json")):
+            print(f"unknown: no reports under {reports_dir}")
+            return 0
+        items = stale_items(
+            args.project,
+            profile,
+            days=days,
+            factory_root=args.factory_root,
+        )
+        if not items:
+            print(f"checklist stale ({args.project}, {days}d): none")
+        else:
+            for item in items:
+                last = item["last_matched"] or "never"
+                print(f"{item['id']}\tlast_matched={last}\t{item['check']}")
+        return 0
+    return 2
+
+
 def main(argv: list | None = None) -> int:
     """Parses arguments and dispatches a subcommand.
 
@@ -1634,6 +1727,8 @@ def main(argv: list | None = None) -> int:
         return _run_status(args)
     if args.command == "gates":
         return _run_gates_report(args)
+    if args.command == "checklist":
+        return _run_checklist(args)
     if args.command == "dashboard":
         return _run_dashboard(args)
     if args.command == "sentinels":

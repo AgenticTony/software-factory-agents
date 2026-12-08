@@ -144,11 +144,13 @@ for one:
       "file": "path/from/the/diff",
       "line": 12,
       "text": "what is wrong, with the evidence",
+      "checklist": "optional: checklist item id this finding backs when answered broken",
       "missed_earlier": "only on fix rounds: why round one missed a finding outside the delta",
       "sibling": true
     }
   ],
-  "reviewed_files": ["path/from/the/changed-file list"]
+  "reviewed_files": ["path/from/the/changed-file list"],
+  "checklist": {"item-id": "held, broken or n/a"}
 }
 ```
 
@@ -182,3 +184,9 @@ for one:
   that names a place that is not there is an invalid verdict too. A
   finding with no file (a contract-level finding) stays valid: leave
   `file` out rather than guess.
+- `checklist` is required when the prompt includes a **Reliability
+  checklist** section: answer every listed item id with `held`, `broken`
+  or `n/a` (no missing or extra ids). Every `broken` answer must be
+  backed by a finding naming that item id in `"checklist"` with a `file`
+  and `line` inside the changed files. When no checklist items matched,
+  the field is optional and unchecked.

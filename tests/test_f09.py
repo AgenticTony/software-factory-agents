@@ -61,8 +61,9 @@ PROMPT_PINS = {
     # refusal: report it as a finding).
     IMPLEMENTER_FILE: "6cce5ef8e41d576cb46672690ee82f4b22f3bc9017fd92ad91f21402a2679fe5",
     # F-41; re-pinned for AC-6 (a surviving major fails the round);
-    # re-pinned for F-124 (the verdict example carries `reviewed_files`).
-    REVIEWER_FILE: "f86c442a710d700c7f48f053cba08c1276b68c40ea8a4b7f983087d8ceabd24f",
+    # re-pinned for F-124 (the verdict example carries `reviewed_files`);
+    # re-pinned for F-127 (the verdict example carries `checklist`).
+    REVIEWER_FILE: "f85c3dc9aba6ab862f15516580d19b1ed53c137fa7e8a4ab4279627c131367fa",
     # F-38; re-pinned in its review round (the unanimous-rule paragraph);
     # re-pinned for F-103 (the re-rating-down vote replaces the
     # do-not-re-rate rule).
