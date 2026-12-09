@@ -199,6 +199,62 @@ PLANTED_SPLIT_AWAY = {
                                 "def _helper():\n    return N()\n",
 }
 
+#: S2a (a defect in the reach check): ONE helper read by code in two
+#: modules. ``caller`` stayed in orchestrator, ``moved`` lives in the
+#: pipeline module; each reads ``N`` where it is. A test must patch both,
+#: and the pair is judged together: each seam alone reaches only part of
+#: what the one seam at the base reached.
+PLANTED_SPLIT_READERS = {
+    "factory.orchestrator": "from factory.pipeline_planted import N\n\n\n"
+                            "def caller():\n    return N()\n",
+    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
+                                "def moved():\n    return N()\n",
+}
+PLANTED_SEAM_ON_BOTH = (
+    "import factory.orchestrator as orch\n"
+    "import factory.pipeline_planted as pipe\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(orch, "N", lambda: 2)\n'
+    '    monkeypatch.setattr(pipe, "N", lambda: 2)\n'
+)
+PLANTED_SEAM_APART = (
+    "import factory.orchestrator as orch\n"
+    "import factory.pipeline_planted as pipe\n"
+    "\n"
+    "\n"
+    "def test_old_home(monkeypatch):\n"
+    '    monkeypatch.setattr(orch, "N", lambda: 2)\n'
+    "\n"
+    "\n"
+    "def test_new_home(monkeypatch):\n"
+    '    monkeypatch.setattr(pipe, "N", lambda: 2)\n'
+)
+#: A third reader, in a third module: the pair on two modules misses it.
+PLANTED_THREE_HOMES = {
+    **PLANTED_SPLIT_READERS,
+    "factory.third_planted": "from factory.pipeline_planted import N\n\n\n"
+                             "def elsewhere():\n    return N()\n",
+}
+PLANTED_BASE_THREE = '''
+def N():
+    return 1
+
+
+def caller():
+    return N()
+
+
+def moved():
+    return N()
+
+
+def elsewhere():
+    return N()
+'''
+
+
 #: B2 (review, round 1): a parameter, a local and a function-local import
 #: share the patched name. None is a read of the module global.
 PLANTED_SHADOWING_LIBRARY = '''
@@ -400,6 +456,37 @@ def test_ac_4(monkeypatch):
         "tests/_planted_f55.py:5: violation factory.orchestrator.N: partial: no longer "
         "reaches nothing (gone, or split out of reach):caller — it read `N` through "
         "factory.orchestrator at the base"]
+
+    # S2a (a defect in the reach check): one helper read by code in two
+    # modules needs a seam on both, and the pair is judged together.
+    old_only = ("tests/_planted_f55.py:6: violation factory.orchestrator.N: partial: no "
+                "longer reaches factory.pipeline_planted:moved — it read `N` through "
+                "factory.orchestrator at the base")
+    new_only = ("tests/_planted_f55.py:7: violation factory.pipeline_planted.N: partial: no "
+                "longer reaches factory.orchestrator:caller — it read `N` through "
+                "factory.orchestrator at the base")
+    assert _planted(PLANTED_SEAM_ON_BOTH, modules=PLANTED_SPLIT_READERS, base=at_base,
+                    probe_only=True) == [], "one test's two seams on N reach every reader"
+    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_SPLIT_READERS, base=at_base,
+                    probe_only=True) == [old_only.replace(":6:", ":5:")], \
+        "the old home's seam alone does not reach the reader that moved"
+    assert _planted(PLANTED_SEAM_ON_PIPE, modules=PLANTED_SPLIT_READERS, base=at_base,
+                    probe_only=True) == [new_only.replace(":7:", ":5:")], \
+        "the new home's seam alone does not reach the reader that stayed"
+    assert _planted(PLANTED_SEAM_APART, modules=PLANTED_SPLIT_READERS, base=at_base,
+                    probe_only=True) == [old_only.replace(":6:", ":6:"),
+                                         new_only.replace(":7:", ":10:")], \
+        "a seam on each module in two different tests: each reaches only part"
+    together = ("partial: the seams on `factory.orchestrator.N` and "
+                "`factory.pipeline_planted.N` together no longer reach "
+                "factory.third_planted:elsewhere — it read `N` through "
+                "factory.orchestrator at the base")
+    assert _planted(PLANTED_SEAM_ON_BOTH, modules=PLANTED_THREE_HOMES,
+                    base={"factory.orchestrator": PLANTED_BASE_THREE},
+                    probe_only=True) == [
+        "tests/_planted_f55.py:6: violation factory.orchestrator.N: " + together,
+        "tests/_planted_f55.py:7: violation factory.pipeline_planted.N: " + together], \
+        "a pair that still misses a reader is named, on both of its seams"
 
     # B2 (review): a name that only a parameter, a local or a function-local
     # import shares with the global is not a read of it.
@@ -1084,6 +1171,107 @@ def test_what_the_outcome_check_judges(case: str, workers: int, tmp_path):
                      _BANNER, named):  # naming the test, not only counting it
         assert expected in run.stdout, (expected, run.stdout + run.stderr)
     assert run.returncode == 1, run.stdout + run.stderr
+
+def test_a_string_names_a_split_module_only_when_it_is_unambiguous():
+    """AC-6's source-reader census (S2a): what counts as naming a split
+    module's source. A module's file — by its path, or by a basename no
+    other Python file under ``factory/`` shares: a bare ``__init__.py`` or
+    ``progress.py`` names nothing. Or a split package's directory: every
+    module in it, the package's own module included, so a reader written
+    that way follows the split as it grows."""
+    split = ["factory.orchestrator", "factory.pipeline", "factory.pipeline.accounting",
+             "factory.pipeline.progress"]
+    files = ["factory/orchestrator.py", "factory/pipeline/__init__.py",
+             "factory/pipeline/accounting.py", "factory/pipeline/progress.py",
+             "factory/__init__.py", "factory/progress.py"]
+    paths = dict(zip(files[:4], split))  # a module's file -> the module
+    unique = {"orchestrator.py": "factory.orchestrator",
+              "accounting.py": "factory.pipeline.accounting"}
+    assert f55._unique_basenames(paths, files) == unique, \
+        "__init__.py is every package's and progress.py is shared: neither names a module"
+    assert f55._split_packages(split, files) == {
+        "factory/pipeline": ("factory.pipeline", "factory.pipeline.accounting",
+                             "factory.pipeline.progress")}, "the package's own module is in it"
+    packages = f55._split_packages(split, files)
+    PACKAGE = ("factory.pipeline", "factory.pipeline.accounting", "factory.pipeline.progress")
+    named = [f55._named_by_string(value, paths, unique, packages) for value in (
+        "factory/orchestrator.py", "orchestrator.py", "factory\\orchestrator.py",
+        "factory/pipeline/accounting.py", "accounting.py", "factory/pipeline/progress.py",
+        "progress.py", "__init__.py", "factory/pipeline", "factory/pipeline/",
+        "factory/pipeline/**", "factory", "factory/orchestration.py")]
+    assert named == [
+        ("factory.orchestrator",), ("factory.orchestrator",), ("factory.orchestrator",),
+        ("factory.pipeline.accounting",), ("factory.pipeline.accounting",),
+        ("factory.pipeline.progress",),
+        (), (),  # progress.py is shared; every package has an __init__.py
+        PACKAGE,
+        PACKAGE,
+        (), (),  # a glob is not a directory; nor is the whole package's parent
+        ()]
+    # And so the census reads the suite: a test that names only a package's
+    # ``__init__.py`` is no reader of the split's.
+    mentions = f55.source_mentions()
+    for test in ("tests/test_f05.py::test_a_venv_interpreter_imports_from_its_own_site_packages",
+                 "tests/test_f06.py::test_entry_bootstrap_ignores_a_factory_package_in_the_cwd"):
+        assert "factory.pipeline" not in mentions.get(test, ()), (test, mentions.get(test))
+
+
+def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
+    """AC-6's source-reader check (S2a): on what a reader NAMES now, not on
+    the list it was registered with. A reader of the split package's
+    directory follows the split as it grows; a registered list the reader
+    no longer honours is a finding of its own; and a reader about a
+    function reads that function's home, wherever the code has moved it —
+    an entry claiming the new home excuses nothing."""
+    registered = [problem for problem in f55.source_reader_violations()
+                  if "registered" in problem or "drop the entry" in problem]
+    assert not registered, "no reader of the real tree is unregistered, stale or mislisted"
+    split = ["factory.orchestrator", "factory.pipeline", "factory.pipeline.accounting"]
+    files = ["factory/orchestrator.py", "factory/pipeline/__init__.py",
+             "factory/pipeline/accounting.py"]
+    moved: dict = {}
+    monkeypatch.setattr(f55, "split_dotted", lambda: list(split))
+    monkeypatch.setattr(f55, "split_paths", lambda: list(files))
+    monkeypatch.setattr(f55, "moved", lambda: dict(moved))
+    registry: dict = {}
+    mentions: dict = {}
+    monkeypatch.setattr(f55, "SOURCE_READERS", registry)
+    monkeypatch.setattr(f55, "source_mentions", lambda: mentions)
+
+    whole = "tests/test_p.py::test_whole"
+    registry[whole] = f55.Reader(everywhere=True)  # registered with no list at all
+    mentions[whole] = tuple(split)
+    assert f55.source_reader_violations() == [], "what it names is every module of the split"
+    mentions[whole] = ("factory.orchestrator",)
+    assert f55.source_reader_violations() == [
+        f"{whole} pins a property of the whole split but does not read factory.pipeline",
+        f"{whole} pins a property of the whole split but does not read "
+        "factory.pipeline.accounting"]
+    mentions[whole] = ("factory.pipeline", "factory.pipeline.accounting")
+    registry[whole] = f55.Reader(reads=("factory/orchestrator.py",), everywhere=True)
+    assert f55.source_reader_violations() == [
+        f"{whole} is registered as reading factory/orchestrator.py but no longer "
+        "names it: correct the entry",
+        f"{whole} pins a property of the whole split but does not read factory.orchestrator"]
+
+    about = "tests/test_p.py::test_about"
+    registry.clear()
+    mentions.clear()
+    registry[about] = f55.Reader(about=("is_quota",))
+    mentions[about] = ("factory.orchestrator",)
+    assert f55.source_reader_violations() == [], "it names the home; its entry lists nothing"
+    moved["is_quota"] = "factory/pipeline/accounting.py"
+    old_home = [f"{about} pins `is_quota` but does not read its home "
+                "factory/pipeline/accounting.py: it is reading a name's old home",
+                f"{about} pins code that has moved (['is_quota']) but records no "
+                "mutant of its property at the new home"]
+    assert f55.source_reader_violations() == old_home, "the code moved and the reader did not"
+    registry[about] = f55.Reader(reads=("factory/pipeline/accounting.py",), about=("is_quota",))
+    assert f55.source_reader_violations() == [
+        f"{about} is registered as reading factory/pipeline/accounting.py but no longer "
+        "names it: correct the entry", *old_home], \
+        "an entry that claims the new home does not excuse a reader of the old one"
+
 
 # --------------------------------------------------------------------------
 # AC-7: docs and fences

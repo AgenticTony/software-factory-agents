@@ -919,35 +919,60 @@ def _check_dotted(world: _World, rel: str, call: ast.Call) -> Seam:
     return _check_name(world, rel, call, module, rest)
 
 
-def _partial_seam(world: _World, module: str, name: str) -> str | None:
-    """Why a seam on ``module.name`` no longer reaches every reader it
-    reached at the base, or None when it does.
+def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str | None":
+    """Why the seams of ONE test on ``name`` — on every module in
+    ``modules`` — no longer reach every reader they reached at the base,
+    or None when together they do.
 
     A patch reaches a read only through the module global the reader looks
     up at call time. After a move ``orchestrator.py`` may still import and
     call ``N`` — the seam on it reads live — while the functions that moved
-    read ``N`` through their new module's global, which the patch never
+    read ``N`` through their new module's own global, which the patch never
     touches. So every function that read ``name`` through a module at the
-    base, and that reads it in ``module`` now or read it there then, must
-    still read it THERE; each one that does not is named. (A function
-    defined at the base in exactly one module is followed from that home;
-    one that shares its name with another module's is not guessed at.)
+    base, and that reads it in one of ``modules`` now or read it there
+    then, must still read it in ONE of them; each one that does not is
+    named. (A function defined at the base in exactly one module is
+    followed from that home; one that shares its name with another
+    module's is not guessed at.)
+
+    A helper read by code in two modules needs a seam on both, in the same
+    test: judged one at a time each would be flagged for the readers the
+    other reaches, and the second seam could never clear the first. The
+    group is one test function's seams — never a whole file's, or a test
+    that patches one module would be excused by an unrelated test.
     """
     need: dict = {}  # function -> the base module it read the name in
-    for function in world.base_readers(module, name):
-        need.setdefault(function, module)
-    for function in world.index(module)["readers"].get(name, ()):
-        for home in world.base_definers(function) & world.base_readers_of_name(
-                name).get(function, frozenset()):
-            for other in world.base_readers(home, name):
-                need.setdefault(other, home)
+    for module in sorted(modules):
+        for function in world.base_readers(module, name):
+            need.setdefault(function, module)
+        for function in world.index(module)["readers"].get(name, ()):
+            for home in world.base_definers(function) & world.base_readers_of_name(
+                    name).get(function, frozenset()):
+                for other in world.base_readers(home, name):
+                    need.setdefault(other, home)
     for function, home in sorted(need.items()):
         homes = world.reading_modules(function, name)
-        if module not in homes:
+        if not homes & modules:
             where = ", ".join(sorted(homes)) or "nothing (gone, or split out of reach)"
-            return (f"partial: no longer reaches {where}:{function} — it read `{name}` "
-                    f"through {home} at the base")
+            if len(modules) == 1:
+                return (f"partial: no longer reaches {where}:{function} — it read `{name}` "
+                        f"through {home} at the base")
+            seams = " and ".join(f"`{m}.{name}`" for m in sorted(modules))
+            return (f"partial: the seams on {seams} together no longer reach "
+                    f"{where}:{function} — it read `{name}` through {home} at the base")
     return None
+
+
+def _enclosing_scope(binder: "_Binder", at: ast.AST) -> tuple:
+    """The names of the functions enclosing ``at``, outermost first: the
+    test, or the helper, whose body holds it. ``()`` at a module's top level."""
+    names = []
+    node = at
+    while node in binder.parents:
+        node = binder.parents[node]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            names.append(getattr(node, "name", "<lambda>"))
+    return tuple(reversed(names))
 
 
 def _check_name(world: _World, rel: str, call: ast.Call, module: str, name: str) -> Seam:
@@ -958,10 +983,9 @@ def _check_name(world: _World, rel: str, call: ast.Call, module: str, name: str)
     if name not in surface.read and name not in world.read_through().get(module, frozenset()):
         return Seam(rel, call.lineno, module, name, DEAD,
                     f"`{module}` binds `{name}` but nothing reads it through that module")
-    partial = _partial_seam(world, module, name)
-    if partial is not None:
-        return Seam(rel, call.lineno, module, name, DEAD, partial)
     return Seam(rel, call.lineno, module, name, LIVE, "read at call time")
+    # Whether it still reaches every reader it reached at the base is judged
+    # with the test's other seams on that name: :func:`seam_report`.
 
 
 def seam_report(planted_tests: dict[str, str] | None = None,
@@ -980,12 +1004,23 @@ def seam_report(planted_tests: dict[str, str] | None = None,
     world = (_World(planted_tests, planted_modules, planted_base)
              if (planted_tests or planted_modules or planted_base)
              else _shared_world())
-    seams = []
+    checked = []
     for rel in world.test_sources():
         binder = world.binder(rel)
         for node in ast.walk(binder.tree):
             if _setattr_call(node):
-                seams.append(_check(world, binder, rel, node))
+                checked.append((_check(world, binder, rel, node), _enclosing_scope(binder, node)))
+    # The modules each test patches each name on: its live seams, together.
+    groups: dict = {}
+    for seam, scope in checked:
+        if seam.status == LIVE:
+            groups.setdefault((seam.file, scope, seam.name), set()).add(seam.target)
+    seams = []
+    for seam, scope in checked:
+        partial = (_partial_seam(world, frozenset(groups[(seam.file, scope, seam.name)]),
+                                 seam.name) if seam.status == LIVE else None)
+        seams.append(seam if partial is None
+                     else dataclasses.replace(seam, status=DEAD, reason=partial))
     return sorted(seams, key=lambda s: (s.file, s.line))
 
 
@@ -2261,7 +2296,12 @@ SOURCE_READERS: dict = {
     "tests/_support/f55.py::<module>": Reader(),  # the path constant
     "tests/test_f28.py::<module>": Reader(),  # JUDGE_MODULES: a protected-path list
     "tests/test_f55.py::test_ac_4": Reader(),  # the fence check's planted paths
-    "tests/test_f55.py::test_ac_5": Reader(),  # the planted definition maps' keys
+    # test_ac_5_nothing_moved_outside_the_package: the planted definition maps' keys
+    "tests/test_f55.py::test_ac_5_nothing_moved_outside_the_package": Reader(),
+    # The planted name tables and registry of S2a's two guard tests.
+    "tests/test_f55.py::test_a_string_names_a_split_module_only_when_it_is_unambiguous": (
+        Reader()),
+    "tests/test_f55.py::test_a_source_reader_is_judged_on_what_it_names": Reader(),
     "tests/test_f53.py::<module>": Reader(  # ORCH: the phase drivers' shape
         reads=(ORCHESTRATOR,), about=("_run_task",)),
     # A property of the WHOLE split: no private run-id minter, one
@@ -2356,8 +2396,7 @@ def source_mentions() -> dict:
     module-level block under ``tests/`` names``: a path string naming one
     of their files, or ``inspect.getsource`` on a name imported from one."""
     split = split_dotted()
-    paths = {path: dotted for dotted, path in zip(split, split_paths())}
-    basenames = {path.rsplit("/", 1)[1]: paths[path] for path in paths}
+    paths, basenames, packages = _split_names()
     found: dict = {}
     world = _shared_world()
     for rel in world.test_sources():
@@ -2369,16 +2408,14 @@ def source_mentions() -> dict:
                 for inner in _own_nodes(node):
                     scopes[id(inner)] = node
         for node in ast.walk(tree):
-            module = None
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
-                    and node.value.endswith(".py"):
-                plain = node.value.replace("\\", "/")
-                module = paths.get(plain) or (
-                    basenames.get(plain) if "/" not in plain else None)
+            named: tuple = ()
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                named = _named_by_string(node.value, paths, basenames, packages)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                     and node.func.attr == "getsource" and node.args:
                 module = _source_of(node.args[0], binder, node, split)
-            if module is None:
+                named = () if module is None else (module,)
+            if not named:
                 continue
             holder = scopes.get(id(node))
             names = []
@@ -2386,37 +2423,103 @@ def source_mentions() -> dict:
                 names.append(getattr(holder, "name", "<lambda>"))
                 holder = scopes.get(id(holder))
             key = f"{rel}::" + (".".join(reversed(names)) if names else "<module>")
-            found.setdefault(key, set()).add(module)
+            found.setdefault(key, set()).update(named)
     return {key: tuple(sorted(value)) for key, value in found.items()}
 
 
-def source_reader_violations(test_ids: set | None = None) -> list:
+def _split_names() -> tuple:
+    """How a string can name a split module, from the split as it stands:
+    ``(paths, basenames, packages)`` — each module's file; the basenames
+    no other Python file under ``factory/`` shares; and, for a split module
+    that is a package, its directory with every module in it."""
+    split = split_dotted()
+    paths = {path: dotted for dotted, path in zip(split, split_paths())}
+    files = [path.relative_to(REPO).as_posix()
+             for path in sorted((REPO / "factory").rglob("*.py"))]
+    return paths, _unique_basenames(paths, files), _split_packages(split, split_paths())
+
+
+def _unique_basenames(paths: dict, files: "Iterable[str]") -> dict:
+    """``basename -> module`` for the split modules whose file's basename
+    no other Python file under ``factory/`` carries. A bare ``__init__.py``
+    names nothing (every package has one), and neither does a bare
+    ``progress.py`` while ``factory/progress.py`` sits beside
+    ``factory/pipeline/progress.py``."""
+    seen: dict = {}
+    for path in files:
+        basename = path.rsplit("/", 1)[1]
+        seen[basename] = seen.get(basename, 0) + 1
+    return {path.rsplit("/", 1)[1]: paths[path] for path in paths
+            if seen.get(path.rsplit("/", 1)[1]) == 1}
+
+
+def _split_packages(split: "list[str]", paths: "list[str]") -> dict:
+    """``directory -> every module of the package in it``, for each split
+    module that is a package. A reader that names the directory follows the
+    split as it grows, and reads the package's own ``__init__`` too."""
+    packages = {}
+    for dotted, path in zip(split, paths):
+        if path.endswith("/__init__.py"):
+            packages[path.rsplit("/", 1)[0]] = tuple(sorted(
+                d for d in split if d == dotted or d.startswith(dotted + ".")))
+    return packages
+
+
+def _named_by_string(value: str, paths: dict, basenames: dict, packages: dict) -> tuple:
+    """The split modules a string names. A module's file, by its path or by
+    a basename no other Python file under ``factory/`` shares (a bare
+    ``__init__.py`` or ``progress.py`` names nothing: every package has the
+    first, and this one shares the second). Or a split package's directory:
+    every module in it, so a reader can follow the split as it grows."""
+    plain = value.replace("\\", "/").rstrip("/")
+    if plain in paths:
+        return (paths[plain],)
+    if "/" not in plain:
+        return (basenames[plain],) if plain in basenames else ()
+    return packages.get(plain, ())
+
+
+def source_reader_violations(test_ids: "set | None" = None) -> list:
     """Every site under ``tests/`` that names a split module's source is
-    registered; each reader reads the home of every function its property
-    is about (and every module, when the property is about the whole
-    split); a reader whose code has moved carries a mutant; and each
-    recorded mutant still has its anchor and names tests that exist."""
+    registered; each reader NAMES the home of every function its property
+    is about (and every module of the split, when the property is about the
+    whole split); whatever a reader is registered as reading it still names;
+    a reader whose code has moved carries a mutant; and each recorded
+    mutant still has its anchor and names tests that exist.
+
+    Judged on what the reader names now (:func:`source_mentions`), not on
+    the list it was registered with: a string naming the split package's
+    directory is every module in it, so a reader written that way follows
+    the split as it grows, and one still naming a moved function's old home
+    is caught however its entry reads.
+    """
     problems = []
     mentions = source_mentions()
+    split = split_dotted()
+    dotted_of = {path: dotted for dotted, path in zip(split, split_paths())}
     for key in sorted(set(mentions) - set(SOURCE_READERS)):
         problems.append(f"{key} names the source of {list(mentions[key])} but is not "
                         "registered in SOURCE_READERS")
     for key in sorted(set(SOURCE_READERS) - set(mentions)):
         problems.append(f"{key} is registered as a source reader but names no module "
                         "of the split any more: drop the entry")
-    paths = split_paths()
     for key, reader in sorted(SOURCE_READERS.items()):
+        named = set(mentions.get(key, ()))  # the split modules it names NOW
+        for path in reader.reads:
+            if path in dotted_of and dotted_of[path] not in named:
+                problems.append(f"{key} is registered as reading {path} but no longer "
+                                "names it: correct the entry")
         for function in reader.about:
             home = moved().get(function, ORCHESTRATOR)
-            if home not in reader.reads:
+            if dotted_of.get(home) not in named:
                 problems.append(f"{key} pins `{function}` but does not read its home "
                                 f"{home}: it is reading a name's old home")
         if reader.everywhere:
-            for path in paths:
-                if path not in reader.reads:
+            for dotted in split:
+                if dotted not in named:
                     problems.append(f"{key} pins a property of the whole split but "
-                                    f"does not read {path}")
-        if reader.reads and set(reader.about) & set(moved()) and not reader.mutants:
+                                    f"does not read {dotted}")
+        if named and set(reader.about) & set(moved()) and not reader.mutants:
             problems.append(f"{key} pins code that has moved "
                             f"({sorted(set(reader.about) & set(moved()))}) but records no "
                             "mutant of its property at the new home")
