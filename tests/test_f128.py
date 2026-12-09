@@ -7,8 +7,10 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -611,6 +613,34 @@ def _gone(pid: int) -> bool:
     return False
 
 
+def _tagged_pids(token: str) -> "list[int]":
+    """Host pids whose command line carries ``token``."""
+    out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True,
+                         text=True, check=True).stdout
+    return [int(line.split(None, 1)[0]) for line in out.splitlines()
+            if token in line]
+
+
+def _token_gone(token: str) -> bool:
+    """True once no host process carries ``token`` on its command line.
+
+    A sandboxed child's own pid cannot be checked from the host: on Linux
+    the sandbox runs in its own pid namespace, so the number it reports
+    names some other host process (CI hit EPERM on one). The token in the
+    child's argv is visible host-side on both platforms. Bounded wait for
+    the same zombie reason as ``_gone``."""
+    for _ in range(60):
+        if not _tagged_pids(token):
+            return True
+        time.sleep(0.05)
+    for pid in _tagged_pids(token):  # never leave a fixture process behind
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return False
+
+
 def test_sandbox_kills_backgrounded_process(tmp_path: Path):
     """B2: through the real sandboxed_runner a backgrounded process is
     killed after a pass and on a timeout."""
@@ -623,7 +653,9 @@ def test_sandbox_kills_backgrounded_process(tmp_path: Path):
     factory_root.mkdir()
     reports_dir = tmp_path / "reports"
     reports_dir.mkdir()
-    sleeper = f"subprocess.Popen([{sys.executable!r}, '-c', 'import time; time.sleep(60)'])"
+    token = f"f128-bg-{uuid.uuid4().hex}"
+    sleeper = (f"subprocess.Popen([{sys.executable!r}, '-c', "
+               f"'import time; time.sleep(60)', {token!r}])")
 
     # After a pass: the scenario starts a server-like child, records its
     # pid as evidence and exits 0.
@@ -664,16 +696,15 @@ def test_sandbox_kills_backgrounded_process(tmp_path: Path):
         )
         assert res is not None and res.passed, res
         stored = Path(res.evidence[0]["stored_path"])
-        bg_pid = int(stored.read_text(encoding="utf-8").strip())
-        assert _gone(bg_pid), f"{bg_pid} survived a passing sandboxed verify"
+        assert stored.read_text(encoding="utf-8").strip()
+        assert _token_gone(token), f"{token} survived a passing sandboxed verify"
 
         hanging = profile_for(hang_cmd, 3)
         res = run_verify(hanging, clean.root, runner)
         assert res is not None and not res.passed, res
         assert res.failure_kind == "timeout"
-        pid_file = clean.root / ".home" / "bg.pid"
-        bg_pid = int(pid_file.read_text(encoding="utf-8").strip())
-        assert _gone(bg_pid), f"{bg_pid} survived a sandboxed verify timeout"
+        assert (clean.root / ".home" / "bg.pid").read_text(encoding="utf-8").strip()
+        assert _token_gone(token), f"{token} survived a sandboxed verify timeout"
     finally:
         cleanup_run(clean)
 
