@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-08T22:34:21Z",
+  "updated_at": "2026-12-09T07:20:15Z",
   "tasks": [
     {
       "id": "F-00",
@@ -8965,7 +8965,7 @@
       "source": "BUILD-ORDER.md#f-128--each-project-declares-how-a-change-is-run-end-to-end-and-the-evidence-rides-on-the-pr",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-06",
         "F-126"
@@ -9047,7 +9047,10 @@
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
         ]
-      }
+      },
+      "acceptance_hash": "a3ad34e3d6d36b554a150a4843bc55b504c42d92fb730815c43ed1e6402fa8d9",
+      "approved_at": "2026-12-09T07:20:15Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-129",
