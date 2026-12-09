@@ -234,6 +234,53 @@ def _reader():
 '''
 
 
+#: Review, round 2 — a defect in the scope-aware read map above. A
+#: comprehension target binds in the comprehension's own scope: it must not
+#: hide a local of the function that shares its name, and nothing else may
+#: it bind. Five shapes, each with its own mutant.
+#: (1) A local AND a comprehension target of the same name: every read is local.
+PLANTED_LOCAL_AND_TARGET = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    recorded_repos = [1, 2]
+    return [recorded_repos for recorded_repos in ()], recorded_repos
+'''
+
+#: (2) A comprehension target only: outside the comprehension the name is
+#: the module's global.
+PLANTED_TARGET_ONLY = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    return [recorded_repos for recorded_repos in ()], recorded_repos
+'''
+
+#: (3) A nested comprehension: its iterable reads the outer comprehension's
+#: target, not the module's global of that name.
+PLANTED_NESTED_TARGET = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    return [[cell for cell in recorded_repos] for recorded_repos in rows()]
+'''
+
+#: (4) A module-level comprehension target binds no module name.
+PLANTED_MODULE_TARGET = '''
+_FOUND = [recorded_repos for recorded_repos in ()]
+'''
+
+#: (5) A class body: a comprehension target inside it is no member — the next
+#: statement reads the module's global.
+PLANTED_CLASS_TARGET = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    return []
+
+
+class Library:
+    ROWS = [recorded_repos for recorded_repos in ()]
+    COUNT = len(recorded_repos)
+'''
+
+
 def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
              modules: dict | None = None, base: dict | None = None,
              probe_only: bool = False) -> list:
@@ -361,6 +408,22 @@ def test_ac_4(monkeypatch):
               "through that module")
     assert _planted(PLANTED_SEAM, library=PLANTED_SHADOWING_LIBRARY) == [unread]
     assert _planted(PLANTED_SEAM, library=PLANTED_READING_LIBRARY) == []
+
+    # Review, round 2 — a defect in that map: a comprehension target hid a
+    # local of the same name, so reads of the local counted as reads through
+    # the module. Five shapes, each with its own mutant.
+    unbound = ("tests/_planted_f55.py:2: violation factory.planted_library.recorded_repos: "
+               "no attribute `recorded_repos` on `factory.planted_library`")
+    assert _planted(PLANTED_SEAM, library=PLANTED_LOCAL_AND_TARGET) == [unread], \
+        "a comprehension target must not hide the function's local of the same name"
+    assert _planted(PLANTED_SEAM, library=PLANTED_TARGET_ONLY) == [], \
+        "outside the comprehension the name is the module's global"
+    assert _planted(PLANTED_SEAM, library=PLANTED_NESTED_TARGET) == [unread], \
+        "a nested comprehension's iterable reads the outer comprehension's target"
+    assert _planted(PLANTED_SEAM, library=PLANTED_MODULE_TARGET) == [unbound], \
+        "a module-level comprehension target binds no module name"
+    assert _planted(PLANTED_SEAM, library=PLANTED_CLASS_TARGET) == [], \
+        "inside a class body a comprehension target is no member: the module's global is read"
 
     # ---- (b) the fences -------------------------------------------------
     assert f55.risk_globs_matching_orchestrator(f55.base_profile()) == {}, (

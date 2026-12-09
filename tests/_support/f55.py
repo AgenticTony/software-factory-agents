@@ -156,7 +156,11 @@ class _Scope:
     def __init__(self, node: ast.AST) -> None:
         self.imports: dict[str, set[str]] = {}
         self.aliases: dict[str, list[ast.expr]] = {}
-        self.stores: set[str] = set()
+        self.stores: set[str] = set()  # every name stored here, comprehension targets too
+        # … bound in THIS scope: a comprehension target is not, it binds in the
+        # comprehension's own scope — and one that shares its name with a local
+        # of this scope does not unbind that local (F-55 review, round 2).
+        self.own_stores: set[str] = set()
         self.classes: set[str] = set()
         self.globals: set[str] = set()  # declared global or nonlocal: not this scope's own
         self.global_names: set[str] = set()
@@ -168,6 +172,7 @@ class _Scope:
                         args.kwarg):
                 if arg is not None:
                     self.stores.add(arg.arg)
+                    self.own_stores.add(arg.arg)
         comprehension_ids = set()
         for child in _own_nodes(node):
             if isinstance(child, ast.comprehension):
@@ -187,23 +192,31 @@ class _Scope:
             elif isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
                 if child.value is None:
                     self.stores.add(child.target.id)
+                    self.own_stores.add(child.target.id)
                 else:
                     self.aliases.setdefault(child.target.id, []).append(child.value)
             elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.stores.add(child.name)  # a nested def binds its name here
+                self.own_stores.add(child.name)
             elif isinstance(child, ast.ClassDef):
                 self.classes.add(child.name)
                 self.stores.add(child.name)
+                self.own_stores.add(child.name)
             elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
                 self.stores.add(child.id)
                 if id(child) in comprehension_ids:
                     self.comprehension_targets.add(child.id)
+                else:
+                    self.own_stores.add(child.id)
             elif isinstance(child, ast.ExceptHandler) and child.name:
                 self.stores.add(child.name)
+                self.own_stores.add(child.name)
             elif isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
                 self.stores.add(child.name)
+                self.own_stores.add(child.name)
             elif isinstance(child, ast.MatchMapping) and child.rest:
                 self.stores.add(child.rest)
+                self.own_stores.add(child.rest)
             elif isinstance(child, ast.Global):
                 self.globals.update(child.names)
                 self.global_names.update(child.names)
@@ -246,13 +259,15 @@ def _function_bindings(node: ast.AST, scopes: dict) -> frozenset:
     """The names a function binds for the code inside it: parameters,
     assignments, augmented assignments and walruses, for/with/except/match
     targets, function-local imports, nested def and class names — except
-    comprehension targets (they bind in the comprehension's own scope) and
-    what it declares ``global``. A load of one of these inside the function
-    is not a read of the module global."""
+    comprehension targets (they bind in the comprehension's own scope, and
+    the comprehension's own reads are resolved there) and what it declares
+    ``global``. A load of one of these inside the function is not a read of
+    the module global. A comprehension target that shares its name with a
+    local of the function does not hide that local: outside the
+    comprehension the name is still the function's."""
     scope = scopes[node]
-    return frozenset((scope.stores | scope.aliases.keys() | scope.imports.keys()
-                      | scope.classes) - scope.global_names
-                     - scope.comprehension_targets)
+    return frozenset((scope.own_stores | scope.aliases.keys() | scope.imports.keys()
+                      | scope.classes) - scope.global_names)
 
 
 def _comprehension_targets(generator: ast.comprehension) -> frozenset:
@@ -324,8 +339,8 @@ def _read_map(tree: ast.Module) -> tuple:
             return
         if isinstance(node, ast.ClassDef):
             scope = scopes[node]
-            bound = frozenset(scope.stores | scope.aliases.keys() | scope.imports.keys()
-                              | scope.classes)
+            bound = frozenset(scope.own_stores | scope.aliases.keys()
+                              | scope.imports.keys() | scope.classes)
             inside = None if owner is not None else (
                 node.name if cls is None else f"{cls}.{node.name}")
             for field, value in ast.iter_fields(node):
@@ -451,7 +466,7 @@ def _file_tree(path: Path) -> ast.Module:
 def _surface_of(tree: ast.Module) -> _Surface:
     """What a module's own source says about its module-level names."""
     scope = _Scope(tree)
-    bound = set(scope.imports) | scope.stores | scope.classes | set(scope.aliases)
+    bound = (set(scope.imports) | scope.own_stores | scope.classes | set(scope.aliases))
     read, _, _ = _read_map(tree)
     return _Surface(
         bound=frozenset(bound), read=frozenset(read),
