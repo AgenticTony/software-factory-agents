@@ -9,7 +9,6 @@ naming the work order that implements it (BUILD-ORDER.md).
 """
 
 import argparse
-import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -29,7 +28,12 @@ from factory.contract import ContractError, load_profile, load_tasks, read_file
 from factory.contractreview import finding_lines, review_contract
 from factory.dashboard import DEFAULT_PORT, make_server
 from factory.egress import escape_approval_text
-from factory.eval import DEFAULT_REPEATS, EvalError, run_on_demand_eval
+from factory.eval import (
+    DEFAULT_REPEATS,
+    PROMPT_EVALS_FILE,
+    EvalError,
+    run_on_demand_eval,
+)
 from factory.gates import GateError
 from factory.importer import (
     TIMEOUT_MIN_CEILING,
@@ -418,6 +422,28 @@ def build_parser() -> argparse.ArgumentParser:
                          help="the report written before the change")
     compare.add_argument("after", metavar="AFTER.json",
                          help="the report written after it")
+    compare.add_argument(
+        "--record", action="append", default=None, metavar="SEAT_PROMPT_FILE",
+        help="put a prompt-eval record for this seat prompt file on the "
+             "ledger (repeatable): the file's hash on each side, the "
+             "stack, before/after of every measure and the verdict "
+             "(F-132 AC-2). Written from these two reports and nothing "
+             "typed: both report ids and content hashes ride on it. Takes "
+             "the prompts `factory eval` runs; implementer.md is frozen "
+             "(no eval runs it) and is refused")
+    compare.add_argument(
+        "--prompt-evals", default=str(PROMPT_EVALS_FILE), metavar="PATH",
+        help="the prompt-evals ledger --record writes to (default: "
+             "%(default)s)")
+    compare.add_argument(
+        "--accept-cost", default=None, metavar="NOTE",
+        help="with --record: the owner accepts a dollars-per-case rise "
+             "beyond the spread, for this reason (needs --accepted-by). "
+             "It never covers a recall loss")
+    compare.add_argument(
+        "--accepted-by", default=None, metavar="NAME",
+        help="with --accept-cost: who accepted the cost rise (the "
+             "owner's name, recorded on the ledger)")
 
     sentinels = sub.add_parser(
         "sentinels", help="built-in sentinel utilities")
@@ -687,6 +713,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--keep", action="store_true",
         help="keep the replay scratch (the sanitized origin) for "
              "inspection")
+    bench_run_cmd.add_argument(
+        "--cheap-first", default=None, metavar="ALIAS",
+        help="each task's first implementer attempt runs on this cheaper "
+             "registry model (an alias, or a literal model id); only "
+             "failures re-run on the stack's own implementer. The report "
+             "gives the pass rate and the cost — every attempt counted "
+             "once, the failed cheap attempt included — against the plain "
+             "run (--against) on the same tasks (F-132 AC-4). Refused by "
+             "name unless the model sits inside the project's approved "
+             "providers")
     bench_run_cmd.add_argument(
         "--factory-root", default=None,
         help="factory root (default: ~/factory)")
@@ -1366,26 +1402,79 @@ def _run_eval_add_control(args: argparse.Namespace) -> int:
 def _run_eval_compare(args: argparse.Namespace) -> int:
     """``factory eval compare <before> <after>`` (F-125 AC-5): the
     held-out split's recall delta per stage against the run-to-run
-    spread. A report that cannot be read or carries no escape cases
-    exits 2, naming it."""
-    from factory.eval import EvalError, compare_reports, render_comparison
+    spread, and beside it (F-132 AC-2) dollars, tokens and cache-hit
+    rate per case, each against its spread. With ``--record`` the
+    compare also lands a prompt-eval record per named seat prompt file
+    on the ledger — built from the two reports, never typed.
+
+    A report that cannot be read or carries no escape cases exits 2,
+    naming it. Every ``--record`` is built before any is written, so a
+    refused one leaves the ledger as it was. A refusal exits 2 with its
+    reason, never a traceback.
+    """
+    from factory.eval import (
+        EvalError,
+        compare_costs,
+        compare_reports,
+        prompt_eval_record,
+        read_eval_report,
+        record_prompt_eval,
+        render_comparison,
+    )
 
     reports: list[dict] = []
+    sources: list[dict] = []
     for which, raw in (("before", args.before), ("after", args.after)):
-        path = Path(raw)
         try:
-            reports.append(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError) as exc:
-            print(f"factory eval: the {which} report {path} cannot be read "
-                  f"— {str(exc)[:120]}", file=sys.stderr)
+            report, source = read_eval_report(raw)
+        except EvalError as exc:
+            print(f"factory eval: the {which} report cannot be read — "
+                  f"{str(exc)[:200]}", file=sys.stderr)
             return 2
+        reports.append(report)
+        sources.append(source)
+    acceptance = None
+    if (args.accept_cost is None) != (args.accepted_by is None):
+        missing = "--accepted-by" if args.accepted_by is None else "--accept-cost"
+        print(f"factory eval: --accept-cost and --accepted-by go together "
+              f"— add {missing}: a cost rise is accepted by a named owner "
+              "for a stated reason, or not at all", file=sys.stderr)
+        return 2
+    if args.accept_cost is not None:
+        if not args.record:
+            print("factory eval: --accept-cost records an acceptance on a "
+                  "record — name the seat prompt file with --record",
+                  file=sys.stderr)
+            return 2
+        acceptance = {"by": args.accepted_by, "note": args.accept_cost}
     try:
         comparison = compare_reports(*reports)
+        costs = compare_costs(*reports)
+        # Every record is built before any is written.
+        records = [prompt_eval_record(
+                       reports[0], reports[1], prompt_file,
+                       before_source=sources[0], after_source=sources[1],
+                       owner_acceptance=acceptance)
+                   for prompt_file in (args.record or [])]
+        for record in records:
+            record_prompt_eval(args.prompt_evals, record)
     except EvalError as exc:
         print(f"factory eval: {args.before} · {args.after}: {exc}",
               file=sys.stderr)
         return 2
-    print(render_comparison(comparison), end="")
+    print(render_comparison(comparison, costs), end="")
+    for record in records:
+        line = (f"prompt change {record['prompt']} "
+                f"({record['before']['hash'][:12]} → "
+                f"{record['after']['hash'][:12]}): verdict: {record['verdict']}")
+        accepted = record["owner_acceptance"]
+        if accepted:
+            line += (f" — cost rise accepted by {accepted['by']}: "
+                     f"{accepted['note']}")
+        print(line)
+    if records:
+        print(f"factory eval compare: {len(records)} record(s) written to "
+              f"{args.prompt_evals}")
     return 0
 
 
@@ -1624,7 +1713,9 @@ def _run_bench(args: argparse.Namespace) -> int:
     ``run`` drives real model sessions by default — it is the owner's
     paid measurement (exactly like ``factory eval``), never called from
     ``run``/``loop``/CI. ``--role`` rides the config in memory only and
-    is named in the report."""
+    is named in the report; so does ``--cheap-first`` (F-132 AC-4), which
+    is refused by name before any replay unless it sits inside the
+    project's approved providers."""
     import dataclasses
 
     from factory.bench import BenchError, bench_add, bench_check, bench_run
@@ -1682,7 +1773,7 @@ def _run_bench(args: argparse.Namespace) -> int:
             against=args.against, config=config, keep=args.keep,
             items=([slot.strip() for slot in args.items.split(",")]
                    if args.items else None),
-            resume=args.resume)
+            resume=args.resume, cheap_first=args.cheap_first)
     except (BenchError, ConfigError, ContractError, GateError,
             PublishError, PushRefused, RunError, SandboxError,
             SessionConfigError) as exc:

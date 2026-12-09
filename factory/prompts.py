@@ -26,6 +26,26 @@ Assembly rules (VALIDATOR-SPEC L2):
   it votes reviewer findings in or out, and judging whether a finding is
   "style-only" or cites a real documented standard needs the same texts.
 
+Layout for caching (F-132 AC-3): every assembled seat prompt is its
+SHARED seat text first and its per-project content last (``## This
+project``, ``## Project standards``), and nothing run-specific (a time,
+a run id, an attempt number) is in a system prompt: the assemblers read
+a profile and nothing else, so a seat's system prompt is byte-identical
+across every task and run of one project — a prompt-cache prefix. What
+varies by task reaches a seat in its user prompt.
+
+ONE seat is the named exception, by the reviewer's ruling of
+2026-12-09 (an owner decision; an amendment of the wording is with the
+owner): the defect-hunt lens FOLLOWS the project standards, so a hunt
+seat's prompt is the conformance seat's WHOLE prompt plus the lens — a
+strict extension, and the longest prefix two reviewer seats can share.
+Moving the lens ahead of the standards would cut that shared prefix to
+the file and the rubric, which is the cache cost the rule exists to
+avoid. The exception holds only while the hunt prompt is exactly that
+extension (:func:`reviewer_seat_prompts`; ``tests/test_f132.py::
+test_ac_3`` pins it). :func:`assembled_seat_prompts` is every assembled
+prompt of one profile, the list the layout test walks.
+
 Prompts are read orchestrator-side only: inside the sandbox the repo
 (including ``prompts/``) is unreadable by design (F-06), so the orchestrator
 assembles, hashes and hands the text to the session via its options — never
@@ -53,6 +73,13 @@ VERIFIER_FILE = "verifier.md"
 # (no standards, no rubric: it rates nothing and reads no code), pinned
 # by hash in tests/test_f09.py like every seat prompt.
 GRADER_FILE = "grader.md"
+
+# F-132: every seat prompt file, once each — the files the audit covers
+# (AC-1), the hashes an eval report names (AC-2) and the files the CI
+# check demands a non-regression record for. A seat prompt that is a
+# file joins here and nowhere else.
+SEAT_PROMPT_FILES = (IMPLEMENTER_FILE, REVIEWER_FILE, VERIFIER_FILE,
+                     GRADER_FILE)
 
 
 # F-103: the severity rubric — ONE shared block, defined here and
@@ -119,6 +146,20 @@ def load_prompt(name: str) -> str:
         return path.read_text()
     except OSError as exc:
         raise PromptError(f"seat prompt {path} cannot be read: {exc}") from exc
+
+
+def seat_prompt_hashes() -> dict[str, str]:
+    """The content hash of every seat prompt file as it ships
+    (:data:`SEAT_PROMPT_FILES`, in order) — the hash an eval report
+    records for the prompts it ran with, and the one the CI check
+    matches a non-regression record against (F-132 AC-2). The same
+    sha256 ``tests/test_f09.py`` pins per file.
+
+    Returns:
+        ``{file name: sha256 hex}``, one entry per seat prompt file.
+    """
+    return {name: prompt_hash(load_prompt(name))
+            for name in SEAT_PROMPT_FILES}
 
 
 def _repo_root(profile: dict) -> Path:
@@ -388,6 +429,38 @@ def assemble_grader_prompt(profile: dict | None = None) -> str:
         PromptError: If the file is missing or unreadable.
     """
     return load_prompt(GRADER_FILE)
+
+
+def assembled_seat_prompts(profile: dict | None = None, *,
+                           reviewers: int = 2) -> dict[str, str]:
+    """Every assembled seat prompt of one profile, by seat: the
+    implementer, each reviewer seat (``reviewer-1`` .. ``reviewer-N``,
+    each its own lens — F-94), the verifier and the grader (F-132 AC-3:
+    the list the layout test walks, over real profiles).
+
+    Every entry is a function of ``profile`` and the seat alone. The
+    assemblers take no task, run or time, so two calls give the same
+    text and nothing run-specific can be in any of them.
+
+    Args:
+        profile: The loaded ``project.yaml`` mapping (optional in tests).
+        reviewers: How many reviewer sessions the fan-out runs (below 1
+            is treated as 1, as :func:`reviewer_seat_prompts` does).
+
+    Returns:
+        ``{"implementer": …, "reviewer-1": …, "verifier": …,
+        "grader": …}`` — the assembled system prompt of each seat.
+
+    Raises:
+        PromptError: As the assemblers it calls.
+    """
+    return {
+        "implementer": assemble_implementer_prompt(profile),
+        **{f"reviewer-{number}": text for number, text in enumerate(
+            reviewer_seat_prompts(profile, reviewers), start=1)},
+        "verifier": assemble_verifier_prompt(profile),
+        "grader": assemble_grader_prompt(profile),
+    }
 
 
 def prompt_versions(profile: dict | None = None, *, reviewers: int = 2) -> dict[str, str]:
