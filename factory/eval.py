@@ -3027,7 +3027,11 @@ VERDICTS = ("no regression", "regression", "no spread", "nothing to compare",
 #: demand covers the prompts the eval runs; these are FROZEN instead
 #: (F-132 AC-2, the 2026-12-09 amendment, #232): unchanged, they owe
 #: nothing; any edit to one fails CI, naming the missing measure, until
-#: one exists.
+#: one exists. The hash each shipped with is NOT kept here or in the
+#: ledger: it is a literal in the protected contract test
+#: (``tests/test_f132.py``), which only a reviewed change to a protected
+#: file moves — a frozen file never gets a record, so a hash that an
+#: edit could carry along with it would never expire.
 UNMEASURED_BY_EVAL = ("implementer.md",)
 #: Where ``factory eval compare --record`` writes by default.
 PROMPT_EVALS_FILE = Path(".factory") / "prompt-evals.json"
@@ -3338,19 +3342,39 @@ def prompt_eval_verdict(measures: Mapping[str, Any], failed: Any, *,
 
 
 def _report_run(report: Mapping[str, Any], which: str) -> dict:
-    """A report's ``cases.run`` block (F-132): its id and the hash of
-    every seat prompt file it ran with. A report written before F-132
-    carries none and cannot be recorded from."""
-    cases = report.get("cases") if isinstance(report, Mapping) else None
-    run = cases.get("run") if isinstance(cases, Mapping) else None
-    if not isinstance(run, Mapping) or not isinstance(run.get("id"), str) \
-            or not run["id"].strip() \
-            or not isinstance(run.get("prompt_hashes"), Mapping):
+    """A report's ``cases.run`` block (F-132): its id and the certified
+    hash of every seat prompt it ran with. A report written before F-132
+    carries none; one whose seat prompts changed while its eval ran
+    carries ``cases.run_refused`` instead (review round 2). Neither can
+    be recorded from, and each is refused by its own reason."""
+    cases: Any = (report.get("cases")
+                  if isinstance(report, Mapping) else None)
+    run: Any = cases.get("run") if isinstance(cases, Mapping) else None
+    well_formed = isinstance(run, Mapping) and isinstance(run.get("id"), str) \
+        and bool(run["id"].strip()) \
+        and isinstance(run.get("prompt_hashes"), Mapping)
+    if well_formed:
+        return dict(run)
+    # F-132 (review round 2): the eval found a seat prompt changed
+    # while it ran, and wrote why instead of a `run` block.
+    refused = cases.get("run_refused") if isinstance(cases, Mapping) else None
+    if isinstance(refused, Mapping):
+        after = refused.get("after")
+        before = refused.get("before")
+        after = after if isinstance(after, Mapping) else {}
+        before = before if isinstance(before, Mapping) else {}
+        moved = sorted(name for name in after
+                       if after.get(name) != before.get(name))
         raise EvalError(
-            f"the {which} report carries no `cases.run` block (its id and "
-            "the prompt hashes it ran with — reports from before F-132 "
-            "have none): re-run `factory eval` on both sides of the compare")
-    return dict(run)
+            f"the {which} report names no prompt hashes: a seat prompt "
+            "changed while its eval ran ("
+            f"{', '.join(moved) or 'a shared block'}), so its seats did "
+            "not all read one text and no record can be made from it — "
+            "re-run `factory eval`")
+    raise EvalError(
+        f"the {which} report carries no `cases.run` block (its id and "
+        "the prompt hashes it ran with — reports from before F-132 "
+        "have none): re-run `factory eval` on both sides of the compare")
 
 
 def read_eval_report(path: "Path | str") -> "tuple[dict, dict]":
@@ -3410,7 +3434,9 @@ def prompt_eval_record(before: Mapping[str, Any], after: Mapping[str, Any],
     verdict :func:`prompt_eval_verdict` gives those numbers. Both
     reports' ids and content hashes ride on it.
 
-    What refuses, naming the reason: a prompt file that is not a seat
+    What refuses, naming the reason: a report that ran with ``--role``
+    overrides (:func:`prompt_eval_violations` holds every record to the
+    profile's own stack); a prompt file that is not a seat
     prompt, or one the eval does not run (:data:`UNMEASURED_BY_EVAL` —
     frozen; a record for it would cover an edit with numbers that never
     moved with it); a report too old to name its prompts; two prompt files that
@@ -3472,6 +3498,15 @@ def prompt_eval_record(before: Mapping[str, Any], after: Mapping[str, Any],
             "the two reports did not run one and the same model stack "
             f"(before: {stack_before}; after: {stack_after}) — a prompt "
             "change is measured on the stack the project runs")
+    for which, run in (("before", run_before), ("after", run_after)):
+        if run.get("role_overrides"):
+            # The stack a record names must be the profile's own: an
+            # override moves seats onto models the profile never chose.
+            raise EvalError(
+                f"the {which} report ran with role overrides "
+                f"({dict(run['role_overrides'])}) — a prompt change is "
+                "measured on the model stack the project's profile uses; "
+                "re-run the eval without --role")
     hashes = (hashes_before.get(prompt_file), hashes_after.get(prompt_file))
     if any(not isinstance(value, str) or not _SHA256.fullmatch(value)
            for value in hashes):
@@ -3566,13 +3601,60 @@ def _same_compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
     return isinstance(second, Mapping) and key(first) == key(second)
 
 
-def record_prompt_eval(path: "Path | str", record: Mapping[str, Any]) -> dict:
-    """Put one record on the ledger (F-132 AC-2): appended, in order —
-    unless the same compare (the same prompt file, hashes and report
-    files) is already on it, when the new record REPLACES it: the owner
-    re-recording a regression with an acceptance is the same compare
-    judged once. A different pair of reports is a different record: a
-    regression stays on the ledger beside any later pass.
+def _intake_faults(ledger: Mapping[str, Any],
+                   incoming: "Sequence[Any]") -> list[str]:
+    """Why a batch of records cannot be put on the ledger as it stands
+    (F-132 AC-2): each record must be one the ledger check accepts
+    (:func:`_record_faults`), and a no-regression record must be
+    anchored (:func:`_anchored`) once the WHOLE batch is on the ledger —
+    a baseline and the first cut recorded together stand, and the
+    records the batch replaces are not there to anchor anything.
+
+    Args:
+        ledger: The ledger as it stands.
+        incoming: The records about to be put on it.
+
+    Returns:
+        The faults, one line each; empty when the batch may be written.
+    """
+    faults: list[str] = []
+    for index, record in enumerate(incoming, start=1):
+        bad = _record_faults(record)
+        if bad:
+            faults.append(f"record {index}: " + "; ".join(bad))
+    if faults:
+        return faults
+    old = [record for record in ledger.get("records") or []
+           if isinstance(record, Mapping) and not _record_faults(record)
+           and not any(_same_compare(record, new) for new in incoming)]
+    _, anchored = _anchored([*old, *incoming])
+    for record in incoming:
+        if record["verdict"] == "no regression" and id(record) not in anchored:
+            faults.append(
+                "the record is not anchored: its before prompt (hash "
+                f"{record['before']['hash']}) is certified by no "
+                "no-regression record on this ledger — record the baseline "
+                "first (two runs of the same prompts, before == after), "
+                "then the change")
+    return faults
+
+
+def record_prompt_evals(path: "Path | str",
+                        records: "Sequence[Mapping[str, Any]]") -> dict:
+    """Put a batch of records on the ledger (F-132 AC-2) in ONE write:
+    appended in order — unless the same compare (the same prompt file,
+    hashes and report files) is already on it, when the new record
+    REPLACES it: the owner re-recording a regression with an acceptance
+    is the same compare judged once. A different pair of reports is a
+    different record: a regression stays on the ledger beside any later
+    pass.
+
+    The whole batch is judged against the ledger as it stands before
+    anything is written (:func:`_intake_faults`): a record the check
+    would refuse, or a no-regression record nothing on the ledger
+    anchors (review round 2 — the baseline is recorded first, then every
+    later change against a prompt that itself shipped measured), and NO
+    record of the batch lands.
 
     The ledger is written atomically (temp file, rename, the directory
     fsynced — :func:`factory.state.atomic_install`). The ledger's
@@ -3581,32 +3663,36 @@ def record_prompt_eval(path: "Path | str", record: Mapping[str, Any]) -> dict:
 
     Args:
         path: The ledger's path.
-        record: What :func:`prompt_eval_record` built.
+        records: What :func:`prompt_eval_record` built, one or more.
 
     Returns:
         The ledger as it now stands.
 
     Raises:
-        EvalError: The ledger's directory does not exist, or the ledger
+        EvalError: The batch is empty, the ledger's directory does not
+            exist, a record cannot be put on the ledger, or the ledger
             cannot be read or written.
     """
     from factory.state import atomic_install
 
     path = Path(path)
+    incoming = list(records)
+    if not incoming:
+        raise EvalError("no record was given to put on the ledger")
     if not path.parent.is_dir():
         raise EvalError(
             f"the prompt-evals ledger's directory {path.parent} does not "
             "exist — a ledger written elsewhere is one no check reads")
     ledger = load_prompt_evals(path)
-    faults = _record_faults(record)
+    faults = _intake_faults(ledger, incoming)
     if faults:
         raise EvalError(
-            "the record is not one the ledger check accepts: "
-            + "; ".join(faults))
+            "no record was written to the ledger — " + "; ".join(faults))
     ledger["records"] = [
         *(old for old in ledger["records"]
-          if not _same_compare(old, record)),
-        record]
+          if not (isinstance(old, Mapping)
+                  and any(_same_compare(old, new) for new in incoming))),
+        *incoming]
     tmp = path.with_name(path.name + ".tmp")
     try:
         tmp.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n",
@@ -3617,6 +3703,23 @@ def record_prompt_eval(path: "Path | str", record: Mapping[str, Any]) -> dict:
         raise EvalError(
             f"the prompt-evals ledger {path} cannot be written: {exc}") from exc
     return ledger
+
+
+def record_prompt_eval(path: "Path | str", record: Mapping[str, Any]) -> dict:
+    """Put one record on the ledger (F-132 AC-2): as
+    :func:`record_prompt_evals` writes a batch of one.
+
+    Args:
+        path: The ledger's path.
+        record: What :func:`prompt_eval_record` built.
+
+    Returns:
+        The ledger as it now stands.
+
+    Raises:
+        EvalError: As :func:`record_prompt_evals`.
+    """
+    return record_prompt_evals(path, [record])
 
 
 def _hash_side(side: Any, where: str) -> list[str]:
@@ -3734,49 +3837,72 @@ def _record_faults(record: Any) -> list[str]:
     return faults
 
 
-def prompt_eval_violations(ledger: Any,
-                           hashes: Mapping[str, str]) -> "tuple[list[str], list[str]]":
-    """The CI check (F-132 AC-2): every seat prompt file's CURRENT hash
-    has a recorded compare whose verdict is not a regression.
+def _anchored(sound: "Sequence[Mapping]") -> "tuple[set[tuple[str, str]], set[int]]":
+    """Which sound no-regression records stand on certified ground (F-132,
+    review round 2).
 
-    For each seat prompt file, at the hash ``hashes`` gives for it:
-
-    * a ``no regression`` record covers the hash — unless a
-      ``regression`` record covers the same hash, which blocks it
-      whatever another record says (a pass re-rolled on fresh runs until
-      it came out right is not a pass; the owner's acceptance is
-      recorded on the SAME compare);
-    * a file with no record at all whose hash equals its
-      ``baseline_pending`` pin owes its baseline and is returned as
-      pending — the pin is what makes an unmeasured edit fail before the
-      first compare has run;
-    * a file in :data:`UNMEASURED_BY_EVAL` (the 2026-12-09 amendment,
-      #232) is frozen instead of demanded: unchanged at its pin, it
-      owes nothing and is not pending; any edit to it is ``unmeasured``,
-      a problem naming the file, the hash and the missing measure — and
-      a record for it is a malformed record (nothing the eval runs
-      could have measured it), so it covers no hash, whoever wrote it;
-    * anything else is ``unmeasured``: a problem naming the file and
-      the hash.
-
-    Pending is one-way: a pin for a file that already holds a record,
-    a pin for anything but a seat prompt file, or a pin that is not a
-    sha256 is a problem. A malformed record is a problem (it certifies
-    nothing) and covers nothing.
+    A covering record's ``before`` hash must be a prompt the ledger has
+    already certified: the ``after`` hash of another anchored
+    no-regression record for the SAME file. The one exception is the
+    baseline record, where ``before == after`` — two runs of the same
+    prompts. So a cut is compared only against a prompt that itself
+    shipped measured: a record Z → H2 made against a weakened or
+    sabotaged "before" that never shipped certifies nothing, however
+    agreeing its numbers. Evaluated to a fixed point over the whole
+    ledger: a chain H1 → H2 → H3 is anchored by H1's baseline; a ring of
+    records with no baseline anchors none of them. Only the record's
+    own verdict anchors — a regression certifies no hash — and the
+    order the records sit in is no evidence either way (the writer
+    appends, and moves a re-recorded compare to the end), so it is not
+    read.
 
     Args:
-        ledger: The ledger as :func:`load_prompt_evals` returns it — or
-            anything else, which is itself a problem.
-        hashes: Per seat prompt file, the sha256 of the file as it is
-            now (:func:`factory.prompts.seat_prompt_hashes`).
+        sound: The ledger's well-formed records on the measured stack.
 
     Returns:
-        ``(problems, pending)`` — each problem a line naming the file;
-        ``pending`` the seat prompt files that owe their baseline, in
-        :data:`~factory.prompts.SEAT_PROMPT_FILES` order.
+        ``(certified, anchored)`` — the ``(file, hash)`` pairs a record
+        may stand on, and the :func:`id` of every anchored record.
+    """
+    certified: "set[tuple[str, str]]" = set()
+    anchored: set[int] = set()
+    passing = [record for record in sound
+               if record["verdict"] == "no regression"]
+    grew = True
+    while grew:
+        grew = False
+        for record in passing:
+            if id(record) in anchored:
+                continue
+            file = record["prompt"]
+            before = record["before"]["hash"]
+            after = record["after"]["hash"]
+            if before == after or (file, before) in certified:
+                anchored.add(id(record))
+                certified.add((file, after))
+                grew = True
+    return certified, anchored
+
+
+def _sound_records(ledger: Mapping[str, Any],
+                   stack: Any) -> "tuple[list[str], list[dict]]":
+    """The ledger's SOUND records — well-formed, and measured on
+    ``stack`` — and the problems the others raise (F-132 AC-2).
+
+    A record on another stack is a problem and covers nothing: a prompt
+    change is measured on the model stack the project's profile uses —
+    ``factory eval`` resolves every seat from it — and a record naming
+    any other stack was measured elsewhere.
+
+    Args:
+        ledger: The ledger, as an object.
+        stack: The ``model_stack`` of the profile the compared cases
+            ran under.
+
+    Returns:
+        ``(problems, sound)``.
     """
     problems: list[str] = []
-    records = ledger.get("records") if isinstance(ledger, Mapping) else None
+    records = ledger.get("records")
     if not isinstance(records, list):
         problems.append("the prompt-evals ledger carries no `records` list")
         records = []
@@ -3785,21 +3911,56 @@ def prompt_eval_violations(ledger: Any,
         faults = _record_faults(record)
         if faults:
             problems += [f"record {index}: {fault}" for fault in faults]
+        elif not isinstance(stack, str) or record["stack"]["name"] != stack:
+            problems.append(
+                f"record {index} ({record['prompt']}): measured on stack "
+                f"{record['stack']['name']!r}, not this project's "
+                f"{stack!r} — a prompt change is measured on the model "
+                "stack the profile uses; it covers nothing")
         else:
             sound.append(record)
-    pending_block = (ledger.get("baseline_pending")
-                     if isinstance(ledger, Mapping) else None)
-    pins = (pending_block.get("hashes")
-            if isinstance(pending_block, Mapping) else None)
-    if pending_block is not None and not isinstance(pins, Mapping):
+    return problems, sound
+
+
+def _pin_problems(ledger: Mapping[str, Any],
+                  records: list) -> "tuple[list[str], dict]":
+    """``(problems, pins)``: the ``baseline_pending`` block, checked.
+
+    Pending is one-way and never for a frozen file: a pin for a file that
+    already holds a record, a pin for anything but a seat prompt file,
+    and a pin that is not a sha256 are problems. A pin for a file in
+    :data:`UNMEASURED_BY_EVAL` is a problem too (review round 2): no
+    eval runs it, so it never gets a record, and a pin in the ledger —
+    which any session that writes a record can edit — would move with an
+    edit for good. Its hash lives in the protected contract test, which
+    hands it to :func:`prompt_eval_violations` as ``frozen``.
+
+    Args:
+        ledger: The ledger, as an object.
+        records: Its ``records`` list, as it stands (malformed or not).
+
+    Returns:
+        ``(problems, pins)`` — ``pins`` the well-shaped block's hashes,
+        or ``{}``.
+    """
+    problems: list[str] = []
+    block = ledger.get("baseline_pending")
+    pins = block.get("hashes") if isinstance(block, Mapping) else None
+    if block is not None and not isinstance(pins, Mapping):
         problems.append("baseline_pending carries no `hashes` object")
     if not isinstance(pins, Mapping):
-        pins = {}
+        return problems, {}
     for name, value in pins.items():
         if name not in SEAT_PROMPT_FILES:
             problems.append(
                 f"baseline_pending pins {name!r}, which is not a seat "
                 "prompt file")
+        elif name in UNMEASURED_BY_EVAL:
+            problems.append(
+                f"baseline_pending pins {name}, which is frozen: no eval "
+                "runs it, so it never gets a record and a pin here would "
+                "move with an edit for good — its hash lives in the "
+                "protected contract test; remove the pin")
         elif not isinstance(value, str) or not _SHA256.fullmatch(value):
             problems.append(
                 f"baseline_pending: the hash pinned for {name} is not a "
@@ -3810,43 +3971,206 @@ def prompt_eval_violations(ledger: Any,
                 f"baseline_pending still pins {name}, which already holds "
                 "a record — remove the pin: pending is owed only before "
                 "the first compare")
+    return problems, dict(pins)
+
+
+def _frozen_problems(frozen: Any, hashes: Mapping[str, str]) -> list[str]:
+    """The frozen seat prompts (:data:`UNMEASURED_BY_EVAL`), each held to
+    the hash it shipped with — which ``frozen`` carries from the
+    protected contract test, never from the ledger.
+
+    At that hash the file owes nothing and is not pending. Any other
+    hash is a problem naming the file, both hashes and the missing
+    measure: ``factory eval`` starts no session that reads it, so no
+    compare measures an edit to it, and none accepts one. A frozen hash
+    not given, or not a sha256, is a problem too: the check fails
+    closed when it cannot judge.
+
+    Args:
+        frozen: Per frozen file, the sha256 it shipped with.
+        hashes: Per seat prompt file, its certified hash as it is now.
+
+    Returns:
+        The problems, one per frozen file that is not as it shipped.
+    """
+    problems: list[str] = []
+    frozen = frozen if isinstance(frozen, Mapping) else {}
+    for name in UNMEASURED_BY_EVAL:
+        shipped = frozen.get(name)
+        if not isinstance(shipped, str) or not _SHA256.fullmatch(shipped):
+            problems.append(
+                f"no frozen hash was given for {name}: the check needs the "
+                "hash it shipped with, from the protected contract test")
+            continue
+        current = hashes.get(name)
+        if current != shipped:
+            problems.append(
+                f"{name} at {current}: frozen prompt edited — it "
+                f"shipped at {shipped} (the 2026-12-09 "
+                "amendment, #232), and `factory eval` runs no "
+                "implementer session, so no compare measures it: any "
+                "edit fails here, naming the missing measure, until "
+                "one exists")
+    return problems
+
+
+def _measured_problems(name: str, current: str, mine: "list[dict]",
+                       at_hash: "list[dict]", anchored: "set[int]",
+                       pin: Any) -> "tuple[list[str], bool]":
+    """``(problems, pending)`` for one measured seat prompt at its current
+    hash (F-132 AC-2), over its own sound records.
+
+    * a ``regression`` record whose ``after`` hash is the current one
+      blocks it, whatever another record says — a pass re-rolled on
+      fresh runs until it came out right is not a pass, and the owner's
+      acceptance is recorded on the SAME compare;
+    * an anchored ``no regression`` record whose ``after`` hash is the
+      current one covers it; one that is not anchored
+      (:func:`_anchored`) is a problem and covers nothing;
+    * a file with no record at all, at the hash its ``baseline_pending``
+      pin names, owes its baseline: pending. The pin covers that hash,
+      never the file, so an edit while it is pending fails;
+    * anything else is unmeasured: a problem naming the file and the
+      hash.
+
+    Args:
+        name: The seat prompt file.
+        current: Its certified hash as it is now.
+        mine: Its sound records.
+        at_hash: Those of them whose ``after`` hash is ``current``.
+        anchored: The :func:`id` of every anchored record on the ledger.
+        pin: The hash its ``baseline_pending`` pin names, if any.
+
+    Returns:
+        ``(problems, pending)``.
+    """
+    problems: list[str] = []
+    if any(record["verdict"] == "regression" for record in at_hash):
+        reports = ", ".join(
+            f"{record['before']['report']['id']} → "
+            f"{record['after']['report']['id']}" for record in at_hash
+            if record["verdict"] == "regression")
+        problems.append(
+            f"{name} at {current}: a recorded compare is a regression "
+            f"({reports}) — revert the change, or record the owner's "
+            "acceptance of that same compare")
+        return problems, False
+    passing = [record for record in at_hash
+               if record["verdict"] == "no regression"]
+    loose = [record for record in passing if id(record) not in anchored]
+    for record in loose:
+        problems.append(
+            f"{name}: a no-regression record for {current} is not "
+            f"anchored — its before hash {record['before']['hash']} is "
+            "certified by no no-regression record on the ledger (a "
+            "baseline record has before == after); it covers nothing")
+    if len(loose) < len(passing):
+        return problems, False        # an anchored record covers the hash
+    if not mine and pin == current:
+        return problems, True         # nothing measured yet: owes its baseline
+    problems.append(
+        f"{name} at {current}: unmeasured prompt — no anchored "
+        "non-regression record covers this hash. Record one "
+        f"`factory eval compare <before.json> <after.json> --record "
+        f"{name}` on the profile's stack and with no --role, from "
+        "a before prompt the ledger already certifies (or the "
+        "baseline of the same prompts), and commit the ledger")
+    return problems, False
+
+
+def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
+                           frozen: Mapping[str, str],
+                           stack: str) -> "tuple[list[str], list[str]]":
+    """The CI check (F-132 AC-2): every seat prompt's CURRENT hash is
+    either covered by an anchored recorded compare whose verdict is not a
+    regression, or is a frozen prompt still at the hash it shipped with.
+
+    For each seat prompt file, at the hash ``hashes`` gives for it:
+
+    * a frozen file (:data:`UNMEASURED_BY_EVAL`, the 2026-12-09
+      amendment, #232) is held to ``frozen`` — the hash it shipped with,
+      which the caller takes from the protected contract test and never
+      from the ledger, because a frozen file never gets a record and a
+      pin in the ledger would move with an edit for good
+      (:func:`_frozen_problems`). At that hash it owes nothing and is not
+      pending; any other hash is a problem naming the file, both hashes
+      and the missing measure. A record made for it is a malformed
+      record, and a ledger pin for it is a problem
+      (:func:`_pin_problems`);
+    * a measured file is covered by an anchored ``no regression`` record
+      whose ``after`` hash is the current one — unless a ``regression``
+      record covers the same hash, which blocks it whatever another
+      record says (:func:`_measured_problems`). Anchored
+      (:func:`_anchored`, review round 2): the record's ``before`` hash
+      is its own ``after`` hash (a baseline) or the certified ``after``
+      hash of another anchored record — a cut compared against a prompt
+      that never shipped measured covers nothing, and is named as a
+      problem;
+    * a measured file with no record at all whose hash equals its
+      ``baseline_pending`` pin owes its baseline and is returned as
+      pending — the pin covers that hash, never the file, so an edit
+      while it is pending fails;
+    * anything else is ``unmeasured``: a problem naming the file and the
+      hash. So is a file whose current hash was not given.
+
+    Every record must have been measured on ``stack`` — the
+    ``model_stack`` of the profile the compared cases ran under, the one
+    ``factory eval`` resolves every seat from, with no ``--role``
+    override (the record's writer refuses a report that ran with one; a
+    stored record only names the stack). A record on another stack is a
+    problem and covers nothing. One limit the ledger cannot lift: a
+    compare that was never recorded leaves no trace in it, so only a
+    RECORDED regression can block a hash.
+
+    Pending is one-way: a pin for a file that already holds a record, a
+    pin for anything but a seat prompt file, or a pin that is not a
+    sha256 is a problem. A malformed record is a problem (it certifies
+    nothing); a malformed ledger is a problem.
+
+    Args:
+        ledger: The ledger as :func:`load_prompt_evals` returns it — or
+            anything else, which is itself a problem.
+        hashes: Per seat prompt file, its certified hash as it is now
+            (:func:`factory.prompts.seat_prompt_hashes` — the shared
+            seat text as the assemblers build it, not only the file).
+        frozen: Per frozen file, the hash it shipped with. The caller
+            takes it from the protected contract test
+            (``tests/test_f132.py``), never from the ledger.
+        stack: The ``model_stack`` of the profile the compared cases
+            ran under.
+
+    Returns:
+        ``(problems, pending)`` — each problem a line naming the file;
+        ``pending`` the seat prompt files that owe their baseline, in
+        :data:`~factory.prompts.SEAT_PROMPT_FILES` order.
+    """
+    if not isinstance(ledger, Mapping):
+        ledger = {}
+    problems, sound = _sound_records(ledger, stack)
+    problems += _frozen_problems(frozen, hashes)
+    records = ledger["records"] if isinstance(ledger.get("records"), list) \
+        else []
+    found, pins = _pin_problems(ledger, records)
+    problems += found
+    _, anchored = _anchored(sound)
     pending: list[str] = []
     for name in SEAT_PROMPT_FILES:
+        if name in UNMEASURED_BY_EVAL:
+            continue        # judged above, against the hash it shipped with
         current = hashes.get(name)
+        if not isinstance(current, str) or not _SHA256.fullmatch(current):
+            problems.append(
+                f"no current hash was given for {name}: the check cannot "
+                "judge a seat prompt it was not handed the hash of")
+            continue
         mine = [record for record in sound if record["prompt"] == name]
         at_hash = [record for record in mine
                    if record["after"]["hash"] == current]
-        if any(record["verdict"] == "regression" for record in at_hash):
-            reports = ", ".join(
-                f"{record['before']['report']['id']} → "
-                f"{record['after']['report']['id']}" for record in at_hash
-                if record["verdict"] == "regression")
-            problems.append(
-                f"{name} at {current}: a recorded compare is a regression "
-                f"({reports}) — revert the change, or record the owner's "
-                "acceptance of that same compare")
-        elif any(record["verdict"] == "no regression" for record in at_hash):
-            continue
-        elif not mine and pins.get(name) == current:
-            if name not in UNMEASURED_BY_EVAL:
-                pending.append(name)
-            # A frozen file at its pinned hash owes nothing: the
-            # demand covers the prompts the eval runs (amendment #232).
-        elif name in UNMEASURED_BY_EVAL:
-            # Fail closed, and name the missing measure.
-            problems.append(
-                f"{name} at {current}: unmeasured prompt — no "
-                "non-regression record covers this hash, and none can yet: "
-                "`factory eval` runs no implementer session, so no "
-                "`compare` measures this file. It is frozen (the 2026-12-09 "
-                "amendment, #232): any edit to it fails here, naming the "
-                "missing measure, until one exists")
-        else:
-            problems.append(
-                f"{name} at {current}: unmeasured prompt — no "
-                "non-regression record covers this hash. Record one "
-                f"`factory eval compare <before.json> <after.json> --record "
-                f"{name}` on the project's stack, and commit the ledger")
+        found, owed = _measured_problems(
+            name, current, mine, at_hash, anchored, pins.get(name))
+        problems += found
+        if owed:
+            pending.append(name)
     return problems, pending
 
 
@@ -3959,8 +4283,11 @@ def audit_violations(ledger: Any, hashes: Mapping[str, str]) -> list[str]:
 
     Args:
         ledger: The ledger as :func:`load_prompt_evals` returns it.
-        hashes: Per seat prompt file, the sha256 of the file as it is
-            now (:func:`factory.prompts.seat_prompt_hashes`).
+        hashes: Per seat prompt file, the sha256 of the file's BYTES as
+            it is now. Not the certified hash a record covers
+            (:func:`factory.prompts.seat_prompt_hashes`, F-132 AC-2):
+            that one is over the shared seat text the assembly builds,
+            the audit is over the file an owner reads.
 
     Returns:
         The problems, each a line; empty when the audit stands.
@@ -4341,6 +4668,17 @@ def _case_lines(part: Mapping[str, Any], repeats: int) -> list[str]:
     split and stage with its spread, the grader's disagreements, and the
     false fails on controls."""
     lines = ["", "## Escape cases and controls (F-125)", ""]
+    if part.get("run_refused"):
+        # F-132 (review round 2): said where the owner reads, never
+        # only in the JSON.
+        refused = part["run_refused"]
+        moved = sorted(name for name in refused.get("after") or {}
+                      if refused["after"].get(name)
+                      != (refused.get("before") or {}).get(name))
+        lines.append(
+            "NO prompt hashes for this report: a seat prompt changed while "
+            f"the eval ran ({', '.join(moved) or 'a shared block'}), so "
+            "no prompt-eval record can be made from it — re-run the eval")
     escapes_records = part.get("escapes") or []
     controls = part.get("controls") or []
     if not escapes_records and not controls:
@@ -4601,6 +4939,9 @@ def _run_under_lease(factory_root: Path, out_path: "Path | None", *,
     :func:`run_on_demand_eval`'s after the config is loaded)."""
     from factory.orchestrator import gate_settings, sandboxed_runner
     from factory.runs import RunDir, project_component
+    # F-132 (review round 2): the seat prompts as they stand BEFORE the
+    # first session; compared with the end of the run below.
+    hashes_before = seat_prompt_hashes()
     # F-54 (A-6): the names above are PUBLIC orchestrator entry points
     # (review_prompt, run_verifier_fanout, gate_settings,
     # sandboxed_runner) — the eval measures the pipeline the queue
@@ -4684,16 +5025,25 @@ def _run_under_lease(factory_root: Path, out_path: "Path | None", *,
             contexts=contexts,
             keep=keep_fixture,
         )
-        # F-132 AC-2: the run's identity — the report's id and the hash
-        # of every seat prompt file it ran with, what a prompt-eval
-        # record cites. Under `cases` (the F-125 block): the report's
+        # F-132 AC-2: the run's identity — the report's id and the
+        # certified hash of every seat prompt it ran with, what a
+        # prompt-eval record cites. Under `cases` (the F-125 block): the report's
         # own top-level keys are pinned as the seeded eval left them.
-        report["cases"]["run"] = {
-            "id": stamp,
-            "prompt_hashes": seat_prompt_hashes(),
-            "role_overrides": dict(
-                getattr(config, "role_overrides", None) or {}),
-        }
+        hashes_after = seat_prompt_hashes()
+        if hashes_after == hashes_before:
+            report["cases"]["run"] = {
+                "id": stamp,
+                "prompt_hashes": hashes_after,
+                "role_overrides": dict(
+                    getattr(config, "role_overrides", None) or {}),
+            }
+        else:
+            # F-132 (review round 2): a seat prompt changed while the eval
+            # ran. The results are kept — they were paid for — but the
+            # report names no prompts: a record cites a report's prompt
+            # hashes, and this run's seats did not all read one text.
+            report["cases"]["run_refused"] = {
+                "before": hashes_before, "after": hashes_after}
         out_path = Path(out_path) if out_path else (
             eval_root / f"seeded-eval-{stamp}.json"
         )

@@ -2561,21 +2561,47 @@ def _pass_summary(record: dict, model: "str | None") -> dict:
 
 def _merge_by_role(passes: "Sequence[dict]") -> dict:
     """The per-role usage of several passes, added bucket by bucket
-    (each session of each pass counted once)."""
+    (each session of each pass counted once).
+
+    F-132 (review round 2): a role's cost follows F-110's B7 rule,
+    as the replay's own ``cost_usd`` does (:func:`_sum_costs`) —
+    ``None`` until some pass reports a cost, and marked
+    ``cost_partial`` when only some do. A pass whose sessions of that
+    role reported no cost (its bucket counts no costed session) is
+    spend of an unknown size, not $0. A pass that ran no session of
+    the role has no bucket for it and counts nothing. A pass in which
+    only SOME of the role's sessions reported a cost is priced for what
+    they did report and leaves the bucket partial.
+
+    The bucket of ONE pass keeps F-30's shape (``cost_usd`` 0.0 beside
+    ``cost_sessions`` 0 when nothing reported); this merge is where
+    that shape is read for what it is.
+    """
     merged: dict = {}
+    unpriced: set[str] = set()
     for record in passes:
         for role, usage in (record.get("by_role") or {}).items():
             bucket = merged.setdefault(role, {
                 "sessions": 0, "turns": 0, "input_tokens": 0,
-                "output_tokens": 0, "cost_usd": 0.0, "cost_sessions": 0,
+                "output_tokens": 0, "cost_usd": None, "cost_sessions": 0,
                 "models": []})
             for key in ("sessions", "turns", "input_tokens", "output_tokens",
                         "cost_sessions"):
                 bucket[key] += usage.get(key, 0) or 0
-            bucket["cost_usd"] += usage.get("cost_usd", 0.0) or 0
+            sessions = usage.get("sessions") or 0
+            costed = usage.get("cost_sessions") or 0
+            cost = usage.get("cost_usd")
+            if costed and cost is not None:
+                bucket["cost_usd"] = (bucket["cost_usd"] or 0.0) + cost
+            if sessions > costed:
+                # A session of this pass's role reported no cost.
+                unpriced.add(role)
             for model in usage.get("models") or []:
                 if model not in bucket["models"]:
                     bucket["models"].append(model)
+    for role in unpriced:
+        if merged[role]["cost_usd"] is not None:
+            merged[role]["cost_partial"] = True
     return merged
 
 

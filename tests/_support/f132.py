@@ -16,13 +16,16 @@ Shapes
   ``cache_hit_rate``, ``cost_usd`` (``None`` where a session reported
   no cost — never a 0) and the session counts.
 * ``cases.run`` on an eval report names the run (``id``) and the hash of
-  every seat prompt file it ran with (``prompt_hashes``).
+  every seat prompt it ran with — its CERTIFIED hash, over the shared
+  seat text (``prompt_hashes``).
 """
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import hashlib
+import inspect
 import json
 import re
 import shlex
@@ -82,11 +85,30 @@ def unknown_usage(*, sessions: int = 1) -> dict:
 
 # --------------------------------------------------------------- reports ---
 
+def this_profiles_stack_name() -> str:
+    """The ``model_stack`` THIS repository's profile names, read off the
+    repository's own ``.factory/project.yaml`` — never typed here. The
+    CI check holds every record on this repository's ledger to that
+    name (F-132 review round 2), so the scripted reports must carry it."""
+    from factory.contract import load_profile
+
+    repo = Path(__file__).resolve().parents[2]
+    return load_profile(repo / ".factory" / "project.yaml")["model_stack"]
+
+
+STACK_NAME = this_profiles_stack_name()
+
+#: The stack the scripted reports ran on, as a real eval records it on
+#: each case run (``factory.eval._case_stack``): this repository's own
+#: stack NAME, and per role the eval starts the provider and model it
+#: resolved to. The check compares the name — CI cannot read an owner's
+#: private registry to resolve roles — and the roles are typed here for
+#: the reader of a record.
 STACK = {
-    "name": "graded",
+    "name": STACK_NAME,
     "roles": {
         "reviewer.conformance": {"kind": "zai", "model": "glm-5.3"},
-        "reviewer.hunt": {"kind": "anthropic", "model": "claude-sonnet-5-5"},
+        "reviewer.hunt": {"kind": "zai", "model": "glm-5.3"},
         "verifier": {"kind": "zai", "model": "glm-5.3"},
         "grader": {"kind": "anthropic", "model": "claude-opus-5-5"},
     },
@@ -129,16 +151,20 @@ def cost_pair(before: "list[float | None]", after: "list[float | None]", *,
               caught_before: "list[bool] | None" = None,
               caught_after: "list[bool] | None" = None,
               cases: int = 2, hashes: dict | None = HASHES,
+              after_hashes: "dict | None" = None,
               run_ids: "tuple[str, str]" = ("f132-before", "f132-after")):
     """Two reports over the same ``cases`` TEST cases and one run per
     entry of ``before`` / ``after`` (so the lists' length is the repeat
     count): recall per ``caught_*`` (all caught by default) and dollars
-    per case straight off the lists."""
+    per case straight off the lists. ``after_hashes`` gives the after
+    report its own prompt hashes when a prompt CHANGE is being scripted
+    (a cut from one hash to another); by default both ran the same.
+    """
     # Each side's list is that side's repeat count: a pair may mix
     # lengths (three repeats before, one after).
     assert before and after
 
-    def side(costs, caught, run_id: str) -> dict:
+    def side(costs, caught, run_id: str, side_hashes: dict = hashes) -> dict:
         runs = []
         for repeat, cost in enumerate(costs, start=1):
             for index in range(cases):
@@ -146,10 +172,11 @@ def cost_pair(before: "list[float | None]", after: "list[float | None]", *,
                 runs.append(escape_run(
                     f"esc-{index}", repeat, caught=is_caught,
                     usage=usage_block(cost=cost)))
-        return eval_report(runs, run_id=run_id, hashes=hashes)
+        return eval_report(runs, run_id=run_id, hashes=side_hashes)
 
     return (side(before, caught_before, run_ids[0]),
-            side(after, caught_after, run_ids[1]))
+            side(after, caught_after, run_ids[1],
+                 side_hashes=after_hashes or hashes))
 
 
 def source(report: dict, name: str) -> dict:
@@ -482,9 +509,138 @@ def eval_cli(argv: list[str]) -> int:
 
 __all__ = [
     "CHEAP_ALIAS", "CHEAP_COST", "CHEAP_MODEL", "GRADER", "HASHES",
+    "STACK_NAME", "certified_hashes_with", "prompt_literals",
     "IMPLEMENTER", "RATES", "REVIEW_COST", "REVIEWER", "SEAT_FILES",
     "STACK", "STACK_COST", "VERIFIER", "BenchSeats", "Env132",
     "MeteredSeats", "bench_cli", "cost_pair", "eval_cli", "eval_report",
     "escape_run", "hidden_test", "other_hashes", "own_test", "source",
     "unknown_usage", "usage_block",
 ]
+
+
+
+# ------------------------------------------- the certified hash (review 2) ---
+
+#: The functions of ``factory/prompts.py`` that assemble a seat's text.
+#: ``assembled_seat_prompts`` is not among them: it only hands each seat
+#: to these, and its key is no seat's text.
+ASSEMBLERS = ("assemble_implementer_prompt", "assemble_reviewer_prompt",
+              "reviewer_seat_prompts", "assemble_verifier_prompt",
+              "assemble_grader_prompt")
+
+
+def _literal_sites(tree: ast.Module) -> "list[tuple[str, ast.Constant]]":
+    """Every string constant a seat can be handed, as ``(where, node)``:
+    in an assembler's body — its docstring, the profile KEYS it reads
+    (the argument of a ``.get(...)``, the index of a subscript), what a
+    text is compared with and the text of a ``raise`` left out, since
+    none of them reaches a seat — and in each module-level
+    string constant an assembler ADDS to a prompt (the shared blocks:
+    ``SEVERITY_RUBRIC``, ``DEFECT_HUNT_LENS``).
+    """
+    functions = {node.name: node for node in ast.walk(tree)
+                 if isinstance(node, ast.FunctionDef)
+                 and node.name in ASSEMBLERS}
+    missing = [name for name in ASSEMBLERS if name not in functions]
+    assert not missing, (
+        f"factory/prompts.py no longer defines {missing}: ASSEMBLERS "
+        "names the functions that assemble a seat's text")
+    blocks = {
+        node.targets[0].id: node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)}
+    sites: "list[tuple[str, ast.Constant]]" = []
+    for name, function in functions.items():
+        not_text: set[int] = set()
+        named: set[str] = set()
+        for node in ast.walk(function):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(
+                        first.value, ast.Constant):
+                    not_text.add(id(first.value))          # a docstring
+            elif isinstance(node, ast.Raise):
+                not_text.update(id(inner) for inner in ast.walk(node))
+            elif isinstance(node, ast.Call) and isinstance(
+                    node.func, ast.Attribute) and node.func.attr == "get" \
+                    and node.args and isinstance(node.args[0], ast.Constant):
+                not_text.add(id(node.args[0]))            # a profile key
+            elif isinstance(node, ast.Subscript) and isinstance(
+                    node.slice, ast.Constant):
+                not_text.add(id(node.slice))               # a profile key
+            elif isinstance(node, ast.Compare):
+                # What a seat's text is COMPARED with (which lens a
+                # seat gets) is not the text.
+                not_text.update(id(inner) for inner in ast.walk(node))
+            elif isinstance(node, ast.BinOp):
+                # A shared block is ADDED to a prompt; a file's name
+                # (``load_prompt(REVIEWER_FILE)``) only selects one.
+                for side in (node.left, node.right):
+                    if isinstance(side, ast.Name) and side.id in blocks:
+                        named.add(side.id)
+        for node in ast.walk(function):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                    and node.value and id(node) not in not_text:
+                sites.append((name, node))
+        for block in sorted(named):
+            sites += [(block, node) for node in ast.walk(blocks[block])
+                      if isinstance(node, ast.Constant)
+                      and isinstance(node.value, str) and node.value]
+    return sites
+
+
+def prompt_literals(source: str | None = None) -> "list[tuple[str, str]]":
+    """Every string literal the seat-prompt assembly can hand a seat, as
+    ``(where, literal)``: :func:`_literal_sites` over ``factory/prompts.py``
+    — or over ``source``, a module of the same shape.
+
+    Args:
+        source: The module's text; the committed ``factory/prompts.py``
+            when not given.
+
+    Returns:
+        The sites, first occurrence first, each ``(where, literal)``
+        once.
+    """
+    import factory.prompts
+
+    tree = ast.parse(source if source is not None
+                     else inspect.getsource(factory.prompts))
+    return list(dict.fromkeys((where, node.value)
+                              for where, node in _literal_sites(tree)))
+
+
+def certified_hashes_with(where: str, literal: str) -> dict:
+    """The certified seat prompt hashes (:func:`factory.prompts.
+    seat_prompt_hashes`) with ONE string literal of the assembly edited
+    in the module's own source — every site of it under ``where`` — the
+    way an edit to the assembly would read on the next import. The
+    module is parsed, edited and run in a fresh namespace: the committed
+    file is never touched.
+
+    Args:
+        where: The assembler (or shared block) the literal sits in.
+        literal: The literal as it stands.
+
+    Returns:
+        ``{file name: sha256 hex}`` for the edited module.
+
+    Raises:
+        AssertionError: ``where`` holds no such literal — then nothing
+            was edited and the figure would be the unedited one's.
+    """
+    import factory.prompts
+
+    tree = ast.parse(inspect.getsource(factory.prompts))
+    sites = [node for site, node in _literal_sites(tree)
+             if site == where and node.value == literal]
+    assert sites, f"{where} holds no string literal {literal!r}"
+    for node in sites:
+        node.value = literal + "\u00abedited\u00bb"
+    namespace = {"__name__": "factory.prompts.with-one-literal-edited"}
+    exec(compile(ast.unparse(tree), "<prompts, one literal edited>", "exec"),
+         namespace)
+    return namespace["seat_prompt_hashes"]()

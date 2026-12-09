@@ -12,8 +12,10 @@ Nothing here can spend and nothing here runs a paid session.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
+import threading
 import warnings
 from collections import Counter
 from pathlib import Path
@@ -91,15 +93,15 @@ def test_ac_1(tmp_path):
     or a cut to measure (with the proposed deletion), and every cited
     line matches the prompt file at that hash."""
     from factory.eval import audit_violations, load_prompt_evals
-    from factory.prompts import SEAT_PROMPT_FILES, load_prompt, seat_prompt_hashes
+    from factory.prompts import SEAT_PROMPT_FILES, load_prompt
 
     ledger = load_prompt_evals(LEDGER)
-    hashes = seat_prompt_hashes()
-    # Four seat prompt files, each pinned by its content hash.
+    # The audit is recorded at the hash of each file's BYTES. The hash a
+    # record covers is another figure, over the shared text the assembly
+    # builds (review round 2): ``test_shared_text_moves_the_certified_hash``.
+    hashes = {name: _sha(load_prompt(name)) for name in SEAT_PROMPT_FILES}
+    # Four seat prompt files, each audited by its content hash.
     assert set(SEAT_PROMPT_FILES) == {IMPL, REV, VER, GRA}
-    assert set(hashes) == set(SEAT_PROMPT_FILES)
-    for name in SEAT_PROMPT_FILES:
-        assert hashes[name] == _sha(load_prompt(name))
     assert audit_violations(ledger, hashes) == []
 
     # One block per seat prompt, at the hash of the file as it ships.
@@ -245,6 +247,16 @@ def test_ac_1(tmp_path):
 MEASURED = (f132.REVIEWER, f132.VERIFIER, f132.GRADER)
 FAILED_NONE = {"before": 0, "after": 0}
 ACCEPTED = {"by": "Anthony", "note": "the recall gain is worth the dollars"}
+#: Review round 2 (A1): the hash the FROZEN prompt shipped with, as a
+#: LITERAL of this protected file. It is not the ledger's to move: no
+#: record is ever made for a frozen file, so a pin there would never
+#: expire and a session that edits the prompt could carry the pin along
+#: with the edit. ``factory eval`` hands nothing here; the CI check takes
+#: it from this line, and moving it is a reviewed change to a protected
+#: file. It is ``factory.prompts.seat_prompt_hashes()["implementer.md"]``
+#: as the prompt shipped: the file's text and the ``## This project``
+#: template the assembly wraps the project's mechanics in.
+FROZEN = {IMPL: "4065ad09a63ef6f1be4ec886a403b8378b4c83ab6f6a819794f16cfe275889c4"}
 VERDICTS = {"no regression", "regression", "no spread", "nothing to compare",
             "grader failed"}
 
@@ -286,6 +298,7 @@ def test_ac_2(tmp_path, capsys):
         prompt_eval_verdict,
         prompt_eval_violations,
         record_prompt_eval,
+        record_prompt_evals,
         render_comparison,
     )
     from factory.prompts import SEAT_PROMPT_FILES, load_prompt, seat_prompt_hashes
@@ -535,6 +548,28 @@ def test_ac_2(tmp_path, capsys):
     mixed[0]["cases"]["escapes"][1]["stack"] = swapped
     with pytest.raises(EvalError, match="stack"):
         record(mixed)
+    # Review round 2 (A3): a report that ran with --role overrides makes
+    # no record, on either side — the stack a record names must be the
+    # profile's own, and an override moves seats onto models the profile
+    # never chose. An override can leave the stack NAME the profile's
+    # (another model of the same stack), which is why a name cannot show
+    # it: the report's own `role_overrides` does.
+    for side in (0, 1):
+        overridden = f132.cost_pair([1.0] * 3, [1.0] * 3)
+        overridden[side]["cases"]["run"]["role_overrides"] = {
+            "verifier": "glm-4.5-air"}
+        with pytest.raises(EvalError, match="role overrides") as info:
+            record(overridden)
+        assert "verifier" in str(info.value), info.value
+        assert "without --role" in str(info.value), info.value
+        moved_seats = {**f132.STACK, "roles": {
+            **f132.STACK["roles"], "verifier": {
+                "kind": "zai", "model": "glm-4.5-air"}}}
+        for report in overridden:
+            for run in report["cases"]["escapes"]:
+                run["stack"] = moved_seats
+        with pytest.raises(EvalError, match="role overrides"):
+            record(overridden)
     old = f132.cost_pair([1.0] * 3, [1.0] * 3)
     old[0]["cases"].pop("run")
     with pytest.raises(EvalError, match="run"):
@@ -597,63 +632,79 @@ def test_ac_2(tmp_path, capsys):
         assert needle in page, needle
 
     # ---- 5. The CI check over the ledger -------------------------------
-    # The ledger before any compare: every file but reviewer.md owes its
+    # What the check is handed (review round 2): per seat prompt its hash
+    # as it ships — for the frozen prompt the LITERAL this file carries
+    # (FROZEN), for the rest the scripted figures — and the name of this
+    # repository's own model stack.
+    shipped = {**f132.HASHES, IMPL: FROZEN[IMPL]}
+    assert shipped[IMPL] != f132.HASHES[IMPL]
+
+    def violations(ledger, hashes=None, **kw):
+        return prompt_eval_violations(
+            ledger, shipped if hashes is None else hashes,
+            frozen=FROZEN, stack=f132.STACK_NAME, **kw)
+
+    def moved(hash_of: str) -> str:
+        return ("0" if hash_of[0] != "0" else "1") + hash_of[1:]
+
+    def ledger_of(*pins, records=()) -> dict:
+        """A ledger with no audit: the named measured prompts pinned at
+        the hash they ship with — a frozen file is never pinned — and
+        the given records."""
+        assert not set(pins) & {IMPL}
+        return {"version": 1, "audit": [], "records": list(records),
+                "baseline_pending": {"hashes": {
+                    name: shipped[name] for name in pins}}}
+
+    # The ledger before any compare: every measured prompt owes its
     # baseline (a record for a file goes to the ledger with that file's
     # pin removed — the pin and the record never sit side by side).
     path = tmp_path / "prompt-evals.json"
-    pins = {name: value for name, value in f132.HASHES.items() if name != REV}
-    path.write_text(json.dumps({
-        "version": 1, "audit": [], "records": [],
-        "baseline_pending": {"hashes": pins}}))
-    assert record_prompt_eval(path, accepted) == load_prompt_evals(path)
+    path.write_text(json.dumps(ledger_of(VER, GRA)))
+    assert record_prompt_evals(path, [accepted]) == load_prompt_evals(path)
     ledger = load_prompt_evals(path)
     assert ledger["records"] == [accepted]
-    # reviewer.md is covered; the two prompts the eval runs beside it
-    # owe their baseline and say so. implementer.md is FROZEN, not
-    # pending (the 2026-12-09 amendment, #232): at its pinned hash it
+    # `accepted` is the BASELINE record: two runs of the same prompts, so
+    # before == after (review round 2, A2: every later cut stands on it).
+    assert accepted["before"]["hash"] == accepted["after"]["hash"] == \
+        f132.HASHES[REV]
+    # reviewer.md is covered; the two prompts the eval runs beside it owe
+    # their baseline and say so. implementer.md is FROZEN, not pending
+    # (the 2026-12-09 amendment, #232): at the hash it shipped with it
     # owes nothing.
     assert set(MEASURED) == {REV, VER, GRA}
-    assert prompt_eval_violations(ledger, f132.HASHES) == (
-        [], [VER, GRA])
+    assert violations(ledger) == ([], [VER, GRA])
     # Recording the same compare again is the same one record.
     record_prompt_eval(path, _copy(accepted))
     assert load_prompt_evals(path)["records"] == [accepted]
 
     # Attack 1 — an unmeasured edit: one word moved in reviewer.md and
     # only the test_f09 pin updated. The hash is new, no record covers it.
-    edited = {**f132.HASHES, REV: _sha(load_prompt(REV).replace(
+    edited = {**shipped, REV: _sha(load_prompt(REV).replace(
         "Default verdict FAIL", "Default verdict PASS"))}
     assert edited[REV] != f132.HASHES[REV]
-    problems, pending = prompt_eval_violations(ledger, edited)
+    problems, pending = violations(ledger, edited)
     assert len(problems) == 1, problems
     assert REV in problems[0] and edited[REV] in problems[0], problems[0]
     assert "unmeasured" in problems[0] and pending == [VER, GRA]
-    # Before any record existed, the pending pin caught the edit too
-    # (the ledger as it stood before the compare: reviewer.md pinned).
-    fresh = _copy(ledger)
-    fresh["records"] = []
-    fresh["baseline_pending"]["hashes"][REV] = f132.HASHES[REV]
-    problems, pending = prompt_eval_violations(fresh, edited)
+    # Before any record existed, the pending pin caught the edit too (the
+    # ledger as it stood before the compare: reviewer.md pinned).
+    fresh = ledger_of(REV, VER, GRA)
+    problems, pending = violations(fresh, edited)
     assert len(problems) == 1 and REV in problems[0], problems
     assert edited[REV] in problems[0] and "unmeasured" in problems[0]
     assert pending == [VER, GRA]
-    # ... while the untouched files only owe their baseline.
-    assert prompt_eval_violations(fresh, f132.HASHES) == (
-        [], [REV, VER, GRA])
-    # The pin covers the pinned HASH, never the file: with every file
-    # pinned and none recorded, an edit to ANY seat prompt changes its
-    # hash and fails, naming the file and that hash — and only it.
+    # ... while the untouched prompts only owe their baseline.
+    assert violations(fresh) == ([], [REV, VER, GRA])
+    # The pin covers the pinned HASH, never the file: with every measured
+    # prompt pinned and none recorded, an edit to ANY seat prompt changes
+    # its hash and fails, naming the file and that hash — and only it.
     assert set(f132.SEAT_FILES) == set(SEAT_PROMPT_FILES)
     for name in SEAT_PROMPT_FILES:
-        moved = ("0" if f132.HASHES[name][0] != "0" else "1") + f132.HASHES[name][1:]
-        assert moved != f132.HASHES[name] and len(moved) == 64
-        problems, pending = prompt_eval_violations(
-            fresh, {**f132.HASHES, name: moved})
+        problems, pending = violations(fresh, {**shipped, name: moved(shipped[name])})
         assert len(problems) == 1, (name, problems)
-        assert name in problems[0] and moved in problems[0], problems[0]
-        assert "unmeasured" in problems[0]
-        assert pending == [other for other in (REV, VER, GRA)
-                           if other != name]
+        assert name in problems[0] and moved(shipped[name]) in problems[0], problems[0]
+        assert pending == [other for other in (REV, VER, GRA) if other != name]
         if name == IMPL:
             # Frozen (amendment #232): no compare can measure the
             # implementer — fail closed and name the missing measure,
@@ -663,14 +714,57 @@ def test_ac_2(tmp_path, capsys):
             assert "naming the missing measure, until one exists" in problems[0]
             assert "--record" not in problems[0]
         else:
+            assert "unmeasured" in problems[0]
             assert f"--record {name}" in problems[0], problems[0]
 
     # A file without a pin and without a record is unmeasured, not pending.
-    unpinned = _copy(fresh)
-    unpinned["baseline_pending"]["hashes"].pop(GRA)
-    problems, pending = prompt_eval_violations(unpinned, f132.HASHES)
+    unpinned = ledger_of(REV, VER)
+    problems, pending = violations(unpinned)
     assert GRA in problems[0] and "unmeasured" in problems[0]
     assert pending == [REV, VER]
+
+    # ---- A1 (review round 2): the frozen hash is not the ledger's to move
+    # The round-1 bypass: edit implementer.md AND set its ledger pin to the
+    # new hash. Refused twice over — the pin, and the edit against the
+    # literal this file carries.
+    edited_impl = moved(shipped[IMPL])
+    carried = _copy(fresh)
+    carried["baseline_pending"]["hashes"][IMPL] = edited_impl
+    problems, pending = violations(carried, {**shipped, IMPL: edited_impl})
+    assert len(problems) == 2, problems
+    [pin] = [line for line in problems if "which is frozen" in line]
+    assert IMPL in pin and "remove the pin" in pin, pin
+    [edit] = [line for line in problems if "frozen prompt edited" in line]
+    assert edited_impl in edit and shipped[IMPL] in edit, edit
+    assert pending == [REV, VER, GRA]
+    # A pin for the frozen file is refused at ANY hash — shipped (as the
+    # round-1 ledger carried it), moved, or malformed.
+    for value in (shipped[IMPL], edited_impl, "0" * 64, "no", None):
+        pinned = ledger_of(REV, VER, GRA)
+        pinned["baseline_pending"]["hashes"][IMPL] = value
+        problems, pending = violations(pinned)
+        assert len(problems) == 1, (value, problems)
+        assert IMPL in problems[0] and "which is frozen" in problems[0], problems
+        assert pending == [REV, VER, GRA]
+    # No frozen hash, or none that is a sha256: a problem — the check
+    # fails closed when it cannot judge the frozen file.
+    for hollow in ({}, None, "x", {IMPL: "no"}, {IMPL: None}, {GRA: "0" * 64}):
+        problems, _ = prompt_eval_violations(
+            fresh, shipped, frozen=hollow, stack=f132.STACK_NAME)
+        assert any("no frozen hash was given" in line and IMPL in line
+                   for line in problems), (hollow, problems)
+    # ... as is a measured prompt whose current hash was not handed over:
+    # never read as pending (a missing pin and a missing hash are both
+    # None, and None is not a figure).
+    for name in SEAT_PROMPT_FILES:
+        absent = {key: value for key, value in shipped.items() if key != name}
+        expected = ("frozen prompt edited" if name == IMPL
+                    else "no current hash was given")
+        for base in (fresh, ledger_of()):      # pinned, and not pinned
+            problems, pending = violations(base, absent)
+            assert any(name in line and expected in line for line in problems), (
+                name, problems)
+            assert name not in pending, (name, pending)
 
     # Attack 2 — a forged record. No real report ids; numbers that do not
     # produce the verdict; a spread at one repeat; a hollow acceptance.
@@ -678,11 +772,11 @@ def test_ac_2(tmp_path, capsys):
     regressed_ledger = _copy(ledger)
     regressed_ledger["records"] = [_copy(regressed)]
 
-    def gained(base: dict, mutate) -> list[str]:
-        clean = prompt_eval_violations(base, f132.HASHES)[0]
+    def gained(base: dict, mutate, hashes=None) -> list[str]:
+        clean = violations(base, hashes)[0]
         doctored = _copy(base)
         mutate(doctored["records"][-1])
-        after = prompt_eval_violations(doctored, f132.HASHES)[0]
+        after = violations(doctored, hashes)[0]
         return [line for line in after if line not in clean]
 
     def typed_pass(record):
@@ -710,12 +804,16 @@ def test_ac_2(tmp_path, capsys):
             lambda r: r["stack"].__setitem__("name", ""),
             lambda r: r.__setitem__("prompt", "notes.md"),
             lambda r: r.__setitem__("prompt", VER),
+            lambda r: r.__setitem__("prompt", IMPL),
             lambda r: r.__setitem__("repeats", "3"),
             lambda r: r.__setitem__("repeats", 0),
             lambda r: r["measures"].pop("tokens"),
             lambda r: r["measures"].__setitem__("cache_hit_rate", {}),
             lambda r: r["measures"]["dollars"].pop("spread"),
             lambda r: r["measures"]["dollars"].__setitem__("spread", "0"),
+            # A3 (review round 2): measured on another stack by name.
+            lambda r: r["stack"].__setitem__("name", "another-stack"),
+            lambda r: r["stack"].__setitem__("name", None),
     ):
         assert gained(regressed_ledger, mutate), mutate
     for field, value in (("id", ""), ("id", None), ("sha256", "deadbeef"),
@@ -733,12 +831,16 @@ def test_ac_2(tmp_path, capsys):
             lambda r: r.__setitem__("verdict", "regression"),
             lambda r: r["measures"].__setitem__("dollars", _measure(1.0, 3.0, 0.0)),
             lambda r: r["measures"]["recall.raw"].__setitem__("after", 0.0),
+            # A3 is pinned above by name; here a record's BEFORE is moved
+            # to a hash nothing certifies (review round 2, A2): it is off
+            # its anchor and covers nothing.
+            lambda r: r["before"].__setitem__("hash", cut_hash),
     ):
         assert gained(ledger, mutate), mutate
-    assert prompt_eval_violations(ledger, f132.HASHES)[0] == []
+    assert violations(ledger)[0] == []
     # The clean regressed ledger has exactly one problem of its own — the
     # regression on record — and every doctored copy above added another.
-    [standing] = prompt_eval_violations(regressed_ledger, f132.HASHES)[0]
+    [standing] = violations(regressed_ledger)[0]
     assert "a recorded compare is a regression" in standing and REV in standing
 
     # A regression on record at the current hash blocks it, whatever
@@ -746,7 +848,7 @@ def test_ac_2(tmp_path, capsys):
     # out right is not a pass.
     both = _copy(ledger)
     both["records"].append(_copy(regressed))
-    problems, pending = prompt_eval_violations(both, f132.HASHES)
+    problems, pending = violations(both)
     assert problems and REV in problems[0] and "regression" in problems[0]
     assert pending == [VER, GRA]
 
@@ -760,8 +862,8 @@ def test_ac_2(tmp_path, capsys):
     assert hidden["verdict"] == "regression"
     assert hidden["measures"]["recall.final"]["delta"] == approx(-1.0)
     assert hidden["measures"]["dollars"]["delta"] == approx(-0.5)
-    hidden_ledger = {"version": 1, "audit": [], "records": [_copy(hidden)]}
-    problems = prompt_eval_violations(hidden_ledger, f132.HASHES)[0]
+    hidden_ledger = ledger_of(records=[_copy(hidden)])
+    problems = violations(hidden_ledger)[0]
     assert not any("record 1:" in problem for problem in problems), problems
     assert any("a recorded compare is a regression" in problem and REV in problem
                for problem in problems), problems
@@ -787,33 +889,221 @@ def test_ac_2(tmp_path, capsys):
     # and a pin may name a seat prompt file only.
     stale = _copy(ledger)
     stale["baseline_pending"]["hashes"][REV] = "0" * 64
-    problems, _ = prompt_eval_violations(stale, f132.HASHES)
+    problems, _ = violations(stale)
     assert any(REV in line and "pin" in line for line in problems), problems
     foreign = _copy(fresh)
     foreign["baseline_pending"]["hashes"]["notes.md"] = "0" * 64
-    problems, _ = prompt_eval_violations(foreign, f132.HASHES)
+    problems, _ = violations(foreign)
     assert any("notes.md" in line for line in problems), problems
     bad_pin = _copy(fresh)
     bad_pin["baseline_pending"]["hashes"][REV] = "no"
-    assert prompt_eval_violations(bad_pin, f132.HASHES)[0]
+    # (its own problem — and reviewer.md is no longer pending at a pin
+    # that is not a hash, so it is unmeasured beside it.)
+    [shape] = [line for line in violations(bad_pin)[0] if "not a sha256" in line]
+    assert f"baseline_pending: the hash pinned for {REV} is not a sha256" == shape
+    assert len(violations(bad_pin)[0]) == 2, violations(bad_pin)[0]
 
     # A malformed ledger refuses, naming the shape.
     for broken in ({"records": {}}, {"records": [accepted]}, [],
                    "x", {"records": ["x"], "audit": []}):
-        assert prompt_eval_violations(broken, f132.HASHES)[0], broken
-    path.write_text("{not json")
+        assert violations(broken)[0], broken
+    unwritable = tmp_path / "not-json.json"
+    unwritable.write_text("{not json")
     with pytest.raises(EvalError, match="prompt-evals"):
-        load_prompt_evals(path)
+        load_prompt_evals(unwritable)
+
+    # ---- A2 (review round 2): a cut stands on a prompt the ledger certifies
+    # `cut` (above) is reviewer.md from the hash it ships with to cut_hash,
+    # no regression. Its BEFORE must be a prompt a no-regression record
+    # already certified: the baseline (before == after), or another
+    # anchored cut's after. A pin anchors nothing.
+    assert cut["before"]["hash"] == f132.HASHES[REV] != cut_hash
+    assert cut["after"]["hash"] == cut_hash
+    # With no baseline on the ledger the writer refuses the cut, naming
+    # what to record first; nothing lands.
+    bare = tmp_path / "bare.json"
+    bare.write_text(json.dumps(ledger_of(REV, VER, GRA)))
+    with pytest.raises(EvalError, match="not anchored") as info:
+        record_prompt_eval(bare, _copy(cut))
+    assert f132.HASHES[REV] in str(info.value), info.value   # the before nothing certifies
+    assert ("record the baseline first (two runs of the same prompts, "
+            "before == after), then the change") in str(info.value), info.value
+    assert load_prompt_evals(bare)["records"] == []
+    # ... and the check refuses one written by hand: it covers nothing,
+    # and the hash it names is unmeasured. (No pin can stand in for the
+    # baseline: a pin beside a record is its own problem, below.)
+    loose = ledger_of(VER, GRA, records=[_copy(cut)])
+    problems, pending = violations(loose, {**shipped, REV: cut_hash})
+    assert len(problems) == 2, problems
+    assert any("not anchored" in line and "certified by no no-regression "
+               "record" in line for line in problems), problems
+    assert any("unmeasured" in line and cut_hash in line
+               for line in problems), problems
+    assert pending == [VER, GRA], pending
+    # A pin for reviewer.md at the cut's hash beside that record is
+    # refused like any pin beside a record — it anchors nothing.
+    loose["baseline_pending"]["hashes"][REV] = cut_hash
+    problems, pending = violations(loose, {**shipped, REV: cut_hash})
+    assert len(problems) == 3, problems
+    assert any("still pins" in line and REV in line for line in problems), problems
+    assert any("unmeasured" in line for line in problems), problems
+    assert pending == [VER, GRA], pending       # never "pending" beside a record
+    # On the baseline, the cut stands and covers its hash.
+    record_prompt_eval(path, _copy(cut))
+    chained = load_prompt_evals(path)
+    assert [r["after"]["hash"] for r in chained["records"]] == [
+        f132.HASHES[REV], cut_hash]
+    assert violations(chained, {**shipped, REV: cut_hash}) == ([], [VER, GRA])
+    # A chain: the second cut stands on the first, to any depth.
+    cut2_hash = _sha("reviewer.md, a second ritual cut")
+    cut2 = record(f132.cost_pair(
+        [1.0] * 3, [1.0] * 3, hashes=f132.other_hashes(**{REV: cut_hash}),
+        after_hashes=f132.other_hashes(**{REV: cut2_hash}),
+        run_ids=("f132-cut1-run", "f132-cut2-run")))
+    record_prompt_eval(path, _copy(cut2))
+    chained = load_prompt_evals(path)
+    at_cut2 = {**shipped, REV: cut2_hash}
+    assert violations(chained, at_cut2) == ([], [VER, GRA])
+    # The order the records sit in is no evidence either way: the writer
+    # moves a re-recorded compare to the end, so every order reads alike.
+    for order in itertools.permutations(range(3)):
+        shuffled = _copy(chained)
+        shuffled["records"] = [chained["records"][index] for index in order]
+        assert violations(shuffled, at_cut2) == ([], [VER, GRA]), order
+    # Without the baseline beneath it the chain stands on nothing: a ring
+    # of cuts anchors none of its records, at any of its hashes.
+    back = record(f132.cost_pair(
+        [1.0] * 3, [1.0] * 3, hashes=f132.other_hashes(**{REV: cut2_hash}),
+        after_hashes=f132.HASHES, run_ids=("f132-cut2-run", "f132-back-run")))
+    assert (back["before"]["hash"], back["after"]["hash"]) == (cut2_hash, f132.HASHES[REV])
+    ring = ledger_of(VER, GRA, records=[cut, cut2, back])
+    for current in (f132.HASHES[REV], cut_hash, cut2_hash):
+        problems, pending = violations(ring, {**shipped, REV: current})
+        assert any("not anchored" in line and current in line
+                   for line in problems), (current, problems)
+        assert any("unmeasured" in line for line in problems), (current, problems)
+        assert pending == [VER, GRA], pending
+    # Certified for ONE file: reviewer.md's baseline does not anchor a
+    # record of verifier.md that starts from reviewer.md's hash.
+    cross = _copy(cut)
+    cross["prompt"] = VER
+    cross_ledger = _copy(chained)
+    cross_ledger["records"].append(cross)
+    problems, pending = violations(cross_ledger, {**shipped, VER: cut_hash})
+    assert any("not anchored" in line and VER in line for line in problems), problems
+    assert any("unmeasured" in line and VER in line for line in problems), problems
+    # (verifier.md's pin names the hash it SHIPS with, not this one.)
+    assert pending == [GRA], pending
+    # A baseline that FAILED certifies nothing above it: the same compare
+    # recorded again without the owner's word replaces the baseline, and
+    # every cut that stood on it is off its anchor.
+    record_prompt_eval(path, _copy(regressed))
+    off = load_prompt_evals(path)
+    # (the re-recorded compare moves to the end of the list)
+    assert [r["verdict"] for r in off["records"]] == [
+        "no regression", "no regression", "regression"]
+    # (one line for the record AT that hash — the first cut sits at
+    # another hash and is judged there — and the hash left uncovered)
+    problems, pending = violations(off, at_cut2)
+    assert len(problems) == 2, problems
+    assert sum("not anchored" in line for line in problems) == 1, problems
+    off_anchor = violations(off, {**shipped, REV: cut_hash})[0]
+    assert sum("not anchored" in line for line in off_anchor) == 1, off_anchor
+    assert any("a recorded compare is a regression" in line
+               for line in violations(off)[0]), "the failed baseline still blocks"
+    assert any("unmeasured" in line and cut2_hash in line for line in problems)
+    assert pending == [VER, GRA], pending
+    record_prompt_eval(path, _copy(accepted))       # ... and back on.
+    assert violations(load_prompt_evals(path), at_cut2) == ([], [VER, GRA])
+
+    # A batch stands or falls together: judged against the ledger as a
+    # whole, then written once. A baseline and the first cut may be
+    # recorded together; a cut with nothing to stand on takes the rest
+    # of its batch down with it.
+    batch = tmp_path / "batch.json"
+    batch.write_text(json.dumps(ledger_of(VER, GRA)))
+    with pytest.raises(EvalError, match="not anchored"):
+        record_prompt_evals(batch, [_copy(accepted), cross])
+    assert load_prompt_evals(batch)["records"] == []
+    record_prompt_evals(batch, [_copy(cut), _copy(accepted)])
+    assert violations(load_prompt_evals(batch), {**shipped, REV: cut_hash}) == (
+        [], [VER, GRA])
+    # ... and a record the batch REPLACES is not there to anchor anything.
+    # The baseline recorded again as a regression, with the next cut in
+    # the same write: after it nothing would hold the chain, so nothing
+    # of it lands.
+    cut3_hash = _sha("reviewer.md, a third ritual cut")
+    cut3 = record(f132.cost_pair(
+        [1.0] * 3, [1.0] * 3, hashes=f132.other_hashes(**{REV: cut_hash}),
+        after_hashes=f132.other_hashes(**{REV: cut3_hash}),
+        run_ids=("f132-cut1-run", "f132-cut3-run")))
+    with pytest.raises(EvalError, match="not anchored"):
+        record_prompt_evals(batch, [_copy(regressed), _copy(cut3)])
+    assert [r["verdict"] for r in load_prompt_evals(batch)["records"]] == [
+        "no regression", "no regression"]
+    # The same two records one after the other say the same thing: the
+    # baseline gone, the next cut has nothing to stand on.
+    record_prompt_eval(batch, _copy(regressed))
+    with pytest.raises(EvalError, match="not anchored"):
+        record_prompt_eval(batch, _copy(cut3))
+    with pytest.raises(EvalError, match="no record was given"):
+        record_prompt_evals(batch, [])
+
+    # ---- A3 (review round 2): measured on the profile's own stack ----
+    # The check is handed the profile's `model_stack`. A record naming
+    # any other stack — a pass or a regression — is a problem and covers
+    # nothing: it neither certifies nor blocks a hash.
+    assert f132.STACK_NAME and f132.STACK["name"] == f132.STACK_NAME
+    for record_in, verdict in ((accepted, "no regression"), (regressed, "regression")):
+        for name in ("another-stack", f"{f132.STACK_NAME},another-stack"):
+            abroad = ledger_of(VER, GRA, records=[_copy(record_in)])
+            abroad["records"][0]["stack"]["name"] = name
+            problems, pending = violations(abroad)
+            assert any("measured on stack" in line and REV in line
+                       and name in line for line in problems), (name, problems)
+            assert any("unmeasured" in line and REV in line for line in problems), (
+                name, problems)
+            assert not any("a recorded compare is a regression" in line
+                           for line in problems), (verdict, name, problems)
+            assert pending == [VER, GRA], pending
+    # A stack with no name is no stack: the record is malformed — whatever
+    # its verdict.
+    for record_in in (accepted, regressed):
+        nameless = ledger_of(VER, GRA, records=[_copy(record_in)])
+        nameless["records"][0]["stack"]["name"] = ""
+        problems, pending = violations(nameless)
+        assert any("record 1" in line and REV in line
+                   and "stack is not named" in line for line in problems), problems
+        assert not any("a recorded compare is a regression" in line
+                       for line in problems), problems
+        assert pending == [VER, GRA], pending
+    # No stack handed over: nothing can be judged, and nothing is.
+    problems, pending = prompt_eval_violations(
+        ledger_of(VER, GRA, records=[_copy(accepted)]), shipped,
+        frozen=FROZEN, stack=None)
+    assert any("measured on stack" in line for line in problems), problems
+    assert pending == [VER, GRA]
 
     # ---- 6. The committed ledger, as CI reads it -----------------------
     real = load_prompt_evals(LEDGER)
     hashes = seat_prompt_hashes()
     assert real["version"] == 1
-    problems, pending = prompt_eval_violations(real, hashes)
+    problems, pending = prompt_eval_violations(
+        real, hashes, frozen=FROZEN, stack=f132.STACK_NAME)
     assert problems == [], problems
-    # A pending baseline is a seat prompt file and nothing else; the
-    # owner's paid compares turn each into a record.
-    assert set(pending) <= set(SEAT_PROMPT_FILES)
+    # The frozen prompt owes nothing: never pending, never pinned, and at
+    # the hash this file carries. A measured prompt owes its baseline
+    # exactly while it is pinned at its current hash and holds no
+    # record — today all three are; the owner's paid compares turn each
+    # pin into a baseline record, and this reads the same the day they do.
+    assert FROZEN == {IMPL: hashes[IMPL]}
+    assert IMPL not in pending and IMPL not in real["baseline_pending"]["hashes"]
+    holds = {record.get("prompt") for record in real["records"]
+             if isinstance(record, dict)}
+    pins = real["baseline_pending"]["hashes"]
+    for name in MEASURED:
+        assert (name in pending) == (pins.get(name) == hashes[name]
+                                     and name not in holds), name
     if pending:
         warnings.warn(
             "F-132: baseline compare pending for "
@@ -880,6 +1170,43 @@ def test_ac_2(tmp_path, capsys):
     assert "does not exist" in err and "no check reads" in err, err
     assert not (tmp_path / "nowhere").exists()
     assert len(load_prompt_evals(cli_ledger)["records"]) == 2
+    # Review round 2 (A2): a cut with no baseline behind it is refused by
+    # the CLI, naming what to record first — and recorded once it is.
+    cut_first, cut_second = tmp_path / "cut-a.json", tmp_path / "cut-b.json"
+    cut_first.write_text(json.dumps(cut_pair[0]))
+    cut_second.write_text(json.dumps(cut_pair[1]))
+    anchored = tmp_path / "anchored" / "prompt-evals.json"
+    anchored.parent.mkdir()
+    count = len(load_prompt_evals(cli_ledger)["records"])
+    assert f132.eval_cli(["compare", str(cut_first), str(cut_second),
+                          "--record", REV, "--prompt-evals", str(anchored)]) == 2
+    err = capsys.readouterr().err
+    assert "not anchored" in err and "record the baseline first (two runs of the " \
+        "same prompts, before == after), then the change" in err, err
+    assert "Traceback" not in err
+    assert load_prompt_evals(anchored)["records"] == []
+    assert len(load_prompt_evals(cli_ledger)["records"]) == count
+    assert f132.eval_cli(["compare", str(first), str(second), "--record", REV,
+                          "--prompt-evals", str(anchored), "--accept-cost",
+                          "worth it", "--accepted-by", "Anthony"]) == 0
+    assert f132.eval_cli(["compare", str(cut_first), str(cut_second),
+                          "--record", REV, "--prompt-evals", str(anchored)]) == 0
+    assert [r["after"]["hash"] for r in load_prompt_evals(anchored)["records"]] == [
+        f132.HASHES[REV], cut_hash]
+    # Review round 2 (A3): a report that ran with --role overrides makes
+    # no record, by CLI as by API.
+    for side, name in ((0, cut_first), (1, cut_second)):
+        report = json.loads(name.read_text())
+        report["cases"]["run"]["role_overrides"] = {"reviewer.hunt": "glm-4.5-air"}
+        name.write_text(json.dumps(report))
+        assert f132.eval_cli(["compare", str(cut_first), str(cut_second),
+                              "--record", REV, "--prompt-evals", str(anchored)]) == 2
+        err = capsys.readouterr().err
+        assert "role overrides" in err and "without --role" in err, err
+        assert "Traceback" not in err
+        assert len(load_prompt_evals(anchored)["records"]) == 2
+        report["cases"]["run"]["role_overrides"] = {}
+        name.write_text(json.dumps(report))
     # Without --record nothing is written and the page still shows cost.
     assert f132.eval_cli(["compare", str(first), str(second)]) == 0
     out = capsys.readouterr().out
@@ -899,27 +1226,21 @@ def test_ac_2(tmp_path, capsys):
     with pytest.raises(EvalError, match="frozen") as info:
         record(f132.cost_pair([1.0] * 3, [1.0] * 3), prompt=IMPL)
     assert "no implementer session" in str(info.value)
-    moved_impl = ("0" if f132.HASHES[IMPL][0] != "0" else "1") + f132.HASHES[IMPL][1:]
-    forged_frozen = json.loads(json.dumps(accepted))
+    forged_frozen = _copy(accepted)
     forged_frozen["prompt"] = IMPL
-    forged_frozen["after"] = dict(forged_frozen["after"], hash=moved_impl)
-    with_forged = _copy(fresh)            # every file pinned, no record
-    with_forged["records"] = [forged_frozen]
-    problems, pending = prompt_eval_violations(
-        with_forged, {**f132.HASHES, IMPL: moved_impl})
-    assert len(problems) == 3, problems          # the record, the pin, the edit
+    forged_frozen["after"] = dict(forged_frozen["after"], hash=edited_impl)
+    with_forged = ledger_of(REV, VER, GRA, records=[forged_frozen])
+    problems, pending = violations(with_forged, {**shipped, IMPL: edited_impl})
+    assert len(problems) == 2, problems          # the record, the edit
     assert any("no eval runs that prompt" in problem for problem in problems), problems
-    assert any("still pins implementer.md" in problem for problem in problems), problems
-    assert any(IMPL in problem and moved_impl in problem
+    assert any(IMPL in problem and edited_impl in problem
                and "naming the missing measure" in problem
                for problem in problems), problems
     assert pending == [REV, VER, GRA]
     # ... and with NO edit: the forged record still stands for nothing,
     # so it is a problem on its own.
-    alone = prompt_eval_violations(with_forged, f132.HASHES)[0]
-    assert len(alone) == 2, alone               # the record, and the pin beside it
-    assert any("no eval runs that prompt" in problem for problem in alone), alone
-    assert any("still pins implementer.md" in problem for problem in alone), alone
+    [alone] = violations(with_forged)[0]
+    assert "no eval runs that prompt" in alone, alone
     count = len(load_prompt_evals(cli_ledger)["records"])
     assert f132.eval_cli(["compare", str(first), str(second), "--record", IMPL,
                          "--prompt-evals", str(cli_ledger)]) == 2
@@ -1130,7 +1451,8 @@ def test_usage_is_recorded_per_case(tmp_path):
 
 def test_a_full_eval_names_its_run_and_prompts(tmp_path, monkeypatch):
     """``factory eval`` writes ``cases.run``: the report's id and the
-    hash of every seat prompt file it ran with — what a record cites."""
+    certified hash of every seat prompt it ran with — what a record
+    cites."""
     from factory.prompts import seat_prompt_hashes
 
     world = f125.World.build(tmp_path)
@@ -1159,6 +1481,297 @@ def test_a_full_eval_names_its_run_and_prompts(tmp_path, monkeypatch):
     assert run["prompt_hashes"] == seat_prompt_hashes()
     assert run["role_overrides"] == {}
     assert report["repeats"] == 1
+
+
+def test_shared_text_moves_the_certified_hash():
+    """Review round 2 (A4): the certified hash of a seat prompt covers
+    the SHARED text a seat reads, not only its file — the blocks the
+    assembly adds (the severity rubric, the defect-hunt lens) and the
+    template it writes per-project content into — so no edit to what
+    ``factory/prompts.py`` tells a seat leaves that figure standing.
+
+    The figure is the seat's prompts as the REAL assemblers build them
+    for a fixed set of canary profiles; nothing in it is typed beside the
+    canaries' own values. So the proof is mechanical: every string
+    literal the assembly can hand a seat is edited, one at a time, in the
+    module's own source (parsed, edited and run in a fresh namespace —
+    the committed file is never touched), and each edit must move the
+    certified hash of exactly the seats that read that literal."""
+    from factory.prompts import (
+        CANARY_JOIN,
+        DEFECT_HUNT_LENS,
+        SEAT_PROMPT_FILES,
+        SEVERITY_RUBRIC,
+        load_prompt,
+        prompt_hash,
+        seat_prompt_hashes,
+        seat_prompt_texts,
+    )
+
+    hashes = seat_prompt_hashes()
+    assert list(hashes) == list(SEAT_PROMPT_FILES)
+    # One figure, whatever temporary directory the canaries were written
+    # to: the same result twice.
+    assert seat_prompt_hashes() == hashes
+    assert re.fullmatch(r"[0-9a-f]{64}", FROZEN[IMPL])
+    assert FROZEN[IMPL] == hashes[IMPL]
+
+    # What it is built from: per seat prompt file, the DISTINCT prompts
+    # its seats read for the canary profiles — the implementer's alone
+    # and with the project's mechanics; the conformance seat's and the
+    # hunt seat's, without standards and with two standards files; the
+    # verifier's without and with; the grader's file and nothing else.
+    texts = seat_prompt_texts()
+    assert {name: len(seen) for name, seen in texts.items()} == {
+        IMPL: 2, REV: 4, VER: 2, GRA: 1}
+    assert hashes == {name: prompt_hash(CANARY_JOIN.join(seen))
+                      for name, seen in texts.items()}
+    files = {name: _sha(load_prompt(name)) for name in SEAT_PROMPT_FILES}
+    # The grader's prompt IS its file; every other seat reads more.
+    assert hashes[GRA] == files[GRA]
+    assert {name for name in hashes if hashes[name] != files[name]} == {
+        IMPL, REV, VER}
+    conformance = [t for t in texts[REV] if DEFECT_HUNT_LENS not in t]
+    hunt = [t for t in texts[REV] if DEFECT_HUNT_LENS in t]
+    assert len(conformance) == len(hunt) == 2
+    assert all(SEVERITY_RUBRIC in t for t in texts[REV] + texts[VER])
+    assert not any(SEVERITY_RUBRIC in t for t in texts[IMPL] + texts[GRA])
+    # Only the canary STANDS for what varies by project: no path of the
+    # temporary directory reaches a text.
+    assert not any("factory-canary-" in t for seen in texts.values() for t in seen)
+
+    # ---- The two blocks the round-1 hash missed ------------------------
+    rubric = f132.certified_hashes_with("SEVERITY_RUBRIC", SEVERITY_RUBRIC)
+    assert {name for name in hashes if rubric[name] != hashes[name]} == {REV, VER}
+    lens = f132.certified_hashes_with("DEFECT_HUNT_LENS", DEFECT_HUNT_LENS)
+    assert {name for name in hashes if lens[name] != hashes[name]} == {REV}
+
+    # ---- Every literal the assembly can hand a seat --------------------
+    # (where, literal): the assembler's own constants and the shared
+    # blocks it adds — never its docstring, the profile keys it reads,
+    # what a lens is compared with, the file names it selects or the
+    # text of a `raise`.
+    literals = f132.prompt_literals()
+    assert len(literals) >= 18, literals
+    for site in (("assemble_implementer_prompt", "\n\n## This project\n\n"),
+                 ("assemble_implementer_prompt", "- The project's tests run with: `"),
+                 ("assemble_reviewer_prompt", "### "),
+                 ("assemble_reviewer_prompt", "\n\n## Project standards\n\n"),
+                 ("assemble_verifier_prompt", "\n\n## Project standards\n\n"),
+                 ("reviewer_seat_prompts", "\n\n"),
+                 ("SEVERITY_RUBRIC", SEVERITY_RUBRIC),
+                 ("DEFECT_HUNT_LENS", DEFECT_HUNT_LENS)):
+        assert site in literals, site
+    keys = {"commands", "test", "test_ref", "paths", "protected",
+            "standards", "repo", "path", *SEAT_PROMPT_FILES, "conformance"}
+    assert not [site for site in literals if site[1] in keys], "a key read as text"
+
+    # Which seats read what: the assembler that writes a literal, and
+    # only the seats whose prompt carries it.
+    readers = {
+        "assemble_implementer_prompt": {IMPL},
+        "assemble_reviewer_prompt": {REV},
+        "reviewer_seat_prompts": {REV},
+        "DEFECT_HUNT_LENS": {REV},
+        "assemble_verifier_prompt": {VER},
+        "SEVERITY_RUBRIC": {REV, VER},
+    }
+    assert {where for where, _ in literals} <= set(readers), "an assembler ASSEMBLERS does not list"
+    for where, literal in literals:
+        edited = f132.certified_hashes_with(where, literal)
+        moved_seats = {name for name in hashes if edited[name] != hashes[name]}
+        assert moved_seats == readers[where], (where, literal, moved_seats)
+    # The edit helper edits what it says and nothing else: a literal that
+    # is not there is refused, never silently "edited".
+    with pytest.raises(AssertionError, match="holds no string literal"):
+        f132.certified_hashes_with("assemble_grader_prompt", "- no such line")
+    # ... and its exclusions are the three that reach no seat, pinned on
+    # a module of the same shape: a docstring, a profile key (a `.get`
+    # argument and a subscript) and the text of a `raise` are left out;
+    # what a prompt is built from — a concatenation, an f-string's parts
+    # and a block an assembler ADDS — is in.
+    shaped = (
+        "BLOCK = 'block text'\n"
+        "FILE = 'file.md'\n"
+        "def assemble_implementer_prompt(profile=None):\n"
+        "    " + '"""' + "A docstring: no seat reads it." + '"""' + "\n"
+        "    if profile.get('commands')['test']:\n"
+        "        return f'- line {profile}' + '- tail ' + BLOCK\n"
+        "    return ''\n"
+        "def assemble_reviewer_prompt(profile=None):\n"
+        "    return ''\n"
+        "def reviewer_seat_prompts(profile=None, reviewers=2):\n"
+        "    return ['']\n"
+        "def assemble_verifier_prompt(profile=None):\n"
+        "    raise PromptError('raised text ' + 'reaches no seat')\n"
+        "def assemble_grader_prompt(profile=None):\n"
+        "    return ''\n")
+    assert sorted(f132.prompt_literals(shaped)) == sorted([
+        ("assemble_implementer_prompt", "- line "),
+        ("assemble_implementer_prompt", "- tail "),
+        ("BLOCK", "block text")])
+
+
+def test_a_prompt_edited_during_the_eval_leaves_a_report_no_record_names(
+        tmp_path, monkeypatch, capsys):
+    """Review round 2 (N1): ``factory eval`` hashes the seat prompts
+    BEFORE its first session and again after its last, and writes the
+    hashes a record cites only when the two agree. A seat prompt that
+    changed while the eval ran leaves a report that names no prompts:
+    the results are kept (they were paid for), the page and the command
+    say why, the command exits non-zero, and no prompt-eval record can
+    be made from that report — by its own reason, not by a missing
+    block's."""
+    import shutil
+
+    import factory.cli as cli
+    import factory.prompts as prompts_module
+    from factory.eval import EvalError, prompt_eval_record, render_report
+    from factory.prompts import SEAT_PROMPT_FILES, seat_prompt_hashes
+
+    # The prompts as this eval reads them: a COPY of the shipped
+    # directory, so the edit below cannot touch a committed file.
+    shipped_dir = prompts_module.PROMPTS_DIR
+    before_bytes = {name: (shipped_dir / name).read_bytes()
+                    for name in SEAT_PROMPT_FILES}
+    prompts_dir = tmp_path / "prompts"
+    shutil.copytree(shipped_dir, prompts_dir)
+    monkeypatch.setattr(prompts_module, "PROMPTS_DIR", prompts_dir)
+    unchanged = seat_prompt_hashes()
+
+    world = f125.World.build(tmp_path)
+    metered = f132.MeteredSeats(f125.Seats())
+    lock, seen, edited = threading.Lock(), {}, []
+
+    def seats(seat, prompt, run_dir, profile, **kwargs):
+        with lock:
+            first = not edited
+            if first:
+                edited.append(seat)
+                # One seat prompt changes while the eval runs — after the
+                # hashes were taken, before most sessions read it.
+                with (prompts_dir / VER).open("a", encoding="utf-8") as handle:
+                    handle.write("\nOne more line.\n")
+        return metered(seat, prompt, run_dir, profile, **kwargs)
+
+    def scripted(factory_root, out_path, *, reviewers, repeats,
+                 keep_fixture, config=None):
+        result = real(factory_root, out_path, reviewers=reviewers,
+                      repeats=repeats, keep_fixture=keep_fixture,
+                      session_runner=seats, command_runner=run_command,
+                      config=config)
+        seen["path"] = result["report_path"]
+        return result
+
+    real = cli.run_on_demand_eval
+    monkeypatch.setattr(cli, "run_on_demand_eval", scripted)
+    assert f132.eval_cli(["--factory-root", str(world.root),
+                          "--repeats", "1"]) == 2
+    out, err = capsys.readouterr()
+    assert edited, "no seat ran: the edit never happened"
+    report = json.loads(Path(seen["path"]).read_text())
+    # The report stands — every seed's result is in it — but names no
+    # prompts.
+    assert report["per_seed"] and report["repeats"] == 1, "the paid results were dropped"
+    assert "run" not in report["cases"]
+    refused = report["cases"]["run_refused"]
+    assert set(refused) == {"before", "after"}
+    assert refused["before"] == unchanged
+    assert set(refused["after"]) == set(SEAT_PROMPT_FILES)
+    assert [name for name in SEAT_PROMPT_FILES
+            if refused["after"][name] != unchanged[name]] == [VER]
+    # Said where the owner reads: the page, and the command.
+    assert "NO prompt hashes for this report" in out
+    assert "the eval ran (verifier.md), so no prompt-eval record" in out, out
+    assert "a seat prompt changed while the eval ran" in err
+    assert "re-run the eval" in err and "Traceback" not in err
+    assert "NO prompt hashes for this report" in render_report(report)
+    # No record can be made from it — refused for ITS reason, whichever
+    # side it is on.
+    other = f132.cost_pair([1.0] * 3, [1.0] * 3)[1]
+    for order in ((report, other), (other, report)):
+        with pytest.raises(EvalError, match="changed while its eval ran") as info:
+            prompt_eval_record(
+                *order, VER, before_source={"id": "a", "sha256": "1" * 64},
+                after_source={"id": "b", "sha256": "2" * 64})
+        assert "verifier.md" in str(info.value), info.value
+        assert "no record can be made from it" in str(info.value)
+    # The control: the same world, the prompt put back, no edit — the
+    # report names its prompts and the command succeeds
+    # (test_a_full_eval_names_its_run_and_prompts holds the block's shape).
+    shutil.copy2(shipped_dir / VER, prompts_dir / VER)
+    edited.append("already")
+    assert f132.eval_cli(["--factory-root", str(world.root),
+                          "--repeats", "1"]) == 0
+    capsys.readouterr()
+    clean = json.loads(Path(seen["path"]).read_text())
+    assert clean["cases"]["run"]["prompt_hashes"] == unchanged
+    assert "run_refused" not in clean["cases"]
+    # And nothing here touched a committed prompt.
+    assert {name: (shipped_dir / name).read_bytes()
+            for name in SEAT_PROMPT_FILES} == before_bytes
+
+
+def test_an_unknown_role_cost_stays_unknown():
+    """Review round 2 (N2): the per-role usage of a cheap-first replay
+    (``_merge_by_role``, every session of every pass counted once) reads
+    a cost no session reported as UNKNOWN — ``None`` — never as $0.00,
+    as the replay's own ``cost_usd`` does (F-110 B7). A role priced by
+    some sessions and not others is marked partial beside what they did
+    report."""
+    from factory.bench import _merge_by_role
+
+    def bucket(sessions: int, *, cost=0.0, cost_sessions=None) -> dict:
+        """One pass's bucket for a role, in the trace reader's shape
+        (``_trace_roles``): ``cost_usd`` 0.0 beside ``cost_sessions`` 0
+        when nothing reported a cost."""
+        return {"sessions": sessions, "turns": sessions,
+                "input_tokens": 100 * sessions, "output_tokens": 10 * sessions,
+                "cost_usd": cost,
+                "cost_sessions": sessions if cost_sessions is None else cost_sessions,
+                "models": ["glm-5.3"]}
+
+    def cost_of(merged: dict, role: str):
+        return merged[role].get("cost_usd"), merged[role].get("cost_partial", False)
+
+    priced = {"by_role": {"implementer": bucket(2, cost=6.0),
+                          "verifier": bucket(1, cost=0.5)}}
+    # A pass whose sessions of a role reported no cost is spend of an
+    # unknown size. Unknown alone: no figure at all, and no "partial" —
+    # nothing is known to be part of it. The sessions themselves count.
+    [merged] = _merge_by_role([{"by_role": {
+        "implementer": bucket(3, cost_sessions=0)}}]).values()
+    assert cost_of({"implementer": merged}, "implementer") == (None, False)
+    assert merged["sessions"] == 3 and merged["turns"] == 3
+    assert merged["input_tokens"] == 300
+    # Two such passes are still unknown — 0 + 0 is not a measurement.
+    merged = _merge_by_role([{"by_role": {"implementer": bucket(2, cost_sessions=0)}},
+                             {"by_role": {"implementer": bucket(1, cost_sessions=0)}}])
+    assert cost_of(merged, "implementer") == (None, False)
+    # Beside a pass that did report: what the priced pass reported, and
+    # marked partial — the sum is a lower bound, never the whole spend.
+    merged = _merge_by_role([priced, {"by_role": {
+        "implementer": bucket(3, cost_sessions=0)}}])
+    assert cost_of(merged, "implementer") == (6.0, True)
+    assert merged["implementer"]["sessions"] == 5
+    assert merged["implementer"]["cost_sessions"] == 2
+    # A role the unpriced pass never ran is untouched by it.
+    assert cost_of(merged, "verifier") == (0.5, False)
+    # Within ONE pass: some of a role's sessions priced, some not.
+    merged = _merge_by_role([{"by_role": {
+        "implementer": bucket(2, cost=3.0, cost_sessions=1)}}])
+    assert cost_of(merged, "implementer") == (3.0, True)
+    # Priced passes only: the sum, and no mark.
+    merged = _merge_by_role([priced, {"by_role": {
+        "implementer": bucket(1, cost=2.0)}}])
+    assert cost_of(merged, "implementer") == (8.0, False)
+    assert cost_of(merged, "verifier") == (0.5, False)
+    # A pass that ran no session of the role at all has no bucket for
+    # it: nothing to add, nothing unknown.
+    merged = _merge_by_role([priced, {"by_role": {"grader": bucket(1, cost=0.1)}},
+                             {"by_role": {}}])
+    assert cost_of(merged, "implementer") == (6.0, False)
+    assert cost_of(merged, "grader") == (0.1, False)
 
 
 # ------------------------------------------------------------------ AC-3 ---

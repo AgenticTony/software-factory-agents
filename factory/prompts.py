@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.resources
+import tempfile
 from pathlib import Path
 
 # F-51 (I-1): the seat prompts ship inside the package
@@ -148,18 +149,138 @@ def load_prompt(name: str) -> str:
         raise PromptError(f"seat prompt {path} cannot be read: {exc}") from exc
 
 
+#: F-132 AC-2: the standards files of the canary profile
+#: :func:`seat_prompt_texts` assembles over — two, so the join between a
+#: project's standards sections is certified too. Their content stands
+#: for what varies by project and is no part of any certified hash; the
+#: text the assembly puts AROUND it is.
+CANARY_STANDARDS = ("canary-a.md", "canary-b.md")
+_CANARY_STANDARD_TEXT = (
+    "A canary standard: the project's own standards text stands here. "
+    "It varies by project, so its content is no part of the certified "
+    "hash — the text the assembly puts around it is.\n")
+#: The canary profile's mechanics: every line the implementer's
+#: ``## This project`` section can carry.
+CANARY_MECHANICS = {
+    "commands": {"test": "canary test command",
+                 "test_ref": "canary one-test command"},
+    "paths": {"protected": ["canary/protected/**", "canary/other/*.md"]},
+}
+#: Joins a seat's distinct canary texts before :func:`seat_prompt_hashes`
+#: hashes them.
+CANARY_JOIN = "\n\n<< canary >>\n\n"
+
+
+def _seat_file(seat: str) -> str:
+    """The seat prompt FILE a seat's text is certified under: every
+    reviewer seat, whichever its lens, under ``reviewer.md``."""
+    if seat == "implementer":
+        return IMPLEMENTER_FILE
+    if seat == "verifier":
+        return VERIFIER_FILE
+    if seat == "grader":
+        return GRADER_FILE
+    return REVIEWER_FILE
+
+
+def _canary_profiles(root: Path) -> "list[dict]":
+    """The profiles the certified hash is assembled over, each exercising
+    one branch of the assembly: nothing per-project at all; and the
+    project's mechanics with two standards files under ``root``."""
+    return [
+        {},
+        {**CANARY_MECHANICS, "repo": {"path": str(root)},
+         "standards": list(CANARY_STANDARDS)},
+    ]
+
+
+def seat_prompt_texts() -> dict[str, list[str]]:
+    """Every distinct text a seat reads, per seat prompt file (F-132
+    AC-2): the seat's prompt as the REAL assemblers build it for each
+    canary profile (:func:`_canary_profiles`), first occurrence first.
+
+    This is what :func:`seat_prompt_hashes` certifies. Nothing here is
+    typed beside the canaries' own values, so a constant added to the
+    assembly — a heading, a bullet's wording, a block like
+    :data:`SEVERITY_RUBRIC` — is in these texts with no list to keep;
+    ``tests/test_f132.py`` holds that (every string literal in the
+    assembly code is in them).
+
+    Returns:
+        ``{file name: [text, …]}``, one entry per seat prompt file, in
+        :data:`SEAT_PROMPT_FILES` order.
+
+    Raises:
+        PromptError: If a prompt file is missing or unreadable, or the
+            canary standards cannot be written.
+    """
+    texts: "dict[str, list[str]]" = {name: [] for name in SEAT_PROMPT_FILES}
+    try:
+        with tempfile.TemporaryDirectory(prefix="factory-canary-") as tmp:
+            root = Path(tmp)
+            for name in CANARY_STANDARDS:
+                (root / name).write_text(_CANARY_STANDARD_TEXT,
+                                         encoding="utf-8")
+            for profile in _canary_profiles(root):
+                seats = assembled_seat_prompts(profile, reviewers=2)
+                for seat, text in seats.items():
+                    seen = texts[_seat_file(seat)]
+                    if text not in seen:
+                        seen.append(text)
+    except OSError as exc:
+        raise PromptError(
+            f"the canary standards cannot be written for the certified "
+            f"seat prompt hashes: {exc}") from exc
+    return texts
+
+
 def seat_prompt_hashes() -> dict[str, str]:
-    """The content hash of every seat prompt file as it ships
-    (:data:`SEAT_PROMPT_FILES`, in order) — the hash an eval report
-    records for the prompts it ran with, and the one the CI check
-    matches a non-regression record against (F-132 AC-2). The same
-    sha256 ``tests/test_f09.py`` pins per file.
+    """The hash every seat prompt is CERTIFIED at (F-132 AC-2): the
+    sha256 of the seat's SHARED system-prompt text — everything a seat
+    reads that does not vary by project or task — per seat prompt file
+    (:data:`SEAT_PROMPT_FILES`, in order).
+
+    An eval report records these for the prompts it ran with, and the CI
+    check matches a non-regression record against them. So the hash
+    covers what the assembly adds, not only the file: the severity
+    rubric every reviewer seat and the verifier read
+    (:data:`SEVERITY_RUBRIC`), the defect-hunt lens the hunt seat reads
+    (:data:`DEFECT_HUNT_LENS`), the statement a project without
+    standards gets, and the template each per-project section is written
+    in (``## This project``, ``## Project standards`` and its sections).
+    An edit to any of them changes a seat's system prompt, so it must
+    move the hash and demand its own compare. Each figure is the sha256
+    of the seat's distinct prompts as the real assemblers build them for
+    the canary profiles (:func:`seat_prompt_texts`) — so a constant added
+    to the assembly moves the hash with no list to keep:
+
+    * ``implementer.md``: the file, alone and with the mechanics section;
+    * ``reviewer.md``: the conformance seat's prompt and the hunt
+      seat's — the first plus the lens — each without standards and
+      with two standards files;
+    * ``verifier.md``: the file, the rubric, without standards and with
+      two standards files;
+    * ``grader.md``: the file.
+
+    A project's standards texts and mechanics are not part of it: they
+    vary by project, and the project's own approval judges them. The
+    hash of the file BYTES is a different figure — the one
+    ``tests/test_f09.py`` pins and the audit (AC-1) is recorded at.
+
+    The canaries and :data:`CANARY_JOIN` are part of the definition: a
+    change to either moves every certified hash, so it is made before
+    the first record exists or not at all.
 
     Returns:
         ``{file name: sha256 hex}``, one entry per seat prompt file.
+
+    Raises:
+        PromptError: If a prompt file is missing or unreadable, or the
+            canary standards cannot be written.
     """
-    return {name: prompt_hash(load_prompt(name))
-            for name in SEAT_PROMPT_FILES}
+    texts = seat_prompt_texts()
+    return {name: prompt_hash(CANARY_JOIN.join(seen))
+            for name, seen in texts.items()}
 
 
 def _repo_root(profile: dict) -> Path:

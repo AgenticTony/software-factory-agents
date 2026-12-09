@@ -430,7 +430,10 @@ def build_parser() -> argparse.ArgumentParser:
              "(F-132 AC-2). Written from these two reports and nothing "
              "typed: both report ids and content hashes ride on it. Takes "
              "the prompts `factory eval` runs; implementer.md is frozen "
-             "(no eval runs it) and is refused")
+             "(no eval runs it) and is refused. A no-regression record "
+             "is written only from a before prompt the ledger already "
+             "certifies: record the baseline first (two runs of the same "
+             "prompts), then each change")
     compare.add_argument(
         "--prompt-evals", default=str(PROMPT_EVALS_FILE), metavar="PATH",
         help="the prompt-evals ledger --record writes to (default: "
@@ -1349,6 +1352,18 @@ def _run_eval(args: argparse.Namespace) -> int:
         return 2
     print(result["rendered_path"].read_text(), end="")
     print(f"factory eval: report written to {result['report_path']}")
+    # F-132 (review round 2): the seat prompts were hashed before the
+    # first session and after the last. A prompt that moved in between
+    # leaves a report no seat read one text for — kept (it was paid
+    # for), but no prompt-eval record can be made from it.
+    refused = ((result.get("report") or {}).get("cases") or {}).get("run_refused")
+    if refused:
+        print(
+            "factory eval: a seat prompt changed while the eval ran — the "
+            "report names no prompts and no prompt-eval record can be "
+            "made from it (the page says so); re-run the eval",
+            file=sys.stderr)
+        return 2
     return 0
 
 
@@ -1408,9 +1423,10 @@ def _run_eval_compare(args: argparse.Namespace) -> int:
     on the ledger — built from the two reports, never typed.
 
     A report that cannot be read or carries no escape cases exits 2,
-    naming it. Every ``--record`` is built before any is written, so a
-    refused one leaves the ledger as it was. A refusal exits 2 with its
-    reason, never a traceback.
+    naming it. Every ``--record`` is built, and judged against the
+    ledger as it stands, before any is written, so a refused one leaves
+    the ledger as it was. A refusal exits 2 with its reason, never a
+    traceback.
     """
     from factory.eval import (
         EvalError,
@@ -1418,7 +1434,7 @@ def _run_eval_compare(args: argparse.Namespace) -> int:
         compare_reports,
         prompt_eval_record,
         read_eval_report,
-        record_prompt_eval,
+        record_prompt_evals,
         render_comparison,
     )
 
@@ -1456,8 +1472,11 @@ def _run_eval_compare(args: argparse.Namespace) -> int:
                        before_source=sources[0], after_source=sources[1],
                        owner_acceptance=acceptance)
                    for prompt_file in (args.record or [])]
-        for record in records:
-            record_prompt_eval(args.prompt_evals, record)
+        if records:
+            # F-132 (review round 2): the whole batch is judged against
+            # the ledger before anything is written — a baseline and its
+            # first cut stand or fall together.
+            record_prompt_evals(args.prompt_evals, records)
     except EvalError as exc:
         print(f"factory eval: {args.before} · {args.after}: {exc}",
               file=sys.stderr)
