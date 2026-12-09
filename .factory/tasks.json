@@ -4611,7 +4611,7 @@
         },
         {
           "id": "AC-4",
-          "text": "Guards land first and pass on the unsplit code. (a) Seam integrity: every `monkeypatch.setattr` in `tests/` that targets a factory module (by object or by dotted string) names an attribute that exists on that module AND that the module's own code reads (AST), so a patch left on a name's old home fails instead of silently patching nothing; a target the guard cannot resolve statically (a name held in a variable) fails it, closed, naming the file and line. (b) Fence coverage: every module holding code that was in `factory/orchestrator.py` at the F-55 base is matched by `.factory/project.yaml` `paths.protected` and by every `paths.risk` glob that matched `orchestrator.py`. (c) Golden runs: scripted end-to-end runs through the existing fixtures record the stored report, the trace, the fix list and the PR body, compared byte for byte with run ids, timestamps and temporary paths normalised. Together they exercise a pass, a fix round, a park, and each of the six functions F-53 froze at a ceiling (`run_once`, `run_verifier_fanout`, `_sweep_stale_prs`, `_recover_accept_leased`, `revalidate_pr_base`, `_record_publish_followup`), so the move of each is proven by a run that went through it.",
+          "text": "Guards land first and pass on the unsplit code. (a) Seam integrity: every `monkeypatch.setattr` in `tests/` that targets a factory module (by object or by dotted string) names an attribute that exists on that module AND that the module's own code reads (AST), so a patch left on a name's old home fails instead of silently patching nothing; a target the guard cannot resolve statically (a name held in a variable) fails it, closed, naming the file and line. (b) Fence coverage: every module holding code that was in `factory/orchestrator.py` at the F-55 base is matched by `.factory/project.yaml` `paths.protected` and by every `paths.risk` glob that matched `orchestrator.py`. (c) Golden runs: scripted end-to-end runs through the existing fixtures record the stored report, the trace, the fix list and the PR body, compared byte for byte with run ids, timestamps and temporary paths normalised. Together they exercise a pass, a fix round, a park, and each of the six functions F-53 froze at a ceiling (`run_once`, `run_verifier_fanout`, `_sweep_stale_prs`, `_recover_accept_leased`, `revalidate_pr_base`, `_record_publish_followup`), so the move of each is proven by a run that went through it. (d) The guards that compare the live tree with the F-55 base are scaffolding for the move: the golden runs and their recorded files, the before/after test-id comparison, the reach check against the base's AST inside (a), and the check that every function `factory/orchestrator.py` defined at the base is still defined. Once the S3 head has passed them, the last slice removes them from `tests/` and `paths.protected`, and the BOOTSTRAP entry records each one's last result at that head. The rest stays: (a)'s exists-and-is-read check, (b), AC-5's caps and pin list, and the check that no test the base ran is skipped or xfailed.",
           "check": {
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_4"
@@ -4619,7 +4619,7 @@
         },
         {
           "id": "AC-5",
-          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-54 gate-layer seam, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
+          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the F-54 gate-layer registry (`GATE_LAYERS`, `GateLayer`, `gate_layer_names` and their validation) and the stored-report helpers (`_store`, `_judged_tree`) move into `factory/pipeline/` with every test seam on them, because no module under `factory/pipeline/` imports `factory/orchestrator.py`, at module level or inside a function; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
           "check": {
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_5"
@@ -4679,7 +4679,7 @@
         },
         {
           "id": "S2a",
-          "text": "Move the accept recovery (`recover_accept_round`, `_recover_accept_leased`) and the spend, quota and attempt-record bookkeeping (`is_quota`, `attempt_record`, `_record_publish_followup`, …) into `factory/pipeline/`, every reference following.",
+          "text": "Move the F-54 gate-layer registry and the stored-report helpers (`GATE_LAYERS`, `gate_layer_names`, `_store`, `_judged_tree`, …), the accept recovery (`recover_accept_round`, `_recover_accept_leased`) and the spend, quota and attempt-record bookkeeping (`is_quota`, `attempt_record`, `_record_publish_followup`, …) into `factory/pipeline/`, every reference following.",
           "status": "todo",
           "acceptance_ids": [
             "AC-6",
@@ -4722,6 +4722,14 @@
             "AC-1",
             "AC-2",
             "AC-3"
+          ]
+        },
+        {
+          "id": "S4",
+          "text": "Retire the move's scaffolding (AC-4(d)) on the verified S3 head, before the push: the guards that compare with the F-55 base leave `tests/` and `paths.protected`, and the lasting guards stay.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-4"
           ]
         }
       ],
