@@ -432,8 +432,10 @@ def build_parser() -> argparse.ArgumentParser:
              "the prompts `factory eval` runs; implementer.md is frozen "
              "(no eval runs it) and is refused. A no-regression record "
              "is written only from a before prompt the ledger already "
-             "certifies: record the baseline first (two runs of the same "
-             "prompts), then each change")
+             "certifies: record the baseline first — two runs of the "
+             "prompts as they shipped — then each change against it. The "
+             "baseline is recorded once, at the hash the prompt shipped "
+             "with")
     compare.add_argument(
         "--prompt-evals", default=str(PROMPT_EVALS_FILE), metavar="PATH",
         help="the prompt-evals ledger --record writes to (default: "

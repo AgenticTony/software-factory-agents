@@ -3601,14 +3601,43 @@ def _same_compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
     return isinstance(second, Mapping) and key(first) == key(second)
 
 
+def _writer_roots(records: "Sequence[Mapping]") -> dict:
+    """Where the writer lets a baseline stand: at its own hash. The writer
+    is not given the protected root (``baseline_at`` lives in the contract
+    test), so it cannot tell a baseline of the shipped prompt from one of
+    an edit; the check can, and is the guard."""
+    return {record["prompt"]: record["after"]["hash"] for record in records
+            if record["verdict"] == "no regression"
+            and record["before"]["hash"] == record["after"]["hash"]}
+
+
 def _intake_faults(ledger: Mapping[str, Any],
                    incoming: "Sequence[Any]") -> list[str]:
     """Why a batch of records cannot be put on the ledger as it stands
-    (F-132 AC-2): each record must be one the ledger check accepts
-    (:func:`_record_faults`), and a no-regression record must be
-    anchored (:func:`_anchored`) once the WHOLE batch is on the ledger —
-    a baseline and the first cut recorded together stand, and the
-    records the batch replaces are not there to anchor anything.
+    (F-132 AC-2).
+
+    * Each record must be one the ledger check accepts
+      (:func:`_record_faults`).
+    * A cut (``before != after``) with verdict ``no regression`` must be
+      anchored once the WHOLE batch is on the ledger
+      (:func:`_anchored`) — a baseline and the first cut recorded
+      together stand, and the records the batch replaces are not there
+      to anchor anything.
+    * A baseline that would certify — ``before == after``, verdict ``no
+      regression`` — is recorded once per seat prompt (review round 3,
+      A5): refused for a prompt that already holds an anchored record,
+      and refused at any hash but the prompt's ``baseline_pending`` pin
+      while the pin stands. A same-prompt compare that failed is
+      evidence; it is recorded whatever its hash.
+
+    Each record is judged against records measured on ITS OWN stack: the
+    writer is given two reports and a ledger path, no project, so it
+    cannot name the profile's stack. For a record on the profile's stack
+    that is exactly the check's rule (a record on another stack anchors
+    nothing); for a record on another stack the check refuses the record
+    itself. The writer has no root and no frozen hash either: it catches
+    the honest path early, and :func:`prompt_eval_violations` is the
+    guard.
 
     Args:
         ledger: The ledger as it stands.
@@ -3624,18 +3653,47 @@ def _intake_faults(ledger: Mapping[str, Any],
             faults.append(f"record {index}: " + "; ".join(bad))
     if faults:
         return faults
-    old = [record for record in ledger.get("records") or []
-           if isinstance(record, Mapping) and not _record_faults(record)
-           and not any(_same_compare(record, new) for new in incoming)]
-    _, anchored = _anchored([*old, *incoming])
-    for record in incoming:
-        if record["verdict"] == "no regression" and id(record) not in anchored:
-            faults.append(
-                "the record is not anchored: its before prompt (hash "
-                f"{record['before']['hash']}) is certified by no "
-                "no-regression record on this ledger — record the baseline "
-                "first (two runs of the same prompts, before == after), "
-                "then the change")
+    pending = ledger.get("baseline_pending")
+    pins: dict = {}
+    if isinstance(pending, Mapping) and isinstance(pending.get("hashes"), Mapping):
+        pins = dict(pending["hashes"])
+    kept = [record for record in ledger.get("records") or []
+            if isinstance(record, Mapping) and not _record_faults(record)
+            and not any(_same_compare(record, new) for new in incoming)]
+    for stack in sorted({record["stack"]["name"] for record in incoming}):
+        old = [record for record in kept if record["stack"]["name"] == stack]
+        new = [record for record in incoming if record["stack"]["name"] == stack]
+        # What the ledger ALREADY certifies, with no help from the batch:
+        # the records that stand on their own anchor a cut, and a prompt
+        # that holds one takes no second baseline. (The same compare
+        # recorded again replaces its record and is not a second one.)
+        _, standing = _anchored(old, _writer_roots(old))
+        _, anchored = _anchored([*old, *new], _writer_roots([*old, *new]))
+        for record in new:
+            file = record["prompt"]
+            before = record["before"]["hash"]
+            after = record["after"]["hash"]
+            if before == after and record["verdict"] == "no regression":
+                # A baseline that would CERTIFY. A same-prompt compare
+                # that failed is evidence, recorded whatever its hash.
+                if file in pins and pins[file] != after:
+                    faults.append(
+                        f"the baseline record for {file} is at {after}, not "
+                        "at the hash its baseline_pending pin names ("
+                        f"{pins[file]}) — a baseline is recorded at the "
+                        "hash the prompt shipped with")
+                elif any(id(other) in standing and other["prompt"] == file
+                         for other in old):
+                    faults.append(
+                        f"{file} already holds a record anchored on its "
+                        "baseline — the baseline is recorded once")
+            elif record["verdict"] == "no regression" and id(record) not in anchored:
+                faults.append(
+                    "the record is not anchored: its before prompt (hash "
+                    f"{before}) is certified by no no-regression record on "
+                    "this ledger — record the baseline first (two runs of "
+                    "the prompts as they shipped, at the hash they shipped "
+                    "with), then the change against it")
     return faults
 
 
@@ -3650,11 +3708,16 @@ def record_prompt_evals(path: "Path | str",
     pass.
 
     The whole batch is judged against the ledger as it stands before
-    anything is written (:func:`_intake_faults`): a record the check
-    would refuse, or a no-regression record nothing on the ledger
-    anchors (review round 2 — the baseline is recorded first, then every
-    later change against a prompt that itself shipped measured), and NO
-    record of the batch lands.
+    anything is written (:func:`_intake_faults`), and NO record of it
+    lands when any is refused: a record the check would refuse; a cut
+    whose ``before`` prompt nothing on the ledger certifies (review
+    round 2 — the baseline is recorded first, then every change against
+    a prompt that itself shipped measured); a second baseline for a
+    prompt, and a baseline at any hash but the prompt's pin while the
+    pin stands (review round 3, A5). The writer is given none of the
+    check's protected literals — the root of each chain, the frozen
+    hash — so it catches the honest path early, and the check is the
+    guard.
 
     The ledger is written atomically (temp file, rename, the directory
     fsynced — :func:`factory.state.atomic_install`). The ledger's
@@ -3837,27 +3900,40 @@ def _record_faults(record: Any) -> list[str]:
     return faults
 
 
-def _anchored(sound: "Sequence[Mapping]") -> "tuple[set[tuple[str, str]], set[int]]":
-    """Which sound no-regression records stand on certified ground (F-132,
-    review round 2).
+def _off_root(record: Mapping[str, Any], roots: Mapping[str, str]) -> bool:
+    """Whether a well-formed record is a baseline (``before == after``)
+    standing anywhere but its file's root."""
+    return (record["before"]["hash"] == record["after"]["hash"]
+            and roots.get(record["prompt"]) != record["after"]["hash"])
 
-    A covering record's ``before`` hash must be a prompt the ledger has
-    already certified: the ``after`` hash of another anchored
-    no-regression record for the SAME file. The one exception is the
-    baseline record, where ``before == after`` — two runs of the same
-    prompts. So a cut is compared only against a prompt that itself
-    shipped measured: a record Z → H2 made against a weakened or
-    sabotaged "before" that never shipped certifies nothing, however
-    agreeing its numbers. Evaluated to a fixed point over the whole
-    ledger: a chain H1 → H2 → H3 is anchored by H1's baseline; a ring of
-    records with no baseline anchors none of them. Only the record's
-    own verdict anchors — a regression certifies no hash — and the
-    order the records sit in is no evidence either way (the writer
-    appends, and moves a re-recorded compare to the end), so it is not
-    read.
+
+def _anchored(sound: "Sequence[Mapping]",
+              roots: Mapping[str, str]) -> "tuple[set[tuple[str, str]], set[int]]":
+    """Which sound no-regression records stand on certified ground (F-132,
+    review rounds 2 and 3).
+
+    The ROOT of a seat prompt's chain is the certified hash it shipped
+    with (``roots``): a baseline record — ``before == after`` — anchors
+    only at that hash, and nowhere else. Every later record's ``before``
+    hash must then be the ``after`` hash of another anchored
+    no-regression record for the SAME file. So a cut is compared only
+    against a prompt that itself shipped measured — and a baseline of an
+    EDIT, taken against itself, certifies nothing: before round 3 a
+    baseline anchored at any hash, so two runs of a weakened prompt
+    with recall 0 on both sides read "no regression" and covered the
+    edit (A5). Evaluated to a fixed point over the records given: a
+    chain H1 → H2 → H3 is anchored by H1's baseline; a ring of records
+    with no baseline anchors none of them. Only the record's own verdict
+    anchors — a regression certifies no hash — and the order the records
+    sit in is no evidence either way, so it is not read.
 
     Args:
-        sound: The ledger's well-formed records on the measured stack.
+        sound: Well-formed records (the check: on the measured stack and
+            not off the root; the writer: whatever it can see).
+        roots: Per seat prompt file, the one hash a baseline may stand
+            at. The check takes them from the protected contract test;
+            the writer, which is not given them, from the records
+            themselves (:func:`_writer_roots`).
 
     Returns:
         ``(certified, anchored)`` — the ``(file, hash)`` pairs a record
@@ -3876,27 +3952,38 @@ def _anchored(sound: "Sequence[Mapping]") -> "tuple[set[tuple[str, str]], set[in
             file = record["prompt"]
             before = record["before"]["hash"]
             after = record["after"]["hash"]
-            if before == after or (file, before) in certified:
+            if before == after:
+                stands = roots.get(file) == after
+            else:
+                stands = (file, before) in certified
+            if stands:
                 anchored.add(id(record))
                 certified.add((file, after))
                 grew = True
     return certified, anchored
 
 
-def _sound_records(ledger: Mapping[str, Any],
-                   stack: Any) -> "tuple[list[str], list[dict]]":
-    """The ledger's SOUND records — well-formed, and measured on
-    ``stack`` — and the problems the others raise (F-132 AC-2).
+def _sound_records(ledger: Mapping[str, Any], stack: Any,
+                   roots: Mapping[str, str]) -> "tuple[list[str], list[dict]]":
+    """The ledger's SOUND records, and the problems the others raise
+    (F-132 AC-2).
 
-    A record on another stack is a problem and covers nothing: a prompt
-    change is measured on the model stack the project's profile uses —
-    ``factory eval`` resolves every seat from it — and a record naming
-    any other stack was measured elsewhere.
+    Sound: well-formed, measured on ``stack`` (the ``model_stack`` of the
+    profile the compared cases ran under — ``factory eval`` resolves
+    every seat from it, and a record naming any other stack was measured
+    elsewhere), and — review round 3 — not a baseline off the root. A
+    baseline record (``before == after``) at any hash but the one its
+    prompt shipped with is named and covers nothing: a baseline is
+    recorded once, at that hash, and moving the root is a reviewed change
+    to the protected contract test.
 
     Args:
         ledger: The ledger, as an object.
-        stack: The ``model_stack`` of the profile the compared cases
-            ran under.
+        stack: The profile's ``model_stack``, or anything else (then no
+            record is on it).
+        roots: Per measured seat prompt file, the certified hash it
+            shipped with (:func:`_root_problems`); a file with no root
+            has no sound baseline.
 
     Returns:
         ``(problems, sound)``.
@@ -3917,6 +4004,17 @@ def _sound_records(ledger: Mapping[str, Any],
                 f"{record['stack']['name']!r}, not this project's "
                 f"{stack!r} — a prompt change is measured on the model "
                 "stack the profile uses; it covers nothing")
+        elif _off_root(record, roots):
+            file = record["prompt"]
+            root = roots.get(file)
+            problems.append(
+                f"record {index} ({file}): a baseline record at "
+                f"{record['after']['hash']} is not at the root"
+                + (f" — {file} shipped at {root}" if root
+                   else f" — no root was given for {file}")
+                + "; a baseline is recorded once, at the hash the prompt "
+                "shipped with, and moving that root is a reviewed change "
+                "to the protected contract test; it covers nothing")
         else:
             sound.append(record)
     return problems, sound
@@ -3972,6 +4070,43 @@ def _pin_problems(ledger: Mapping[str, Any],
                 "a record — remove the pin: pending is owed only before "
                 "the first compare")
     return problems, dict(pins)
+
+
+def _root_problems(baseline_at: Any) -> "tuple[list[str], dict]":
+    """``(problems, roots)``: the ROOT of each measured seat prompt's chain
+    — the certified hash it shipped with — which ``baseline_at`` carries
+    from the protected contract test (review round 3, A5), never from the
+    ledger. The hash a chain starts from is the one thing that keeps an
+    edit from being certified against itself, so it lives where a session
+    cannot move it.
+
+    A root not given, or not a sha256, is a problem and leaves the file
+    with none: nothing then anchors for it (the check fails closed, as it
+    does for a frozen prompt), so a baseline on the ledger covers nothing
+    and the prompt reads unmeasured.
+
+    Args:
+        baseline_at: Per measured seat prompt file, the certified hash it
+            shipped with.
+
+    Returns:
+        ``(problems, roots)`` — ``roots`` only the well-formed ones.
+    """
+    problems: list[str] = []
+    roots: dict = {}
+    given = baseline_at if isinstance(baseline_at, Mapping) else {}
+    for name in SEAT_PROMPT_FILES:
+        if name in UNMEASURED_BY_EVAL:
+            continue
+        value = given.get(name)
+        if not isinstance(value, str) or not _SHA256.fullmatch(value):
+            problems.append(
+                f"no baseline root was given for {name}: the check needs "
+                "the certified hash it shipped with, from the protected "
+                "contract test")
+        else:
+            roots[name] = value
+    return problems, roots
 
 
 def _frozen_problems(frozen: Any, hashes: Mapping[str, str]) -> list[str]:
@@ -4063,7 +4198,8 @@ def _measured_problems(name: str, current: str, mine: "list[dict]",
             f"{name}: a no-regression record for {current} is not "
             f"anchored — its before hash {record['before']['hash']} is "
             "certified by no no-regression record on the ledger (a "
-            "baseline record has before == after); it covers nothing")
+            "baseline is recorded once, at the hash the prompt shipped "
+            "with); it covers nothing")
     if len(loose) < len(passing):
         return problems, False        # an anchored record covers the hash
     if not mine and pin == current:
@@ -4073,13 +4209,15 @@ def _measured_problems(name: str, current: str, mine: "list[dict]",
         "non-regression record covers this hash. Record one "
         f"`factory eval compare <before.json> <after.json> --record "
         f"{name}` on the profile's stack and with no --role, from "
-        "a before prompt the ledger already certifies (or the "
-        "baseline of the same prompts), and commit the ledger")
+        "a before prompt the ledger already certifies — the baseline is "
+        "recorded once, at the hash the prompt shipped with — and commit "
+        "the ledger")
     return problems, False
 
 
 def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
                            frozen: Mapping[str, str],
+                           baseline_at: Mapping[str, str],
                            stack: str) -> "tuple[list[str], list[str]]":
     """The CI check (F-132 AC-2): every seat prompt's CURRENT hash is
     either covered by an anchored recorded compare whose verdict is not a
@@ -4097,21 +4235,22 @@ def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
       and the missing measure. A record made for it is a malformed
       record, and a ledger pin for it is a problem
       (:func:`_pin_problems`);
-    * a measured file is covered by an anchored ``no regression`` record
-      whose ``after`` hash is the current one — unless a ``regression``
-      record covers the same hash, which blocks it whatever another
-      record says (:func:`_measured_problems`). Anchored
-      (:func:`_anchored`, review round 2): the record's ``before`` hash
-      is its own ``after`` hash (a baseline) or the certified ``after``
-      hash of another anchored record — a cut compared against a prompt
-      that never shipped measured covers nothing, and is named as a
-      problem;
+    * a measured file's chain starts at ITS shipped hash, ``baseline_at``
+      — a root the caller likewise takes from the protected contract
+      test (:func:`_root_problems`; review round 3, A5). A baseline
+      record (``before == after``) anchors only there; at any other hash
+      it is a problem and covers nothing (:func:`_sound_records`). A cut
+      anchors only on a certified hash (:func:`_anchored`) and covers the
+      file when its ``after`` hash is the current one — unless a
+      ``regression`` record covers the same hash, which blocks it
+      whatever another record says (:func:`_measured_problems`);
     * a measured file with no record at all whose hash equals its
       ``baseline_pending`` pin owes its baseline and is returned as
       pending — the pin covers that hash, never the file, so an edit
-      while it is pending fails;
+      while it is pending fails. The pin anchors nothing;
     * anything else is ``unmeasured``: a problem naming the file and the
-      hash. So is a file whose current hash was not given.
+      hash. So is a file whose current hash was not given, and one whose
+      root was not.
 
     Every record must have been measured on ``stack`` — the
     ``model_stack`` of the profile the compared cases ran under, the one
@@ -4121,6 +4260,12 @@ def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
     problem and covers nothing. One limit the ledger cannot lift: a
     compare that was never recorded leaves no trace in it, so only a
     RECORDED regression can block a hash.
+
+    The writer (:func:`record_prompt_evals`) refuses most of what this
+    check refuses, and is given none of the three protected literals: it
+    takes its roots from the records on the ledger and its stack from the
+    record it writes. THIS check is the guard; the writer's refusals only
+    stop the honest path early.
 
     Pending is one-way: a pin for a file that already holds a record, a
     pin for anything but a seat prompt file, or a pin that is not a
@@ -4136,6 +4281,9 @@ def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
         frozen: Per frozen file, the hash it shipped with. The caller
             takes it from the protected contract test
             (``tests/test_f132.py``), never from the ledger.
+        baseline_at: Per measured seat prompt file, the certified hash it
+            shipped with — the root of its chain. From the same
+            protected literal.
         stack: The ``model_stack`` of the profile the compared cases
             ran under.
 
@@ -4146,13 +4294,15 @@ def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
     """
     if not isinstance(ledger, Mapping):
         ledger = {}
-    problems, sound = _sound_records(ledger, stack)
+    found, roots = _root_problems(baseline_at)
+    problems, sound = _sound_records(ledger, stack, roots)
+    problems[0:0] = found
     problems += _frozen_problems(frozen, hashes)
     records = ledger["records"] if isinstance(ledger.get("records"), list) \
         else []
     found, pins = _pin_problems(ledger, records)
     problems += found
-    _, anchored = _anchored(sound)
+    _, anchored = _anchored(sound, roots)
     pending: list[str] = []
     for name in SEAT_PROMPT_FILES:
         if name in UNMEASURED_BY_EVAL:

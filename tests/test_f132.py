@@ -260,6 +260,20 @@ FROZEN = {IMPL: "4065ad09a63ef6f1be4ec886a403b8378b4c83ab6f6a819794f16cfe275889c
 VERDICTS = {"no regression", "regression", "no spread", "nothing to compare",
             "grader failed"}
 
+#: Review round 3 (A5): the ROOT of each measured seat prompt's chain —
+#: the certified hash it shipped with, as LITERALS of this protected file.
+#: A baseline record (before == after) anchors only there. Given any
+#: other rule, an honest path certified any edit: baseline the shipped
+#: prompt, edit it, run the eval twice on the edit and record that pair.
+#: The owner's paid baseline compares confirm these figures at the hash
+#: they name; nothing covers them automatically, and a pin stays the
+#: pending mechanism until then. Moving a root is a reviewed change here.
+BASELINE_AT = {
+    REV: "7019715eb2828f97c35c2713e8113893f4705fcffa22afb3cdae167ddfeee37a",
+    VER: "20ddcf2ff8face66f8bd9a9d289445443d0e1331de5191d11dffa59e08714250",
+    GRA: "7cbc258403307660f8872397003284e9560e1ec509cc3437ed63751e0e278770",
+}
+
 
 def _measure(before, after, spread) -> dict:
     return {"before": before, "after": after, "spread": spread}
@@ -639,7 +653,12 @@ def test_ac_2(tmp_path, capsys):
     shipped = {**f132.HASHES, IMPL: FROZEN[IMPL]}
     assert shipped[IMPL] != f132.HASHES[IMPL]
 
+    # Review round 3 (A5): the root of each scripted prompt's chain is the
+    # hash it ships with in this world — as BASELINE_AT is the real one.
+    roots = {name: f132.HASHES[name] for name in MEASURED}
+
     def violations(ledger, hashes=None, **kw):
+        kw.setdefault("baseline_at", roots)
         return prompt_eval_violations(
             ledger, shipped if hashes is None else hashes,
             frozen=FROZEN, stack=f132.STACK_NAME, **kw)
@@ -664,7 +683,8 @@ def test_ac_2(tmp_path, capsys):
     assert record_prompt_evals(path, [accepted]) == load_prompt_evals(path)
     ledger = load_prompt_evals(path)
     assert ledger["records"] == [accepted]
-    # `accepted` is the BASELINE record: two runs of the same prompts, so
+    # `accepted` is the BASELINE record: two runs of the prompt as it ships,
+    # at the hash it ships with, so
     # before == after (review round 2, A2: every later cut stands on it).
     assert accepted["before"]["hash"] == accepted["after"]["hash"] == \
         f132.HASHES[REV]
@@ -750,7 +770,8 @@ def test_ac_2(tmp_path, capsys):
     # fails closed when it cannot judge the frozen file.
     for hollow in ({}, None, "x", {IMPL: "no"}, {IMPL: None}, {GRA: "0" * 64}):
         problems, _ = prompt_eval_violations(
-            fresh, shipped, frozen=hollow, stack=f132.STACK_NAME)
+            fresh, shipped, frozen=hollow, stack=f132.STACK_NAME,
+            baseline_at=roots)
         assert any("no frozen hash was given" in line and IMPL in line
                    for line in problems), (hollow, problems)
     # ... as is a measured prompt whose current hash was not handed over:
@@ -899,8 +920,8 @@ def test_ac_2(tmp_path, capsys):
     bad_pin["baseline_pending"]["hashes"][REV] = "no"
     # (its own problem — and reviewer.md is no longer pending at a pin
     # that is not a hash, so it is unmeasured beside it.)
-    [shape] = [line for line in violations(bad_pin)[0] if "not a sha256" in line]
-    assert f"baseline_pending: the hash pinned for {REV} is not a sha256" == shape
+    shape = [line for line in violations(bad_pin)[0] if "not a sha256" in line]
+    assert shape == [f"baseline_pending: the hash pinned for {REV} is not a sha256"], shape
     assert len(violations(bad_pin)[0]) == 2, violations(bad_pin)[0]
 
     # A malformed ledger refuses, naming the shape.
@@ -926,8 +947,9 @@ def test_ac_2(tmp_path, capsys):
     with pytest.raises(EvalError, match="not anchored") as info:
         record_prompt_eval(bare, _copy(cut))
     assert f132.HASHES[REV] in str(info.value), info.value   # the before nothing certifies
-    assert ("record the baseline first (two runs of the same prompts, "
-            "before == after), then the change") in str(info.value), info.value
+    assert ("record the baseline first (two runs of the prompts as they "
+            "shipped, at the hash they shipped with), then the change "
+            "against it") in str(info.value), info.value
     assert load_prompt_evals(bare)["records"] == []
     # ... and the check refuses one written by hand: it covers nothing,
     # and the hash it names is unmeasured. (No pin can stand in for the
@@ -1049,6 +1071,162 @@ def test_ac_2(tmp_path, capsys):
     with pytest.raises(EvalError, match="no record was given"):
         record_prompt_evals(batch, [])
 
+    # ---- A5 (review round 3): the root of a chain is a protected literal --
+    # An HONEST path that certified any edit: baseline the shipped prompt,
+    # edit it, run the eval twice on the edit and record that pair — recall
+    # 0 on both sides, so "no regression" — and the edit, never compared
+    # with what shipped, was covered (a baseline anchored at ANY hash). A
+    # baseline now anchors only at the hash the prompt SHIPPED with: the
+    # root, a literal of this file (BASELINE_AT; `roots` is this scripted
+    # world's).
+    edit_hash = _sha("reviewer.md, weakened, then baselined against itself")
+    edit_pair = f132.cost_pair(
+        [1.0] * 3, [1.0] * 3, caught_before=[False] * 3,
+        caught_after=[False] * 3,
+        hashes=f132.other_hashes(**{REV: edit_hash}),
+        after_hashes=f132.other_hashes(**{REV: edit_hash}),
+        run_ids=("f132-edit-a", "f132-edit-b"))
+    self_base = record(edit_pair)
+    assert self_base["verdict"] == "no regression"
+    assert self_base["before"]["hash"] == self_base["after"]["hash"] == edit_hash
+    at_edit = {**shipped, REV: edit_hash}
+    honest = ledger_of(VER, GRA, records=[_copy(accepted)])
+
+    # (a) The check. Beside the honest baseline, written by hand, the
+    # edit's self-baseline is named and covers nothing: the edit stays
+    # unmeasured, and what shipped stays covered.
+    self_based = ledger_of(VER, GRA, records=[_copy(accepted), _copy(self_base)])
+    problems, pending = violations(self_based, at_edit)
+    assert len(problems) == 2, problems
+    off_root = [line for line in problems if "not at the root" in line]
+    assert len(off_root) == 1, problems
+    assert REV in off_root[0] and edit_hash in off_root[0], off_root[0]
+    assert f132.HASHES[REV] in off_root[0], off_root[0]
+    assert "recorded once" in off_root[0], off_root[0]
+    assert "reviewed change to the protected contract test" in off_root[0], off_root[0]
+    assert any("unmeasured" in line and edit_hash in line for line in problems), problems
+    assert pending == [VER, GRA], pending
+    # ... with the ledger's pin moved to the edit too: a pin is no root.
+    carried = _copy(self_based)
+    carried["baseline_pending"]["hashes"][REV] = edit_hash
+    problems, pending = violations(carried, at_edit)
+    assert len(problems) == 3, problems
+    assert any("still pins" in line for line in problems), problems
+    assert pending == [VER, GRA], pending
+    assert violations(honest) == ([], [VER, GRA])
+    # The chain rule itself, asked directly. On the honest path it is
+    # asked twice — a baseline off the root is named and set aside before
+    # the chain is computed, and it anchors nothing in the chain either —
+    # so each layer is killed on its own.
+    from factory.eval import _anchored
+
+    def anchored_at(records: list, at: dict) -> set:
+        return {record["after"]["hash"] for record in records
+                if id(record) in _anchored(records, at)[1]}
+
+    off_cut = _copy(cut)                       # a cut standing on the edit's baseline
+    off_cut["before"] = dict(off_cut["before"], hash=edit_hash)
+    assert anchored_at([accepted, cut, cut2], roots) == {
+        f132.HASHES[REV], cut_hash, cut2_hash}
+    # A baseline anchors only where the root says — at ANY other hash,
+    # its own included, it and everything on it stand on nothing.
+    assert anchored_at([self_base, off_cut], roots) == set()
+    assert anchored_at([self_base, off_cut], {**roots, REV: edit_hash}) == {
+        edit_hash, cut_hash}
+    # ... and a root that is not where the baseline stands anchors nothing.
+    assert anchored_at([accepted, cut, cut2], {**roots, REV: edit_hash}) == set()
+    # No root at all: only a cut that stands on another anchored record —
+    # there is none — so nothing anchors.
+    assert anchored_at([accepted, cut, cut2], {}) == set()
+    # No root, a malformed one, or one moved to the edit: a problem where
+    # it is missing, and nothing anchors — the honest baseline itself
+    # then covers nothing (fail closed, as for a frozen prompt).
+    moved = {**roots, REV: edit_hash}
+    for hollow in ({}, None, "x", {REV: "no"}, {VER: roots[VER], GRA: roots[GRA]}, moved):
+        problems, pending = prompt_eval_violations(
+            honest, shipped, frozen=FROZEN, baseline_at=hollow,
+            stack=f132.STACK_NAME)
+        expected = "not at the root" if hollow == moved else "no baseline root was given"
+        assert any(expected in line and REV in line for line in problems), (hollow, problems)
+        assert any("unmeasured" in line and REV in line for line in problems), (hollow, problems)
+        assert pending == [VER, GRA], (hollow, pending)
+
+    # (b) The writer stops the honest path early; the check is the guard.
+    once = tmp_path / "once.json"
+    once.write_text(json.dumps(ledger_of(VER, GRA)))
+    record_prompt_eval(once, _copy(accepted))          # the baseline, once
+    again = record(f132.cost_pair([1.0] * 3, [1.0] * 3,
+                                  run_ids=("f132-again-a", "f132-again-b")))
+    with pytest.raises(EvalError, match="recorded once") as info:
+        record_prompt_eval(once, _copy(again))
+    assert f"{REV} already holds a record anchored on its baseline" in str(info.value)
+    with pytest.raises(EvalError, match="recorded once"):
+        record_prompt_eval(once, _copy(self_base))     # the edit's self-baseline
+    assert len(load_prompt_evals(once)["records"]) == 1
+    # The SAME compare recorded again is the same baseline: an
+    # acceptance added to it is not a second one.
+    record_prompt_eval(once, _copy(regressed))
+    record_prompt_eval(once, _copy(accepted))
+    assert [r["verdict"] for r in load_prompt_evals(once)["records"]] == [
+        "no regression"]
+    # ... and before any baseline, while the pin stands, the writer takes
+    # a baseline only at the pin's hash.
+    pinned = tmp_path / "pinned.json"
+    pinned.write_text(json.dumps(ledger_of(REV, VER, GRA)))
+    with pytest.raises(EvalError, match="baseline_pending pin") as info:
+        record_prompt_eval(pinned, _copy(self_base))
+    assert edit_hash in str(info.value), info.value
+    assert f132.HASHES[REV] in str(info.value), info.value
+    assert load_prompt_evals(pinned)["records"] == []
+    record_prompt_eval(pinned, _copy(accepted))
+    # What the writer cannot see: with neither pin nor baseline on the
+    # ledger it has no root, so it writes a self-baseline — and the
+    # check refuses it.
+    unchecked = tmp_path / "unchecked.json"
+    unchecked.write_text(json.dumps(ledger_of(VER, GRA)))
+    record_prompt_eval(unchecked, _copy(self_base))
+    problems, pending = violations(load_prompt_evals(unchecked), at_edit)
+    assert any("not at the root" in line and edit_hash in line for line in problems), problems
+    assert pending == [VER, GRA], pending
+
+    # (c) Nothing tells an owner to baseline "the same prompts".
+    old_words = "(or the baseline of the same prompts)"
+    [unmeasured] = violations(fresh, edited)[0]
+    assert old_words not in unmeasured, unmeasured
+    assert ("the baseline is recorded once, at the hash the prompt shipped "
+            "with") in unmeasured, unmeasured
+    spec = (REPO / "VALIDATOR-SPEC.md").read_text()
+    assert old_words not in spec and "recorded once" in spec
+    assert old_words not in LEDGER.read_text()
+
+    # (d) The writer judges a record against records measured on ITS stack.
+    abroad = _copy(accepted)
+    abroad["stack"]["name"] = "another-stack"
+    stacked = tmp_path / "stacked.json"
+    stacked.write_text(json.dumps(ledger_of(VER, GRA, records=[abroad])))
+    with pytest.raises(EvalError, match="not anchored"):
+        record_prompt_eval(stacked, _copy(cut))
+    assert load_prompt_evals(stacked)["records"] == [abroad]
+
+    # By the CLI, the honest path: the baseline is recorded, then the
+    # edit's own pair is refused and nothing lands.
+    root_cli = tmp_path / "root-cli" / "prompt-evals.json"
+    root_cli.parent.mkdir()
+    files = {}
+    for label, pair in (("base", f132.cost_pair([1.0] * 3, [1.0] * 3)),
+                        ("edit", edit_pair)):
+        files[label] = [tmp_path / f"{label}-a.json", tmp_path / f"{label}-b.json"]
+        files[label][0].write_text(json.dumps(pair[0]))
+        files[label][1].write_text(json.dumps(pair[1]))
+    assert f132.eval_cli(["compare", *map(str, files["base"]), "--record", REV,
+                          "--prompt-evals", str(root_cli)]) == 0
+    assert f132.eval_cli(["compare", *map(str, files["edit"]), "--record", REV,
+                          "--prompt-evals", str(root_cli)]) == 2
+    err = capsys.readouterr().err
+    assert "recorded once" in err and REV in err, err
+    assert "Traceback" not in err, err
+    assert len(load_prompt_evals(root_cli)["records"]) == 1
+
     # ---- A3 (review round 2): measured on the profile's own stack ----
     # The check is handed the profile's `model_stack`. A record naming
     # any other stack — a pass or a regression — is a problem and covers
@@ -1080,7 +1258,7 @@ def test_ac_2(tmp_path, capsys):
     # No stack handed over: nothing can be judged, and nothing is.
     problems, pending = prompt_eval_violations(
         ledger_of(VER, GRA, records=[_copy(accepted)]), shipped,
-        frozen=FROZEN, stack=None)
+        frozen=FROZEN, baseline_at=roots, stack=None)
     assert any("measured on stack" in line for line in problems), problems
     assert pending == [VER, GRA]
 
@@ -1089,8 +1267,15 @@ def test_ac_2(tmp_path, capsys):
     hashes = seat_prompt_hashes()
     assert real["version"] == 1
     problems, pending = prompt_eval_violations(
-        real, hashes, frozen=FROZEN, stack=f132.STACK_NAME)
+        real, hashes, frozen=FROZEN, baseline_at=BASELINE_AT,
+        stack=f132.STACK_NAME)
     assert problems == [], problems
+    # The roots are three well-formed hashes, one per measured prompt. A
+    # root is the hash its prompt SHIPPED with: after a recorded cut the
+    # current hash moves past it and the root stays, so it is never
+    # compared with the current hash here.
+    assert set(BASELINE_AT) == set(MEASURED)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", value) for value in BASELINE_AT.values())
     # The frozen prompt owes nothing: never pending, never pinned, and at
     # the hash this file carries. A measured prompt owes its baseline
     # exactly while it is pinned at its current hash and holds no
@@ -1104,6 +1289,9 @@ def test_ac_2(tmp_path, capsys):
     for name in MEASURED:
         assert (name in pending) == (pins.get(name) == hashes[name]
                                      and name not in holds), name
+        # A prompt still waiting for its baseline is pinned at its root.
+        if name in pins and name not in holds:
+            assert pins[name] == BASELINE_AT[name], name
     if pending:
         warnings.warn(
             "F-132: baseline compare pending for "
@@ -1182,7 +1370,8 @@ def test_ac_2(tmp_path, capsys):
                           "--record", REV, "--prompt-evals", str(anchored)]) == 2
     err = capsys.readouterr().err
     assert "not anchored" in err and "record the baseline first (two runs of the " \
-        "same prompts, before == after), then the change" in err, err
+        "prompts as they shipped, at the hash they shipped with), then the " \
+        "change against it" in err, err
     assert "Traceback" not in err
     assert load_prompt_evals(anchored)["records"] == []
     assert len(load_prompt_evals(cli_ledger)["records"]) == count
@@ -1216,6 +1405,10 @@ def test_ac_2(tmp_path, capsys):
     assert "--record" in out and "--accept-cost" in out
     assert "--accepted-by" in out and "--prompt-evals" in out
     assert "frozen" in out and "implementer.md" in out
+    # (argparse re-wraps the help: compare it with its whitespace collapsed)
+    flat = " ".join(out.split())
+    assert "(or the baseline of the same prompts)" not in flat
+    assert "The baseline is recorded once, at the hash the prompt shipped with" in flat
 
     # ---- The frozen prompt cannot be recorded at all (amendment #232) --
     # No eval runs `implementer.md`, so no compare ever measured it: a

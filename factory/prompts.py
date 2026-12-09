@@ -268,8 +268,10 @@ def seat_prompt_hashes() -> dict[str, str]:
     ``tests/test_f09.py`` pins and the audit (AC-1) is recorded at.
 
     The canaries and :data:`CANARY_JOIN` are part of the definition: a
-    change to either moves every certified hash, so it is made before
-    the first record exists or not at all.
+    change to either moves every certified hash — and these figures are
+    the root of every seat prompt's chain and the frozen prompt's shipped
+    hash, both literals of ``tests/test_f132.py`` — so it is made only
+    in a reviewed change that moves those literals too.
 
     Returns:
         ``{file name: sha256 hex}``, one entry per seat prompt file.
