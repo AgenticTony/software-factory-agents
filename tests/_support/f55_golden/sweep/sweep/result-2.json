@@ -1,0 +1,19 @@
+{
+  "outcome": "idle",
+  "task_id": null,
+  "pr": null,
+  "escalation": null,
+  "reports": {},
+  "park_label": null,
+  "open_prs": [],
+  "unresolved_prs": [],
+  "ready_prs": [
+    "https://github.com/fixture/fixture/pull/1 against main@<SHA>"
+  ],
+  "not_ready_prs": [],
+  "unledgered": [],
+  "note": null,
+  "followup": null,
+  "merges_stamped": 0,
+  "reason": null
+}

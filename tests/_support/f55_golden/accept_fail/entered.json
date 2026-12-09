@@ -1,0 +1,8 @@
+{
+  "run_once": 0,
+  "run_verifier_fanout": 1,
+  "_sweep_stale_prs": 0,
+  "_recover_accept_leased": 1,
+  "revalidate_pr_base": 0,
+  "_record_publish_followup": 0
+}

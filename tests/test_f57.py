@@ -1305,33 +1305,12 @@ def test_f4_contract_change_on_live_task_demotes_both_paths(tmp_path):
             sink(record)
         return record.result or ""
 
-    monkeypatch_holder = _MonkeyPatch(importer_mod, "sdk_import_session",
-                                      fake_sdk)
-    monkeypatch_holder.set()
-    try:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(importer_mod, "sdk_import_session", fake_sdk)
         result_b = run_import(repo_b, factory_root=tmp_path / "fbroot",
                               confirm=lambda s: True)
-    finally:
-        monkeypatch_holder.unset()
     task_b = load_tasks(result_b.queue_path)["tasks"][0]
     assert task_b == task
-
-
-class _MonkeyPatch:
-    """A one-slot monkeypatch for module attributes (test-local; the
-    pytest monkeypatch fixture is function-scoped and these legs run
-    inside helper functions)."""
-
-    def __init__(self, module, name, value):
-        self.module, self.name, self.value = module, name, value
-        self.original = None
-
-    def set(self):
-        self.original = getattr(self.module, self.name)
-        setattr(self.module, self.name, self.value)
-
-    def unset(self):
-        setattr(self.module, self.name, self.original)
 
 
 def test_f4_acceptance_change_demotes_too(tmp_path):
@@ -1548,13 +1527,10 @@ def test_r2_1_done_is_flagged_never_reopened(tmp_path):
             sink(record)
         return record.result or ""
 
-    patch = _MonkeyPatch(importer_mod, "sdk_import_session", fake_sdk)
-    patch.set()
-    try:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(importer_mod, "sdk_import_session", fake_sdk)
         result_b = run_import(repo_b, factory_root=tmp_path / "fb",
                               confirm=lambda s: True)
-    finally:
-        patch.unset()
     assert load_tasks(result_b.queue_path)["tasks"][0] == task
 
 

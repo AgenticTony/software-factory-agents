@@ -636,6 +636,17 @@ paths:
     # record before enforce mode runs.
     - "tests/test_f128.py"
     - "tests/_support/f128.py"
+    # F-55: the orchestrator-split contract tests hold the guards that
+    # prove the split is a move — the seam-integrity pass, the fence
+    # check and the golden runs — so they are protected from the day
+    # they exist. The support module IS the guard logic, and the goldens
+    # and the base id list are the evidence it compares against: a
+    # session that could edit them could make a silent change pass.
+    - "tests/test_f55.py"
+    - "tests/_support/f55.py"
+    - "tests/_support/f55_golden/**"
+    - "tests/_support/f55_ids_base.txt"
+    - "tests/_support/f55_skips_base.txt"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

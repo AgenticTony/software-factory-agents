@@ -1,0 +1,80 @@
+{
+  "L0": {
+    "layer": "L0",
+    "verdict": "pass",
+    "findings": [],
+    "escalations": [],
+    "risk_flags_added": [],
+    "dependency_checks": [],
+    "commands": [
+      {
+        "name": "setup",
+        "command": "true",
+        "exit_code": 0,
+        "output": "",
+        "timed_out": false
+      },
+      {
+        "name": "test",
+        "command": "<PY> -m pytest -q -p no:cacheprovider",
+        "exit_code": 0,
+        "output": "..                                                                       [100%]\n2 passed in <DURATION>s\n",
+        "timed_out": false
+      }
+    ],
+    "preexisting_notes": [],
+    "sentinel_results": [
+      {
+        "name": "assertion_removed",
+        "kind": "builtin",
+        "verdict": "pass"
+      },
+      {
+        "name": "credential_added",
+        "kind": "builtin",
+        "verdict": "pass"
+      },
+      {
+        "name": "lint_suppression_added",
+        "kind": "builtin",
+        "verdict": "pass",
+        "detail": "no risk path touched"
+      },
+      {
+        "name": "runner_exit_forgery",
+        "kind": "builtin",
+        "verdict": "pass"
+      },
+      {
+        "name": "skip_marker_added",
+        "kind": "builtin",
+        "verdict": "pass"
+      }
+    ]
+  },
+  "L1": {
+    "layer": "L1",
+    "verdict": "pass",
+    "findings": [],
+    "commands": [
+      {
+        "name": "red:tests/test_feature.py::test_ac_1",
+        "command": "<PY> -m pytest -q tests/test_feature.py::test_ac_1",
+        "exit_code": 1,
+        "output": "F                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________________ test_ac_1 ___________________________________\n\n    def test_ac_1():\n>       assert answer() == 42\nE       assert 0 == 42\nE        +  where 0 = answer()\n\ntests/test_feature.py:5: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_feature.py::test_ac_1 - assert 0 == 42\n1 failed in <DURATION>s\n",
+        "timed_out": false
+      },
+      {
+        "name": "green:tests/test_feature.py::test_ac_1",
+        "command": "<PY> -m pytest -q tests/test_feature.py::test_ac_1",
+        "exit_code": 0,
+        "output": ".                                                                        [100%]\n1 passed in <DURATION>s\n",
+        "timed_out": false
+      }
+    ],
+    "red_reasons": {
+      "tests/test_feature.py::test_ac_1": "assertion"
+    }
+  },
+  "L2": null
+}

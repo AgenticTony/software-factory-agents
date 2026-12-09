@@ -393,16 +393,23 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
 
     fired: list[str] = []
     spies = {}
-    for name in ("review_prompt", "is_quota", "verifier_parallel",
-                 "outside_diff"):
-        real = getattr(orch, name)
+    def spy(name, real):
+        def wrapped(*args, **kwargs):
+            fired.append(name)
+            return real(*args, **kwargs)
 
-        def spy(*args, _real=real, _name=name, **kwargs):
-            fired.append(_name)
-            return _real(*args, **kwargs)
+        return wrapped
 
-        spies[name] = spy
-        monkeypatch.setattr(orch, name, spy)
+    # Four literal seams (a loop variable is a name the seam guard cannot
+    # resolve, and fails closed on).
+    spies["review_prompt"] = spy("review_prompt", orch.review_prompt)
+    monkeypatch.setattr(orch, "review_prompt", spies["review_prompt"])
+    spies["is_quota"] = spy("is_quota", orch.is_quota)
+    monkeypatch.setattr(orch, "is_quota", spies["is_quota"])
+    spies["verifier_parallel"] = spy("verifier_parallel", orch.verifier_parallel)
+    monkeypatch.setattr(orch, "verifier_parallel", spies["verifier_parallel"])
+    spies["outside_diff"] = spy("outside_diff", orch.outside_diff)
+    monkeypatch.setattr(orch, "outside_diff", spies["outside_diff"])
 
     seats = _ReviewSeats()
     report, _retries = eval_module.run_l2_review(

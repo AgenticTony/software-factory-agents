@@ -20,22 +20,21 @@ def _no_ambient_spend(monkeypatch):
     ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL is stripped from the test
     environment, so a future ungated real-session test fails to
     AUTHENTICATE instead of spending. F-59: the lookup lives in the ONE
-    resolver (factory.provider) — the guard stubs the resolver's seam
-    and the session delegate's, and strips the per-provider ambient
-    credential names (the Bedrock bearer token) with them. With
-    ``FACTORY_LIVE_TESTS=1`` the guard stands down (the owner opted in;
-    the f06 live halves then run on the real credential). Tests that
-    need their own shapes still monkeypatch on top, as before.
+    resolver (factory.provider) — the guard stubs the resolver's seam and
+    strips the per-provider ambient credential names (the Bedrock bearer
+    token) with them. (It used to stub ``factory.session._keychain_token``
+    too: a delegate nothing reads since F-59 — every reader goes through
+    the resolver — so that patch reached nothing. F-55's seam guard
+    flagged it.) With ``FACTORY_LIVE_TESTS=1`` the guard stands down (the
+    owner opted in; the f06 live halves then run on the real credential).
+    Tests that need their own shapes still monkeypatch on top, as before.
     """
     if os.environ.get("FACTORY_LIVE_TESTS") == "1":
         return
     import factory.provider as provider_module
-    import factory.session as session_module
 
     monkeypatch.setattr(provider_module, "_keychain_token",
                         lambda service: None)
-    monkeypatch.setattr(session_module, "_keychain_token",
-                        lambda service=None: None)
     for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                  "AWS_BEARER_TOKEN_BEDROCK"):
         monkeypatch.delenv(name, raising=False)
@@ -140,9 +139,59 @@ def _guard_nested_sandbox() -> None:
     if can_apply:
         return
 
+    global _NESTED_SANDBOX
+    _NESTED_SANDBOX = True
+
     def _nested_unavailable(*args, **kwargs):
         pytest.skip("nested seatbelt cannot apply a profile (INC-007)")
 
     sandbox_module.run_sandboxed = functools.wraps(
         sandbox_module.run_sandboxed
     )(_nested_unavailable)
+
+
+# F-55 AC-6: no test the base collected may be skipped or xfailed that a run
+# at the base ran. The static census (_support.f55.static_skips) sees marks
+# and direct calls; a skip raised from a helper, a fixture or a hook shows
+# only as an OUTCOME. So every skipped or xfailed node id of the run is
+# recorded, and when the run ends the xdist controller holds the base's own
+# tests among them against what the base left not run
+# (tests/_support/f55_skips_base.txt) and against the ids it collected
+# (tests/_support/f55_ids_base.txt). A test added since the base is not
+# judged: it may skip by its own declared condition.
+_OUTCOMES: set = set()
+_NESTED_SANDBOX = False
+
+
+def pytest_runtest_logreport(report) -> None:
+    from _support import f55
+
+    f55.note_outcome(_OUTCOMES, report)
+
+
+def pytest_collectreport(report) -> None:
+    from _support import f55
+
+    if report.outcome == "skipped":  # a module skipped at import
+        _OUTCOMES.add(f55.opaque_id(f"collect:{report.nodeid}"))
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    if getattr(session.config, "workerinput", None) is not None:
+        return  # an xdist worker sees only its own tests: the controller judges
+    if _NESTED_SANDBOX:
+        return  # inside the factory's sandbox the seatbelt tests skip by design (INC-007)
+    try:
+        from _support import f55
+
+        problems = f55.outcome_violations(_OUTCOMES)
+    except Exception as exc:  # noqa: BLE001 — a broken check fails the run, readably
+        problems = [f"the skip-outcome check itself failed: {type(exc).__name__}: {exc}"]
+    if not problems:
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_sep("=", "F-55: skipped or xfailed now; a run at the base ran them")
+        for line in problems:
+            reporter.write_line(line)
+    session.exitstatus = 1

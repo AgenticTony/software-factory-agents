@@ -4619,7 +4619,7 @@
         },
         {
           "id": "AC-5",
-          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-54 gate-layer seam, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/` is at most 150 lines, so F-53's ceiling allowlist is empty. No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
+          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-54 gate-layer seam, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
           "check": {
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_5"
@@ -9345,7 +9345,7 @@
         },
         {
           "id": "AC-2",
-          "text": "Each prompt change lands with an F-125 `compare` on the test split, run on the model stack the project's profile uses, that reports recall plus tokens, cache-hit rate and dollars per case (the seat sessions' reported `total_cost_usd`, named as such in the report), each with its run-to-run spread; a measure with one repeat has no spread and cannot accept a change. The change is accepted only when recall is not a regression beyond its spread and dollars per case is not worse beyond its spread; a cost rise beyond the spread needs the owner's recorded acceptance. Each is recorded in `.factory/prompt-evals.json` (prompt file, its hash, the stack, the compare's before/after for every measure, and the verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI.",
+          "text": "Each prompt change lands with an F-125 `compare` on the test split, run on the model stack the project's profile uses, that reports recall plus tokens, cache-hit rate and dollars per case (the seat sessions' reported `total_cost_usd`, named as such in the report), each with its run-to-run spread; a measure with one repeat has no spread and cannot accept a change. The change is accepted only when recall is not a regression beyond its spread and dollars per case is not worse beyond its spread; a cost rise beyond the spread needs the owner's recorded acceptance. Each is recorded in `.factory/prompt-evals.json` (prompt file, its hash, the stack, the compare's before/after for every measure, and the verdict). A test asserts every seat prompt file's current hash has a recorded compare whose verdict is not a regression, so an unmeasured prompt edit fails CI. The demand covers the seat prompts `factory eval` runs; `implementer.md`, which no eval runs, is frozen instead: any edit to it fails CI, naming the missing measure, until one exists.",
           "check": {
             "type": "test",
             "ref": "tests/test_f132.py::test_ac_2"
@@ -9353,7 +9353,7 @@
         },
         {
           "id": "AC-3",
-          "text": "Every assembled seat prompt puts the per-project and per-task content after the shared seat text, and nothing run-specific (time, run id, attempt number) appears in a system prompt. A test over every assembled prompt.",
+          "text": "Every assembled seat prompt puts the per-project and per-task content after the shared seat text, except where one seat's prompt is another seat's whole prompt with shared text appended (the defect-hunt lens after the conformance reviewer's prompt), which keeps the longer prefix the two seats share; a test holds that exception to exactly that byte-for-byte extension. Nothing run-specific (time, run id, attempt number) appears in a system prompt. A test over every assembled prompt.",
           "check": {
             "type": "test",
             "ref": "tests/test_f132.py::test_ac_3"

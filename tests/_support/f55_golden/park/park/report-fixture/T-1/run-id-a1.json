@@ -1,0 +1,139 @@
+{
+  "L0": {
+    "layer": "L0",
+    "verdict": "pass",
+    "findings": [],
+    "escalations": [],
+    "risk_flags_added": [],
+    "dependency_checks": [],
+    "commands": [
+      {
+        "name": "setup",
+        "command": "true",
+        "exit_code": 0,
+        "output": "",
+        "timed_out": false
+      },
+      {
+        "name": "test",
+        "command": "<PY> -m pytest -q -p no:cacheprovider",
+        "exit_code": 0,
+        "output": "..                                                                       [100%]\n2 passed in <DURATION>s\n",
+        "timed_out": false
+      }
+    ],
+    "preexisting_notes": [],
+    "sentinel_results": [
+      {
+        "name": "assertion_removed",
+        "kind": "builtin",
+        "verdict": "pass"
+      },
+      {
+        "name": "credential_added",
+        "kind": "builtin",
+        "verdict": "pass"
+      },
+      {
+        "name": "lint_suppression_added",
+        "kind": "builtin",
+        "verdict": "pass",
+        "detail": "no risk path touched"
+      },
+      {
+        "name": "runner_exit_forgery",
+        "kind": "builtin",
+        "verdict": "pass"
+      },
+      {
+        "name": "skip_marker_added",
+        "kind": "builtin",
+        "verdict": "pass"
+      }
+    ]
+  },
+  "L1": {
+    "layer": "L1",
+    "verdict": "pass",
+    "findings": [],
+    "commands": [
+      {
+        "name": "red:tests/test_feature.py::test_ac_1",
+        "command": "<PY> -m pytest -q tests/test_feature.py::test_ac_1",
+        "exit_code": 1,
+        "output": "F                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________________ test_ac_1 ___________________________________\n\n    def test_ac_1():\n>       assert answer() == 42\nE       assert 0 == 42\nE        +  where 0 = answer()\n\ntests/test_feature.py:5: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_feature.py::test_ac_1 - assert 0 == 42\n1 failed in <DURATION>s\n",
+        "timed_out": false
+      },
+      {
+        "name": "green:tests/test_feature.py::test_ac_1",
+        "command": "<PY> -m pytest -q tests/test_feature.py::test_ac_1",
+        "exit_code": 0,
+        "output": ".                                                                        [100%]\n1 passed in <DURATION>s\n",
+        "timed_out": false
+      }
+    ],
+    "red_reasons": {
+      "tests/test_feature.py::test_ac_1": "assertion"
+    }
+  },
+  "L2": {
+    "layer": "L2",
+    "verdict": "fail",
+    "findings": [
+      {
+        "id": "U-1",
+        "text": "the helper is misnamed",
+        "axis": "standards",
+        "severity": "major",
+        "file": "impl.py",
+        "line": null,
+        "key": "71597c89fd28f1e078abee72c38f9fb75b127d0675bfdf867159358cc3f20fc7",
+        "missed_earlier": null,
+        "state": "new",
+        "reported_by": [
+          1,
+          2
+        ],
+        "verifier_reason": "kept: the verifier session failed (vote JSON must be an object with a 'votes' list)",
+        "tag": "important",
+        "sibling_claim": false,
+        "sibling": false,
+        "rerate": null,
+        "rerate_reasons": [],
+        "checklist": []
+      },
+      {
+        "id": "U-2",
+        "text": "the magic number is unexplained",
+        "axis": "standards",
+        "severity": "major",
+        "file": "impl.py",
+        "line": null,
+        "key": "059a9e817764d6e0bfbaadd5a33af3008f614795641c20d71e0ea5766b953a8f",
+        "missed_earlier": null,
+        "state": "new",
+        "reported_by": [
+          1,
+          2
+        ],
+        "verifier_reason": "kept: the verifier session failed (vote JSON must be an object with a 'votes' list)",
+        "tag": "important",
+        "sibling_claim": false,
+        "sibling": false,
+        "rerate": null,
+        "rerate_reasons": [],
+        "checklist": []
+      }
+    ],
+    "commands": [],
+    "parse_error": null,
+    "declared": "fail",
+    "dropped": [],
+    "no_progress": false,
+    "no_progress_reason": null,
+    "verifier_dropped": [],
+    "verifier_error": "verifier session failure(s) — U-1: vote JSON must be an object with a 'votes' list; U-2: vote JSON must be an object with a 'votes' list",
+    "rerated": []
+  },
+  "judged_tree": "<SHA>"
+}

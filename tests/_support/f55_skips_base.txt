@@ -1,0 +1,24 @@
+# What real runs at the base left not run (skipped or xfailed): one opaque
+# test id per line under its [platform]. Every later run's outcomes are held
+# against its own platform's section; a platform with no section is held
+# against every id recorded here.
+#
+# [darwin]: the untouched tree at ca4350c, a full run with -n auto — 1845
+# passed, 2 skipped. The two are the F-06 live halves, which skip unless
+# FACTORY_LIVE_TESTS=1 is set explicitly (selected alone at a base export:
+# 2 skipped, 41 deselected).
+#
+# [linux]: the same tests, plus the two that skip on a Linux runner by their
+# own declared conditions — a macOS-only seatbelt test (skipif
+# sys.platform != "darwin") and a Flutter test with no SDK on the host. Run
+# on Ubuntu 24.04 under Python 3.13: the six tests whose source carries a
+# skip mark (the AST census of tests/ finds no other) and the two halves —
+# 4 skipped, 4 passed.
+[darwin]
+tests/test_f06.py::test_ac_3
+tests/test_f06.py::test_ac_4
+[linux]
+tests/test_f05.py::test_nested_suite_skips_instead_of_failing
+tests/test_f06.py::test_ac_3
+tests/test_f06.py::test_ac_4
+tests/test_f40.py::test_flutter_writes_reported_not_built

@@ -114,7 +114,7 @@ def _record(event: dict) -> dict:
 
 def test_ac_1(tmp_path: Path, monkeypatch):
     f126.install(monkeypatch)
-    gatemodes = _gatemodes()
+    import factory.gatemodes as gatemodes
     from factory.gates import Finding
 
     # One registry, every observable rule by id, each described.
@@ -256,7 +256,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
 
 def test_ac_2(tmp_path: Path, monkeypatch):
     f126.install(monkeypatch)
-    gatemodes = _gatemodes()
+    import factory.gatemodes as gatemodes
 
     # The table holds a fixture for EVERY registered rule — and the check
     # itself is proven on a rule that has none.
@@ -565,7 +565,7 @@ def test_a_scan_answers_under_its_own_id(monkeypatch):
     """A rule's refusal carries the rule's id: a scan that returns a
     finding under another id is refused, never merged into the findings
     nor recorded as the rule's own."""
-    rules = _gatemodes()
+    import factory.gatemodes as rules
     f126.install(monkeypatch)
     from factory.gates import Finding
 

@@ -541,7 +541,13 @@ def test_ac_3(tmp_path: Path, monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "run_loop", lambda *a, **kw: LoopResult(
         "queue_empty", list(parked), parked=list(parked)))
-    monkeypatch.setattr("factory.mergeorder.gh_pr_state", no_gh)
+    # The name's readers: approve.py and orchestrator.py each bind it by
+    # their own from-import, so a patch on factory.mergeorder never reached
+    # either — this tripwire was dead until F-55's seam guard (the loop
+    # line formats the results and calls none of them).
+    import factory.approve as approve_mod
+    monkeypatch.setattr(approve_mod, "gh_pr_state", no_gh)
+    monkeypatch.setattr(orch, "gh_pr_state", no_gh)
     capsys.readouterr()
     code = cli.main(["loop", "--queue", str(p.env.queue_path),
                      "--factory-root", str(p.env.root)])

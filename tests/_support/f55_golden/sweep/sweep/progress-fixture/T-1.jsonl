@@ -1,0 +1,2 @@
+{"attempt": 1, "findings": [], "n": 1, "outcome": "pass", "pr": "https://github.com/fixture/fixture/pull/1", "prev": "0000000000000000000000000000000000000000000000000000000000000000", "run_id": "<RUN-ID>"}
+{"n": 2, "note": "stale-base re-validation: L0+L1 pass on factory/t-1-<RUN-ID> merged onto main@<SHA> (<RUN-ID>-revalidate.json)", "outcome": "pass", "prev": "<CHAIN>", "run_id": "<RUN-ID>"}

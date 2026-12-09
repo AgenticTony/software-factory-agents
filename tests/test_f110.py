@@ -83,12 +83,16 @@ def _no_peak_window(monkeypatch):
     import factory.bench as bench_module
     import factory.cli as cli_module
 
-    for module in (bench_module, cli_module):
-        real = module.load_config
-        monkeypatch.setattr(
-            module, "load_config",
-            lambda path, _real=real: dataclasses.replace(
-                _real(path), peak_window=None))
+    # One literal seam per module (F-55's seam guard fails closed on a
+    # target held in a loop variable).
+    monkeypatch.setattr(
+        bench_module, "load_config",
+        lambda path, _real=bench_module.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
+    monkeypatch.setattr(
+        cli_module, "load_config",
+        lambda path, _real=cli_module.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
 
 
 def _git(repo: Path, *args: str) -> str:

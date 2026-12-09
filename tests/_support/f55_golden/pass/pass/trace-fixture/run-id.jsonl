@@ -1,0 +1,29 @@
+{"type": "phase_start", "phase": "setup", "seq": 1, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_end", "phase": "setup", "seq": 2, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_start", "phase": "implementer", "seq": 3, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "session_end", "seat": "implementer", "status": "completed", "reason": null, "api_status": null, "tokens": {"input_tokens": 120, "output_tokens": 40}, "cost_usd": null, "turns": 3, "model": "stub-model", "duration_ms": null, "role": null, "stack": null, "requested_model": null, "sandbox_bypass_denials": 0, "egress_denials": 0, "seq": 4, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_end", "phase": "implementer", "tokens": {"input_tokens": 120, "output_tokens": 40}, "seq": 5, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_start", "phase": "L0", "seq": 6, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "setup", "ok": true, "note": "setup: `true` -> exit 0", "seq": 7, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "test", "ok": true, "note": "test: `<PY> -m pytest -q -p no:cacheprovider` -> exit 0; output tail: ..                                                                       [100%]\n2 passed in <DURATION>s", "seq": 8, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "sentinel:assertion_removed", "ok": true, "note": "sentinel assertion_removed (builtin): pass", "seq": 9, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "sentinel:credential_added", "ok": true, "note": "sentinel credential_added (builtin): pass", "seq": 10, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "sentinel:lint_suppression_added", "ok": true, "note": "sentinel lint_suppression_added (builtin): pass — no risk path touched", "seq": 11, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "sentinel:runner_exit_forgery", "ok": true, "note": "sentinel runner_exit_forgery (builtin): pass", "seq": 12, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "sentinel:skip_marker_added", "ok": true, "note": "sentinel skip_marker_added (builtin): pass", "seq": 13, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "diff_policy", "ok": true, "note": "diff base...head: protected paths, test deletions, baseline", "seq": 14, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L0", "item": "commit_messages", "ok": true, "note": "commit messages merge-base..head: AI attribution", "seq": 15, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_end", "phase": "L0", "seq": 16, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_start", "phase": "L1", "seq": 17, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L1", "item": "red:tests/test_feature.py::test_ac_1", "ok": true, "note": "tests/test_feature.py::test_ac_1 on the merge-base with only the diff's test files: exit 1 (red reason: assertion)", "seq": 18, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L1", "item": "green:tests/test_feature.py::test_ac_1", "ok": true, "note": "tests/test_feature.py::test_ac_1 with the full diff applied: exit 0", "seq": 19, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_end", "phase": "L1", "seq": 20, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_start", "phase": "L2", "seq": 21, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "session_end", "seat": "reviewer", "status": "completed", "reason": null, "api_status": null, "tokens": {"input_tokens": 60, "output_tokens": 10}, "cost_usd": null, "turns": 1, "model": "stub-model", "duration_ms": null, "role": null, "stack": null, "requested_model": null, "sandbox_bypass_denials": 0, "egress_denials": 0, "seq": 22, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "session_end", "seat": "reviewer", "status": "completed", "reason": null, "api_status": null, "tokens": {"input_tokens": 60, "output_tokens": 10}, "cost_usd": null, "turns": 1, "model": "stub-model", "duration_ms": null, "role": null, "stack": null, "requested_model": null, "sandbox_bypass_denials": 0, "egress_denials": 0, "seq": 23, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "gate_check", "layer": "L2", "item": "verdict", "ok": true, "note": "reviewer verdict pass", "seq": 24, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_end", "phase": "L2", "tokens": {"input_tokens": 120, "output_tokens": 20}, "seq": 25, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_start", "phase": "publish", "seq": 26, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "ci_settled", "sha": "<SHA>", "outcome": "green", "detail": "first wait: success", "polls": 1, "seq": 27, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "phase_end", "phase": "publish", "seq": 28, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}
+{"type": "run_end", "outcome": "published", "seq": 29, "ts": "<TS>", "run_id": "<RUN-ID>", "task_id": "T-1", "attempt": 1}

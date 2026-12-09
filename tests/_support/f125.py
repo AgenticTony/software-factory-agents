@@ -852,10 +852,6 @@ class CaptureEntry:
             "factory.provider._keychain_token",
             lambda service: self.token if service.startswith("factory-")
             else None)
-        monkeypatch.setattr(
-            session_module, "_keychain_token",
-            lambda service=None: self.token if service.startswith("factory-")
-            else None)
 
         def fake_entry(cmd, run_dir, settings_path, **kwargs):
             spec = json.loads(Path(cmd[-1]).read_text())

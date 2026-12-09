@@ -1,0 +1,1070 @@
+"""F-55 — Module hygiene and the orchestrator split.
+
+Contract rule (CLAUDE.md): an acceptance ref ``tests/test_f55.py::test_ac_N``
+means a test function with exactly that name.
+
+Seven acceptance criteria (``.factory/tasks.json`` F-55):
+
+- AC-4 the guards, first and green on the unsplit code: seam integrity
+  (a), fence coverage (b), golden end-to-end runs through each of the six
+  functions F-53 froze (c);
+- AC-5 the split: ``orchestrator.py`` keeps the run state, the F-54 seam,
+  the F-53 phase drivers and the entry points under 3,000 lines; the moved
+  code under ``factory/pipeline/``, each module under 1,600; no function
+  in the split over 150 lines, so F-53's allowlist ends empty; no
+  re-exports, no behaviour change;
+- AC-6 every reference follows the code: importers, seams, the tests that
+  read source, the goldens, and the collected test ids — none skipped or
+  xfailed that a run at the base ran;
+- AC-7 current docs name each new home, history stays byte-identical,
+  ``factory/pipeline/**`` is fenced;
+- AC-1..3 (slice S3, on the split code): the misplaced primitives, the
+  ``contract``/``toolkit`` cycle, one git wrapper.
+
+The guards and their evidence live in ``tests/_support/f55.py``; the
+goldens in ``tests/_support/f55_golden/`` were recorded on the unsplit
+code at ca4350c.
+"""
+
+import concurrent.futures
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import yaml
+from _support import f55
+
+# --------------------------------------------------------------------------
+# AC-4: the guards
+# --------------------------------------------------------------------------
+
+#: A module the tests plant: it binds a name and never reads it.
+PLANTED_LIBRARY = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    return []
+'''
+
+#: The same name read through a PARAMETER that carries the module's own
+#: name. Sharing the text is all it does: it is no import binding, so it
+#: is not a read of the module.
+PLANTED_PARAMETER_READER = '''
+def report(planted_library, root):
+    return planted_library.recorded_repos(root)
+'''
+
+#: The real shape: the reader imports the module; the attribute load is a
+#: call-time read of the module's global.
+PLANTED_IMPORT_READER = '''
+from factory import planted_library as approvals
+
+
+def report(root):
+    return approvals.recorded_repos(root)
+'''
+
+#: A function-local import is as good a binding as a module-level one.
+PLANTED_LOCAL_IMPORT_READER = '''
+def report(root):
+    import factory.planted_library as approvals
+
+    return approvals.recorded_repos(root)
+'''
+
+#: Text that only LOOKS like a read: a docstring, a comment, a string and
+#: a store. None is a Load of the module's global.
+PLANTED_TEXT_ONLY_READER = '''
+from factory import planted_library as approvals
+
+
+def report(root):
+    """approvals.recorded_repos(root) belongs in a docstring."""
+    # approvals.recorded_repos(root) in a comment reads nothing
+    text = "approvals.recorded_repos"
+    approvals.recorded_repos = report
+    return text
+'''
+
+PLANTED_SEAM = (
+    'def test_planted(monkeypatch):\n'
+    '    monkeypatch.setattr("factory.planted_library.recorded_repos",\n'
+    '                        lambda factory_root=None: [])\n'
+)
+
+PLANTED_PARAMETER_SEAM = (
+    'def test_planted(approvals, monkeypatch):\n'
+    '    monkeypatch.setattr(approvals, "recorded_repos", lambda factory_root=None: [])\n'
+)
+
+#: A literal, resolvable target whose NAME is held in a variable: fails
+#: closed exactly like a variable-held target.
+PLANTED_VARIABLE_NAME_SEAM = (
+    'def test_planted(monkeypatch):\n'
+    '    import factory.planted_library as target\n'
+    '\n'
+    '    name = "recorded_repos"\n'
+    '    monkeypatch.setattr(target, name, lambda factory_root=None: [])\n'
+)
+
+#: A module imported at module level and then REASSIGNED there: which one
+#: the seam patches cannot be said — unresolved, not "the import".
+PLANTED_REASSIGNED_SEAM = (
+    'import factory.planted_library as target\n'
+    'target = something_else()\n'
+    '\n'
+    '\n'
+    'def test_planted(monkeypatch):\n'
+    '    monkeypatch.setattr(target, "recorded_repos", lambda factory_root=None: [])\n'
+)
+
+PLANTED_CONTEXT_SEAM = (
+    'import pytest\n'
+    '\n'
+    '\n'
+    'def test_planted():\n'
+    '    with pytest.MonkeyPatch.context() as mp:\n'
+    '        mp.setattr("factory.planted_library.recorded_repos",\n'
+    '                   lambda factory_root=None: [])\n'
+    '\n'
+    '    pytest.MonkeyPatch().setattr("factory.planted_library.recorded_repos",\n'
+    '                                 lambda factory_root=None: [])\n'
+)
+
+
+#: A1 (review, round 1): at the base both functions read ``N`` in
+#: orchestrator.py.
+PLANTED_BASE_ORCHESTRATOR = '''
+def N():
+    return 1
+
+
+def caller():
+    return N()
+
+
+def moved():
+    return N()
+'''
+
+#: Now orchestrator imports N from a planted pipeline module and still
+#: calls it — a seam on orchestrator.N reads live — while ``moved`` lives
+#: in that module and reads N through ITS global, which the seam never touches.
+PLANTED_MOVED = {
+    "factory.orchestrator": "from factory.pipeline_planted import N\n\n\n"
+                            "def caller():\n    return N()\n",
+    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
+                                "def moved():\n    return N()\n",
+}
+
+#: Every reader moved together: a seam on the new home reaches them all.
+PLANTED_MOVED_TOGETHER = {
+    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
+                                "def caller():\n    return N()\n\n\n"
+                                "def moved():\n    return N()\n",
+}
+
+PLANTED_SEAM_ON_ORCH = (
+    "import factory.orchestrator as orch\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(orch, "N", lambda: 2)\n'
+)
+
+PLANTED_SEAM_ON_PIPE = (
+    "import factory.pipeline_planted as pipe\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(pipe, "N", lambda: 2)\n'
+)
+
+#: A reader split into helpers WHERE IT LIVES still reaches the name
+#: through them; a helper that moved to another module does not.
+PLANTED_SPLIT_AT_HOME = {
+    "factory.orchestrator": "def N():\n    return 1\n\n\n"
+                            "def caller():\n    return _helper()\n\n\n"
+                            "def _helper():\n    return N()\n",
+}
+PLANTED_SPLIT_AWAY = {
+    "factory.orchestrator": "from factory.pipeline_planted import _helper, N\n\n\n"
+                            "def caller():\n    return _helper()\n\n\n"
+                            "def stay():\n    return N()\n",
+    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
+                                "def _helper():\n    return N()\n",
+}
+
+#: B2 (review, round 1): a parameter, a local and a function-local import
+#: share the patched name. None is a read of the module global.
+PLANTED_SHADOWING_LIBRARY = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    return [_parameter(1), _local(2)]
+
+
+def _parameter(recorded_repos):
+    recorded_repos()
+
+
+def _local(x):
+    recorded_repos = x
+    return recorded_repos
+
+
+def _imported():
+    from pathlib import Path as recorded_repos
+
+    return recorded_repos
+'''
+
+#: The genuine read: the patched name is loaded as the module global.
+PLANTED_READING_LIBRARY = '''
+def recorded_repos(factory_root=None):
+    """Every repo the ledger records."""
+    return _reader()
+
+
+def _reader():
+    return recorded_repos()
+'''
+
+
+def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
+             modules: dict | None = None, base: dict | None = None,
+             probe_only: bool = False) -> list:
+    """The violations for a planted test file. ``modules`` replaces the
+    planted world's modules whole (a moved orchestrator and a pipeline
+    module); ``base`` is what a planted module looked like at the base.
+    ``probe_only`` keeps the probe file's own lines: a stubbed real module
+    makes every real seam on it name a missing attribute, which is noise."""
+    world = {"factory.planted_library": library}
+    world.update({f"factory.planted_reader_{n}": reader
+                  for n, reader in enumerate(readers, start=1)})
+    world.update(modules or {})
+    found = f55.seam_violations(
+        planted_tests={"tests/_planted_f55.py": test_source},
+        planted_modules=world, planted_base=base)
+    return [line for line in found if line.startswith("tests/_planted_f55.py:")] \
+        if probe_only else found
+
+
+def test_ac_4(monkeypatch):
+    """AC-4: the guards pass on the unsplit code and fail on each mistake
+    a move makes.
+
+    (a) Seam integrity: every ``monkeypatch.setattr`` in ``tests/`` whose
+    target is a factory module names an attribute that exists there and is
+    read at call time through that module; a target the guard cannot
+    resolve fails closed, naming file:line. "Read" is the recorded reading
+    (BOOTSTRAP §F-55): the module's own code loads it, or another factory
+    module loads it as the module's attribute through that reader's own
+    import binding.
+    (b) Fence coverage: every module holding the orchestrator's code is
+    matched by ``paths.protected`` and by each risk glob that matched
+    ``orchestrator.py`` — read from the profile AT THE BASE and from the
+    live one.
+    (c) Golden runs: recorded on the unsplit code, byte-identical since,
+    and together entered each of the six frozen functions.
+    """
+    # ---- (a) every real seam is live or out of scope --------------------
+    report = f55.seam_report()
+    dead = [seam.render() for seam in report if seam.status == f55.DEAD]
+    assert not dead, "dead or unresolvable test seams:\n" + "\n".join(dead)
+    # The reading's first side: the shared-read seam is LIVE. doctor.py,
+    # lifecycle.py and escapes.py read `approvals.recorded_repos` at call
+    # time through their own import of the module.
+    shared = [seam for seam in report if seam.target == "factory.approvals"
+              and seam.name == "recorded_repos"]
+    assert len(shared) == 1, shared
+    assert shared[0].status == f55.LIVE, shared[0].render()
+    # The reading's other side: text is not a read.
+    assert _planted(PLANTED_SEAM) == [
+        "tests/_planted_f55.py:2: violation factory.planted_library.recorded_repos: "
+        "`factory.planted_library` binds `recorded_repos` but nothing reads it "
+        "through that module"], "a name nobody reads must be flagged"
+    same = ("tests/_planted_f55.py:2: violation factory.planted_library.recorded_repos: "
+            "`factory.planted_library` binds `recorded_repos` but nothing reads it "
+            "through that module")
+    assert _planted(PLANTED_SEAM, PLANTED_PARAMETER_READER) == [same], (
+        "a parameter that merely shares the alias's text must not count as a read")
+    assert _planted(PLANTED_SEAM, PLANTED_TEXT_ONLY_READER) == [same], (
+        "a docstring, a comment, a string or a store is not a read")
+    # ...and the positive controls pass.
+    assert _planted(PLANTED_SEAM, PLANTED_IMPORT_READER) == []
+    assert _planted(PLANTED_SEAM, PLANTED_LOCAL_IMPORT_READER) == []
+    # Fail closed, naming file:line: a variable-held target...
+    assert _planted(PLANTED_PARAMETER_SEAM) == [
+        "tests/_planted_f55.py:2: violation .: unresolvable target: `approvals` is a "
+        "local variable (a parameter or a reassigned name), not an import"]
+    # A resolvable target whose NAME is held in a variable fails closed too.
+    assert _planted(PLANTED_VARIABLE_NAME_SEAM) == [
+        "tests/_planted_f55.py:5: violation factory.planted_library.: unresolvable: "
+        "the patched name is held in a variable (Name)"]
+    # Imported and then reassigned in one scope: either could be meant.
+    assert _planted(PLANTED_REASSIGNED_SEAM) == [
+        "tests/_planted_f55.py:6: violation .: unresolvable target: `target` is imported "
+        "and also assigned in this file: either could be meant"]
+    # ...on any MonkeyPatch-bound receiver: the context manager's target
+    # and a bare instance are seams like the fixture is.
+    assert _planted(PLANTED_CONTEXT_SEAM) == [
+        "tests/_planted_f55.py:6: violation factory.planted_library.recorded_repos: "
+        "`factory.planted_library` binds `recorded_repos` but nothing reads it "
+        "through that module",
+        "tests/_planted_f55.py:9: violation factory.planted_library.recorded_repos: "
+        "`factory.planted_library` binds `recorded_repos` but nothing reads it "
+        "through that module"]
+
+    # A1 (review): a seam is LIVE only if it still reaches every reader it
+    # reached at the base. Orchestrator imports N and calls it, so the seam
+    # on orchestrator.N reads live — but ``moved`` now reads N through the
+    # pipeline module's own global.
+    at_base = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR}
+    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_MOVED, base=at_base,
+                    probe_only=True) == [
+        "tests/_planted_f55.py:5: violation factory.orchestrator.N: partial: no "
+        "longer reaches factory.pipeline_planted:moved — it read `N` through "
+        "factory.orchestrator at the base"]
+    # The mirror: the seam follows the name to its new home while a reader
+    # stayed behind in the old one.
+    assert _planted(PLANTED_SEAM_ON_PIPE, modules=PLANTED_MOVED, base=at_base,
+                    probe_only=True) == [
+        "tests/_planted_f55.py:5: violation factory.pipeline_planted.N: partial: no "
+        "longer reaches factory.orchestrator:caller — it read `N` through "
+        "factory.orchestrator at the base"]
+    # ...and the controls: nothing moved, or everything moved together.
+    assert _planted(PLANTED_SEAM_ON_ORCH, modules=at_base, base=at_base,
+                    probe_only=True) == []
+    assert _planted(PLANTED_SEAM_ON_PIPE, modules=PLANTED_MOVED_TOGETHER, base=at_base,
+                    probe_only=True) == []
+    # A reader split into helpers where it lives still reaches the name
+    # through them; a helper in another module reads it through THAT module.
+    one_reader = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR.split("\n\n\ndef moved")[0]}
+    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_SPLIT_AT_HOME, base=one_reader,
+                    probe_only=True) == []
+    two_readers = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR.replace(
+        "def moved", "def stay")}
+    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_SPLIT_AWAY, base=two_readers,
+                    probe_only=True) == [
+        "tests/_planted_f55.py:5: violation factory.orchestrator.N: partial: no longer "
+        "reaches nothing (gone, or split out of reach):caller — it read `N` through "
+        "factory.orchestrator at the base"]
+
+    # B2 (review): a name that only a parameter, a local or a function-local
+    # import shares with the global is not a read of it.
+    unread = ("tests/_planted_f55.py:2: violation factory.planted_library.recorded_repos: "
+              "`factory.planted_library` binds `recorded_repos` but nothing reads it "
+              "through that module")
+    assert _planted(PLANTED_SEAM, library=PLANTED_SHADOWING_LIBRARY) == [unread]
+    assert _planted(PLANTED_SEAM, library=PLANTED_READING_LIBRARY) == []
+
+    # ---- (b) the fences -------------------------------------------------
+    assert f55.risk_globs_matching_orchestrator(f55.base_profile()) == {}, (
+        "a paths.risk glob now matches factory/orchestrator.py at the base: the "
+        "risk half of this check is no longer empty — read it before changing it")
+    assert f55.fence_violations() == []
+    split = ["factory/orchestrator.py", "factory/pipeline/review.py"]
+    protected = ["factory/**", "tests/**"]
+    # A pipeline module outside paths.protected is an unfenced copy.
+    unfenced = {"paths": {"protected": ["factory/orchestrator.py", "tests/**"],
+                          "risk": {}}}
+    assert f55.fence_violations(
+        modules=split, protected=unfenced["paths"]["protected"],
+        at_base=unfenced, at_live=unfenced) == [
+        "factory/pipeline/review.py is not matched by paths.protected"]
+    # A risk glob that matched the orchestrator at the base must follow
+    # the code, though the LIVE profile no longer carries it.
+    glob = ["factory/orchestrator.py", "factory/pipeline/sweep.py"]
+    with_risk = {"paths": {"protected": protected,
+                           "risk": {"factory_control": glob}}}
+    without_risk = {"paths": {"protected": protected, "risk": {}}}
+    assert f55.fence_violations(modules=split, protected=protected,
+                                at_base=with_risk, at_live=without_risk) == [
+        "factory/pipeline/review.py is not matched by the base profile's "
+        "`factory_control` risk globs ['factory/orchestrator.py'], "
+        "which match factory/orchestrator.py"]
+    # ...and one added to the live profile is noticed the day it matches.
+    assert f55.fence_violations(modules=split, protected=protected,
+                                at_base=without_risk, at_live=with_risk) == [
+        "factory/pipeline/review.py is not matched by the live profile's "
+        "`factory_control` risk globs ['factory/orchestrator.py'], "
+        "which match factory/orchestrator.py"]
+    # The same through the DEFAULT readers — the path the real check takes:
+    # the base's globs are read by the check's own base reader, whoever
+    # supplies it, never borrowed from the live one.
+    monkeypatch.setattr(f55, "base_profile", lambda: with_risk)
+    monkeypatch.setattr(f55, "live_profile", lambda: without_risk)
+    assert f55.fence_violations(modules=split, protected=protected) == [
+        "factory/pipeline/review.py is not matched by the base profile's "
+        "`factory_control` risk globs ['factory/orchestrator.py'], "
+        "which match factory/orchestrator.py"]
+    monkeypatch.undo()
+    # And the real base reader reads history: the committed base profile,
+    # which this work order's live edits do not touch.
+    shown = subprocess.run(
+        ["git", "-C", str(f55.REPO), "show", f"{f55.BASE_COMMIT}:.factory/project.yaml"],
+        check=True, capture_output=True, text=True).stdout
+    assert f55.base_profile() == yaml.safe_load(shown)
+    assert f55.base_profile() != f55.live_profile(), (
+        "the base and the live profile read the same: this check is vacuous "
+        "until a work order edits the live file")
+
+    # ---- (c) the goldens ------------------------------------------------
+    goldens = f55.recorded_goldens()
+    assert sorted(goldens) == sorted(f55.SCENARIOS), (
+        "the recorded scenarios and the registered ones differ: a scenario "
+        "that reaches a frozen function must never be dropped quietly")
+    entered: dict = {}
+    kinds = set()
+    for name, files in goldens.items():
+        assert "entered.json" in files, f"{name}: no entry record"
+        counts = json.loads(files["entered.json"])
+        _, expected = f55.SCENARIOS[name]
+        assert all(counts.get(fn, 0) >= 1 for fn in expected), (
+            f"{name}: its recorded run did not enter {sorted(expected)}: {counts}")
+        for fn, count in counts.items():
+            entered[fn] = max(entered.get(fn, 0), count)
+        for artifact in files:
+            for kind in ("report-", "trace-", "fix-list-", "pr-"):
+                if f"/{kind}" in f"/{artifact}" or artifact.startswith(kind):
+                    kinds.add(kind)
+    assert all(entered.get(fn, 0) >= 1 for fn in f55.FROZEN), (
+        f"no golden run entered: "
+        f"{[fn for fn in f55.FROZEN if not entered.get(fn)]}")
+    assert kinds == {"report-", "trace-", "fix-list-", "pr-"}, (
+        f"the goldens must record a stored report, a trace, a fix list and a "
+        f"PR body; they hold {sorted(kinds)}")
+
+
+@pytest.mark.parametrize("scenario", sorted(f55.SCENARIOS))
+def test_golden_run(scenario: str, tmp_path: Path, monkeypatch):
+    """AC-4(c): a scripted end-to-end run leaves exactly the bytes it left
+    on the unsplit code — the stored report, the trace, the fix list, the
+    PR body and the rest — and it enters the frozen functions it exists
+    for. Only run ids, timestamps, temp paths, git object ids and pytest's
+    own durations are normalised, each by its exact value."""
+    stage, not_entered = f55.run_scenario(scenario, tmp_path, monkeypatch)
+    assert not not_entered, (
+        f"the `{scenario}` run did not enter {not_entered}: {stage.entered}")
+    problems = f55.compare_or_record(scenario, stage)
+    assert not problems, "\n".join(problems)
+
+
+def _planted_repo(tmp_path: Path) -> tuple:
+    """A git repository with one committed file under ``factory/``: its
+    path and the commit the goldens would call the base."""
+    repo = tmp_path / "planted"
+    (repo / "factory").mkdir(parents=True)
+    (repo / "factory" / "a.py").write_text("x = 1\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    return repo, base
+
+
+def test_the_goldens_may_be_recorded_on_the_unsplit_code_only(tmp_path, monkeypatch):
+    """The goldens are the UNSPLIT code's bytes, and ``F55_RECORD_GOLDEN=1``
+    is the one way they change. The real check, on real git: true while
+    ``factory/`` is the base's, false the moment any of it differs — a
+    tracked edit, a committed change, or a new module not yet added. A
+    commit that touches only tests (as this slice's does) leaves it true."""
+    check = f55.on_unsplit_code
+    assert check(), "factory/ in this tree is not the base's: split code has landed"
+    repo, base = _planted_repo(tmp_path)
+    assert check(repo, base), "an untouched factory/ reads as split"
+    (repo / "factory" / "a.py").write_text("x = 2\n")  # an uncommitted edit
+    assert not check(repo, base), "an uncommitted edit to factory/ reads as unsplit"
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-qam", "moved"], check=True, capture_output=True)
+    assert not check(repo, base), \
+        "a committed change to factory/ reads as unsplit: the working tree is clean"
+    (repo / "factory" / "a.py").write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-qam", "put back"], check=True, capture_output=True)
+    assert check(repo, base), \
+        "factory/ equals the base again, though HEAD moved: HEAD must not be the base"
+    (repo / "factory" / "pipeline").mkdir()
+    (repo / "factory" / "pipeline" / "review.py").write_text("")  # a new, untracked module
+    assert not check(repo, base), \
+        "a new module under factory/ that is not yet added reads as unsplit"
+
+
+def test_golden_normalisation_touches_only_what_it_names(tmp_path):
+    """The one keyed pattern beside the exact-value normalisation: pytest's
+    duration, only on pytest's own summary line. A seat digest is replaced by
+    its own placeholder before any shorter value can match inside it. And
+    whoever runs the suite is never a normalised value — not the OS user,
+    not the git user: the accept scenarios script the approver instead (the
+    ``recover --accept`` command's input), and the recorded bytes carry that
+    one name."""
+    stage = f55.Stage(tmp_path, pytest.MonkeyPatch())  # no prompts, no fixture
+    stage.ended = stage.started
+    text = "a run of 3 tests in the runner took 12s; 3 passed in 0.42s"
+    assert f55.normalise(text, stage, [text]) == (
+        "a run of 3 tests in the runner took 12s; 3 passed in <DURATION>s")
+    digest = "ab" * 32
+    stage.prompts.append(("x/prompts-1.json", {
+        "implementer": {"version": digest, "text": "t " + digest[:12]}}))
+    assert f55.normalise(f'{{"v": "{digest}", "s": "{digest[:12]}"}}', stage, []) == (
+        f'{{"v": "<PROMPT-VERSION:implementer>", "s": "{digest[:12]}"}}')
+    # Whoever runs the suite is not a normalised value, so no recorded byte
+    # can depend on it; the scripted approver is, and only where the ledger
+    # lines and one progress note record it.
+    import getpass
+
+    names = {getpass.getuser()}
+    git_user = subprocess.run(["git", "-C", str(f55.REPO), "config", "user.name"],
+                              capture_output=True, text=True)
+    if git_user.returncode == 0 and git_user.stdout.strip():
+        names.add(git_user.stdout.strip())
+    recorded = sorted(
+        blob.decode("utf-8") for files in f55.recorded_goldens().values()
+        for artifact, blob in files.items() if "prompts-" not in artifact)
+    for name in names:
+        assert name != f55.ACCEPTED_BY, "the scripted approver must not be a real user"
+        assert f55.normalise(name, stage, recorded) == name, \
+            f"`{name}` runs the suite: a name that is normalised away is a name a golden hid"
+    assert sum("fixture-owner" in blob for blob in recorded) == 3, \
+        "the scripted approver is recorded by the ledger lines and one progress note"
+
+
+def test_golden_recording_refuses_on_split_code(tmp_path, monkeypatch):
+    """``compare_or_record`` consults that check and refuses to write when
+    ``factory/`` is not the base's — before it reads a single artifact."""
+    golden_dir = tmp_path / "goldens"
+    monkeypatch.setattr(f55, "GOLDEN_DIR", golden_dir)  # never the real one
+    monkeypatch.setenv(f55.RECORD_ENV, "1")
+    monkeypatch.setattr(f55, "on_unsplit_code", lambda: False)
+    with pytest.raises(AssertionError, match="refusing to record the `pass` golden"):
+        f55.compare_or_record("pass", stage=None)
+    assert not golden_dir.exists(), "a refused record wrote something"
+    monkeypatch.setattr(f55, "on_unsplit_code", lambda: True)
+    monkeypatch.setattr(f55.Stage, "artifacts", lambda self: {"entered.json": b"{}\n"})
+    stage = f55.Stage(tmp_path, monkeypatch)
+    stage.ended = stage.started  # the real artifacts() stamps it
+    assert f55.compare_or_record("probe", stage) == []
+    assert (golden_dir / "probe" / "entered.json").read_bytes() == b"{}\n"
+
+
+def _missing(clone: Path) -> int:
+    """Objects a clone still lacks, counted without fetching any."""
+    listed = subprocess.run(
+        ["git", "-C", str(clone), "rev-list", "--objects", "--all", "--missing=print"],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, check=True, capture_output=True,
+        text=True).stdout
+    return sum(1 for line in listed.splitlines() if line.startswith("?"))
+
+
+def _blobless_clone(tmp_path: Path) -> tuple:
+    """A real ``git clone --filter=blob:none``, as ``factory/runs.py`` makes
+    one, of a planted repository whose HEAD has moved past its base in two
+    files: the state after the first move. Returns the clone and the base
+    commit. Every tree is there; the base's two blobs are not — from a local
+    path a clone is silently FULL unless the server allows filters, so this
+    is proved, not assumed."""
+    source = tmp_path / "moved"
+    (source / "factory").mkdir(parents=True)
+    (source / "tests").mkdir()
+    (source / "factory" / "a.py").write_text("x = 1\n")
+    (source / "tests" / "t.py").write_text("t = 1\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    (source / "factory" / "a.py").write_text("x = 2\n")
+    (source / "tests" / "t.py").write_text("t = 2\n")
+    git("add", "-A")
+    git("commit", "-qm", "moved")
+    clone = tmp_path / "blobless"
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none",
+                    "--upload-pack", "git -c uploadpack.allowFilter=true upload-pack",
+                    source.as_uri(), str(clone)], check=True, capture_output=True)
+    assert _missing(clone) == 2, "the clone must lack exactly the base's two blobs"
+    return clone, base
+
+
+def _git_launches(trace: Path) -> list:
+    """Every lazy fetch git started, as ``GIT_TRACE`` records it — each one a
+    round trip to the remote — as ``(the git command that led to it, the
+    launch)``."""
+    pairs, command = [], ""
+    for line in (trace.read_text().splitlines() if trace.exists() else []):
+        if "built-in: git " in line:
+            command = line.split("built-in: git ", 1)[1]
+        if re.search(r"run_command: .*fetch origin", line):
+            pairs.append((command, line.rsplit("trace: ", 1)[-1]))
+    return pairs
+
+
+def _in_the_clone(clone: Path, base: str, tmp_path: Path, monkeypatch) -> Path:
+    """Point the base readers at ``clone`` and trace every git they start."""
+    monkeypatch.setattr(f55, "REPO", clone)
+    monkeypatch.setattr(f55, "BASE_COMMIT", base)
+    monkeypatch.setattr(f55, "_LOCK_DIR", tmp_path)  # its lock lands in the test's own dir
+    trace = tmp_path / "git-trace.log"
+    monkeypatch.setenv("GIT_TRACE", str(trace))
+    return trace
+
+
+def test_base_reads_in_a_blobless_clone_are_one_round_trip(tmp_path, monkeypatch):
+    """Round 1, B3. The factory's own gate clones are blobless
+    (``factory/runs.py``), and there a read of the base whose blob HEAD no
+    longer has is a round trip to the remote. In a real such clone — HEAD
+    moved past the base in two files, the state after the first move — the
+    recording tripwire's ``git diff`` and the base readers together make
+    ONE: the first to run brings the whole base tree in with one batched
+    ``git archive``, and once per process."""
+    clone, base = _blobless_clone(tmp_path)
+    trace = _in_the_clone(clone, base, tmp_path, monkeypatch)
+    assert f55.on_unsplit_code(clone, base) is False, \
+        "HEAD differs from the base under factory/: the tripwire must read it as split"
+    assert [led_by for led_by, _ in _git_launches(trace)] == [f"archive --format=tar {base}"], (
+        "the tripwire's diff must be preceded by one batched prefetch of the base tree",
+        _git_launches(trace))
+    assert f55.base_source("tests/t.py") == b"t = 1\n"
+    assert f55.base_source("factory/a.py") == b"x = 1\n"
+    assert [led_by for led_by, _ in _git_launches(trace)] == [f"archive --format=tar {base}"], (
+        "a base read after the first was a round trip of its own", _git_launches(trace))
+    assert _missing(clone) == 0, "a blob the readers needed is still missing"
+    assert trace.read_text().count("built-in: git archive") == 1, \
+        "the prefetch ran more than once in one process: each run walks the whole tree"
+
+
+def test_one_worker_fetches_the_base_and_the_rest_find_it_local(tmp_path, monkeypatch):
+    """The same clone under ``-n auto``: sibling workers start together and
+    each wants the base. The prefetch is serialised across them, so one
+    fetches and the rest find every blob local. Four readers start at one
+    barrier against a remote that takes a second to answer; without the lock
+    each reader's archive would still see the blobs missing, and fetch too."""
+    clone, base = _blobless_clone(tmp_path)
+    slow = tmp_path / "slow-upload-pack"
+    slow.write_text("#!/bin/sh\nsleep 1\n"
+                    'exec git -c uploadpack.allowFilter=true upload-pack "$@"\n')
+    slow.chmod(0o755)
+    subprocess.run(["git", "-C", str(clone), "config", "remote.origin.uploadpack", str(slow)],
+                   check=True, capture_output=True)
+    trace = _in_the_clone(clone, base, tmp_path, monkeypatch)
+    gate = threading.Barrier(4, timeout=60)
+
+    def read(_: int) -> bytes:
+        gate.wait()
+        return f55.base_source("factory/a.py")
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(read, range(4))) == [b"x = 1\n"] * 4
+    assert len(_git_launches(trace)) == 1 and _missing(clone) == 0, (
+        "sibling readers each fetched the same blobs", _git_launches(trace))
+
+
+# --------------------------------------------------------------------------
+# AC-5: the split
+# --------------------------------------------------------------------------
+
+
+def test_ac_5():
+    """AC-5: ``orchestrator.py`` keeps the run state, the F-54 seam, the
+    F-53 phase drivers and the entry points and is at most 3,000 lines;
+    the moved code lives in ``factory/pipeline/`` modules of at most 1,600
+    lines; no function of the split is over 150 lines, so F-53's allowlist
+    is empty; nothing moved into an existing module outside the package;
+    no module re-exports a moved name; the import graph is acyclic.
+
+    Per the 2026-12-09 amendment (#232): every function in
+    ``orchestrator.py`` and ``factory/pipeline/`` is at most 150 lines, so
+    F-53's allowlist ends empty; every other function in ``factory/`` longer
+    than 150 lines at the base is listed by name at its base length
+    (``PINNED_LONG_FUNCTIONS``, held to history) and may not grow; and
+    every function not on that list is at most 150 lines.
+    """
+    problems = f55.shape_violations()
+    assert not problems, "\n".join(problems)
+    assert not f55.reexport_violations(), "\n".join(f55.reexport_violations())
+    assert not f55.layering_violations(), "\n".join(f55.layering_violations())
+    assert not f55.cycle_violations(), "\n".join(f55.cycle_violations())
+    # Nothing lost, duplicated, or moved into an existing module outside
+    # the package; the pin list a subset of the base's over-cap functions,
+    # each at or below its base length (both held by their own green tests
+    # below, where a mutant can be told apart from this test's red).
+    assert not f55.move_violations(), "\n".join(f55.move_violations())
+    assert not f55.pin_list_violations(), "\n".join(f55.pin_list_violations())
+
+
+def test_ac_5_nothing_moved_outside_the_package():
+    """AC-5: every function and class the base orchestrator defined is
+    defined exactly once in the split — the orchestrator or a module under
+    ``factory/pipeline/`` — so none is lost, renamed, duplicated, or moved
+    into an existing module outside the package. Green on the unsplit code;
+    the planted shapes of each mistake are caught."""
+    assert not f55.move_violations(), "\n".join(f55.move_violations())
+    base = {"factory/orchestrator.py": {"a": "function", "B": "class", "c": "function"},
+            "factory/runs.py": {"c": "function"}}  # runs.py already had its own `c`
+    split = {"factory/orchestrator.py", "factory/pipeline/review.py"}
+
+    def planted(now):
+        return f55.move_violations(now, base, split)
+
+    assert planted({"factory/orchestrator.py": {"a": "function", "B": "class", "c": "function"},
+                    "factory/runs.py": {"c": "function"}}) == [], "the unsplit shape"
+    together = {"factory/pipeline/review.py": dict(base["factory/orchestrator.py"]),
+                "factory/runs.py": {"c": "function"}}
+    assert planted(together) == [], "everything moved together into the package is the split"
+    # Into an existing module outside the package; and defined twice.
+    assert planted({"factory/orchestrator.py": {"B": "class", "c": "function"},
+                   "factory/runs.py": {"c": "function", "B": "class"},
+                   "factory/pipeline/review.py": {"a": "function", "c": "function"}}) == [
+        "`B` moved into factory/runs.py, an existing module outside factory/pipeline/",
+        "`c` is defined in more than one module of the split: "
+        "['factory/orchestrator.py', 'factory/pipeline/review.py']",
+    ]
+    # Lost, or renamed.
+    assert planted({"factory/pipeline/review.py": {"a": "function"}}) == [
+        "`B` was in factory/orchestrator.py at the base and is defined nowhere in the "
+        "split: lost, or renamed",
+        "`c` was in factory/orchestrator.py at the base and is defined nowhere in the "
+        "split: lost, or renamed",
+    ]
+
+
+def test_ac_5_pin_list():
+    """AC-5 per the 2026-12-09 amendment (#232): every other function in
+    ``factory/`` longer than 150 lines at the base is listed by name at its
+    base length and may not grow. The list is a SUBSET of the base's over-cap
+    functions: a dropped pin is allowed (the function is then held to 150) and
+    a lowered one too; an added pin and a raised one are refused. Green on the
+    unsplit code."""
+    assert not f55.pin_list_violations(), "\n".join(f55.pin_list_violations())
+    was = {"factory/cli.py:build_parser": 631, "factory/l0.py:run_l0": 262}
+    assert f55.pin_list_violations({"factory/cli.py:build_parser": 631}, was) == [], \
+        "a dropped pin is allowed"
+    assert f55.pin_list_violations(
+        {**was, "factory/l0.py:run_l0": 200, "factory/cli.py:build_parser": 600}, was) == []
+    assert f55.pin_list_violations(
+        {**was, "factory/l2.py:apply_vote": 196}, was) == [
+        "factory/l2.py:apply_vote is pinned at 196 lines but was not over the cap at "
+        "the base: a pin may only be dropped or lowered"]
+    assert f55.pin_list_violations({**was, "factory/l0.py:run_l0": 263}, was) == [
+        "factory/l0.py:run_l0 is pinned at 263 lines; at the base it was 262: "
+        "a pin may only be dropped or lowered"]
+    # And a dropped pin does not let a long function off the cap.
+    functions = {**f55.factory_functions(), "factory/cli.py:build_parser": 631}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "PINNED_LONG_FUNCTIONS", {})
+        mp.setattr(f55, "factory_functions", lambda: functions)
+        assert any("factory/cli.py:build_parser is 631 lines (cap 150)" in line
+                   for line in f55.shape_violations()), \
+            "the cap must hold what a pin no longer does"
+
+
+def test_ac_6():
+    """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and
+    function-local) imports a name from the module that defines it; every
+    seam passes AC-4(a); every test that reads a module's source is
+    registered with a mutant its property dies on; the goldens are
+    byte-identical; and the collected test ids differ from the base only
+    by renames listed in BOOTSTRAP, with none deleted, skipped or xfailed.
+    """
+    problems = f55.import_violations()
+    assert not problems, "\n".join(problems)
+    assert not f55.seam_violations(), "\n".join(f55.seam_violations())
+    problems = f55.source_reader_violations()
+    assert not problems, "\n".join(problems)
+    assert sorted(f55.recorded_goldens()) == sorted(f55.SCENARIOS)
+
+
+def test_ac_6_test_ids(tmp_path):
+    """AC-6's collected-ids half, against the ids recorded at the base."""
+    problems = f55.test_id_violations(tmp_path)
+    assert not problems, "\n".join(problems)
+
+
+class _Report:
+    """What pytest hands the outcome hook, reduced to what it reads."""
+
+    def __init__(self, nodeid: str, outcome: str, wasxfail: str | None = None):
+        self.nodeid, self.outcome, self.wasxfail = nodeid, outcome, wasxfail
+
+
+def test_ac_6_skip_outcomes(tmp_path):
+    """AC-6, the outcome half: what a run left not run — skipped at
+    collection, setup or call, or marked xfail — is held against what a run
+    at the base left not run. Only tests the base collected are judged, each
+    under the name it is collected by now (review, round 2): a test added
+    since may skip by its own declared condition. An outcome is compared,
+    not a mark: the static census cannot see a skip raised in a helper, and
+    this can."""
+    base = f55.base_skips("darwin")
+    assert base == {"tests/test_f06.py::test_ac_3", "tests/test_f06.py::test_ac_4"}, base
+    linux_only = {"tests/test_f05.py::test_nested_suite_skips_instead_of_failing",
+                  "tests/test_f40.py::test_flutter_writes_reported_not_built"}
+    was = base | linux_only | {"tests/test_f06.py::test_ac_5", "tests/test_f93.py::test_ac_1",
+                               "tests/test_f93.py::test_ac_2", "tests/test_zz.py::test_gone"}
+    renamed = {"tests/test_zz.py::test_gone": "tests/test_zz.py::test_here"}
+
+    def judged(seen: set, skipped_then=base, collected_then=was, renames=renamed) -> list:
+        return f55.outcome_violations(set(seen), skipped_then, collected_then, renames)
+
+    assert judged(base) == [], "the base's own skips are not new"
+    # The record is per platform: a run is held against its own platform's
+    # section, and a platform with no section against every id recorded.
+    assert f55.base_skips("linux") == base | linux_only
+    assert judged(base | linux_only, f55.base_skips("linux")) == []
+    assert judged(base | linux_only, base) == [
+        f"`{nodeid}` is skipped or xfailed now and a run at the base ran it"
+        for nodeid in sorted(linux_only)], "a darwin run that skipped them WOULD be new"
+    assert f55.base_skips("win32") == base | linux_only, "no section: every recorded id"
+    # Only the base's tests are judged. A test added since may skip by its
+    # own declared condition — a platform-conditional test of a later work
+    # order — and its skip loses nothing the base covered.
+    assert judged({"tests/test_zz_newskip.py::test_new_platform_only"}) == [], \
+        "a test the base never had is its author's to write"
+    assert judged({"tests/test_f93.py::test_ac_1",
+                   "tests/test_zz_newskip.py::test_new_platform_only"}) == [
+        "`tests/test_f93.py::test_ac_1` is skipped or xfailed now and a run at the base ran it"]
+    # Each under the name it is collected by now: BOOTSTRAP lists the rename.
+    assert judged({"tests/test_zz.py::test_here"}) == [
+        "`tests/test_zz.py::test_here` is skipped or xfailed now and a run at the base ran "
+        "it as `tests/test_zz.py::test_gone`"]
+    assert judged({"tests/test_zz.py::test_here"}, renames={}) == [], \
+        "without the rename mapping a renamed base test reads as a new one"
+    # A base test that skipped at the base and was renamed is still known.
+    assert judged({"tests/test_f06.py::test_ac_5"}, skipped_then={"tests/test_f06.py::test_old"},
+                  renames={"tests/test_f06.py::test_old": "tests/test_f06.py::test_ac_5"}) == []
+    # A module skipped at collection is judged by the base tests it hides.
+    assert judged({"collect:tests/test_f93.py"}) == [
+        "`collect:tests/test_f93.py`: the module is skipped at collection now and a run at "
+        "the base ran 2 of its tests"]
+    # (The two live halves skipped at the base, so only one test is hidden.)
+    assert judged({"collect:tests/test_f06.py"}) == [
+        "`collect:tests/test_f06.py`: the module is skipped at collection now and a run at "
+        "the base ran 1 of its tests"]
+    assert judged({"collect:tests/test_new"}) == [], "a module the base never had"
+    seen = set()
+    for report in (
+        _Report("tests/test_x.py::test_ac_1", "skipped"),  # raised in a helper, at call time
+        _Report("tests/test_x.py::test_ac_2[a b]", "skipped", "expected"),  # xfail
+        _Report("tests/test_x.py::test_ac_3", "passed", "expected"),  # xpass
+        _Report("tests/test_x.py::test_ok", "passed"),
+        _Report("tests/test_x.py::test_bad", "failed"),
+    ):
+        f55.note_outcome(seen, report)
+    assert seen == {"tests/test_x.py::test_ac_1", "tests/test_x.py::test_ac_3",
+                    f55.opaque_id("tests/test_x.py::test_ac_2[a b]")}
+    digested = f55.opaque_id("tests/test_x.py::test_ac_2[a b]")
+    assert f55.outcome_violations(seen, base, {
+        "tests/test_x.py::test_ac_1", digested, "tests/test_x.py::test_ac_3"}, {}) == [
+        "`tests/test_x.py::test_ac_1` is skipped or xfailed now and a run at the base ran it",
+        f"`{digested}` is skipped or xfailed now and a run at the base ran it",
+        "`tests/test_x.py::test_ac_3` is skipped or xfailed now and a run at the base ran it",
+    ]
+    # What the static census alone misses (review, round 1): the helper's
+    # skip is neither a mark on the test nor a call in its own body.
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_p.py").write_text(
+        "import pytest\n\n\n"
+        "def _helper():\n"
+        "    pytest.skip('raised one call away')\n\n\n"
+        "def test_ac_1():\n"
+        "    _helper()\n")
+    assert f55.static_skips(tmp_path / "tests") == {"tests/test_p.py::test_ac_1": ()}
+    # The suite's own records, as its run reads them.
+    assert f55.outcome_violations({"tests/test_zz_newskip.py::test_new_platform_only"}) == [], \
+        "against the real records too: a test the base never had is not judged"
+    assert f55.outcome_violations({"tests/test_f93.py::test_ac_1"}) == [
+        "`tests/test_f93.py::test_ac_1` is skipped or xfailed now and a run at the base ran it"]
+    # The rename mapping, read as the run reads it: from the ledger entry.
+    (tmp_path / "ids.txt").write_text("tests/test_zz.py::test_gone\n")
+    (tmp_path / "BOOTSTRAP.md").write_text(
+        "## F-55 — a planted entry\n- renamed: `tests/test_zz.py::test_gone` -> "
+        "`tests/test_zz.py::test_here`\n")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "IDS_BASE", tmp_path / "ids.txt")
+        mp.setattr(f55, "BOOTSTRAP", tmp_path / "BOOTSTRAP.md")
+        assert f55.outcome_violations({"tests/test_zz.py::test_here"}) == [
+            "`tests/test_zz.py::test_here` is skipped or xfailed now and a run at the base "
+            "ran it as `tests/test_zz.py::test_gone`"]
+    # No ledger file, or no entry in it yet: no renames (review, round 2).
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "IDS_BASE", tmp_path / "ids.txt")
+        mp.setattr(f55, "BOOTSTRAP", tmp_path / "no-such-BOOTSTRAP.md")
+        assert f55.recorded_renames() == {}
+        assert f55.outcome_violations({"tests/test_zz.py::test_here"}) == [], \
+            "with no ledger to list a rename, a renamed base test reads as new"
+        assert f55.outcome_violations({"tests/test_zz.py::test_gone"}) == [
+            "`tests/test_zz.py::test_gone` is skipped or xfailed now and a run at the base "
+            "ran it"], "and an unrenamed base test is still judged"
+    # A missing record is itself a problem: with nothing to hold against,
+    # every skip would pass.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "SKIPS_BASE",
+                   f55.REPO / "tests" / "_support" / "no-such-record.txt")
+        assert f55.base_skips() == frozenset()
+        assert f55.outcome_violations(set()) == [
+            "tests/_support/no-such-record.txt is missing: the base's skipped and "
+            "xfailed ids are the record every run is held against"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "IDS_BASE", f55.REPO / "tests" / "_support" / "no-such-ids.txt")
+        assert f55.outcome_violations({"tests/test_f93.py::test_ac_1"}) == [
+            "tests/_support/no-such-ids.txt is missing: the ids collected at the base "
+            "are the record every run is held against"]
+
+
+def _run_under_this_conftest(source: str, tmp_path: Path, name: str, workers: int = 0,
+                             records: dict | None = None):
+    """A probe test file at ``tests/test_<name>.py`` under ``tmp_path``, run
+    by plain pytest with THIS repo's conftest as a plugin — the guard the
+    suite runs under. ``workers`` above one runs it under xdist, the way
+    every gate runs, where each worker sees only its own tests and the
+    controller judges the run. ``records`` (file name -> text, written under
+    ``tmp_path``) replaces the records the outcome check reads, through a
+    plugin loaded after the conftest; whatever it leaves out is the suite's
+    own."""
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    probe = tmp_path / "tests" / f"test_{name}.py"
+    probe.write_text(source)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("ANTHROPIC_") and k != "API_TIMEOUT_MS"}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(f55.REPO / "tests"), str(f55.REPO)])
+    pytest_bin = Path(sys.executable).with_name("pytest")
+    plugins = ["-p", "conftest"]
+    planted = [f"f55.{const} = Path({str(tmp_path / file)!r})"
+               for file, const in (("ids.txt", "IDS_BASE"), ("skips.txt", "SKIPS_BASE"),
+                                   ("BOOTSTRAP.md", "BOOTSTRAP")) if file in (records or {})]
+    if planted:
+        for file, text in records.items():
+            (tmp_path / file).write_text(text)
+        (tmp_path / "f55_plant.py").write_text(
+            "from pathlib import Path\n\nimport _support.f55 as f55\n\n"
+            + "\n".join(planted) + "\n")
+        plugins += ["-p", "f55_plant"]
+    return subprocess.run(
+        [str(pytest_bin), "-q", *plugins, "-p", "no:cacheprovider",
+         *(["-n", str(workers)] if workers > 1 else []),
+         "--rootdir", str(tmp_path), "-c", str(f55.REPO / "pyproject.toml"), str(probe)],
+        cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+#: Review, round 2: a test the base never had, skipped by its own condition.
+_NEW_SKIP = (
+    "import pytest\n\n\n"
+    "@pytest.mark.skipif(True, reason='needs a host tool')\n"
+    "def test_new_platform_only():\n"
+    "    pass\n")
+
+#: A base test that skips from a helper — invisible to the static census —
+#: beside one that passes.
+_HELPER_SKIP = (
+    "import pytest\n\n\n"
+    "def _helper():\n"
+    "    pytest.skip('raised one call away from the test')\n\n\n"
+    "def test_ok():\n"
+    "    assert True\n\n\n"
+    "def test_ac_1():\n"
+    "    _helper()\n"
+    "    assert False  # never reached: without the skip this fails\n")
+
+_BANNER = "F-55: skipped or xfailed now; a run at the base ran them"
+
+
+@pytest.mark.parametrize("case, workers", [
+    ("new-skip-passes", 0), ("new-skip-passes", 2),
+    ("base-skip-from-a-helper-fails", 0), ("base-skip-from-a-helper-fails", 2),
+    ("renamed-base-skip-fails", 0), ("renamed-base-skip-fails", 2)],
+    ids=["new-plain", "new-xdist", "helper-plain", "helper-xdist",
+         "renamed-plain", "renamed-xdist"])
+def test_what_the_outcome_check_judges(case: str, workers: int, tmp_path):
+    """AC-6, end to end through the real conftest, in both modes a run has:
+    plain pytest, and xdist, where the workers see part of a run each and
+    only the controller can judge the whole of it.
+
+    (i) A test the base never had may skip — read against the suite's own
+    records, the repro of review, round 2. (ii) A base test skipped from a
+    helper ends the run non-zero and is named. (iii) A base test that
+    BOOTSTRAP lists as renamed, then skipped, is still caught, under its new
+    name."""
+    if case == "new-skip-passes":
+        run = _run_under_this_conftest(_NEW_SKIP, tmp_path, "zz_newskip", workers)
+        assert run.returncode == 0 and "1 skipped" in run.stdout, run.stdout + run.stderr
+        assert _BANNER not in run.stdout, run.stdout
+        return
+    old = "tests/test_f93.py::test_ac_1"
+    if case == "base-skip-from-a-helper-fails":
+        run = _run_under_this_conftest(_HELPER_SKIP, tmp_path, "f93", workers,
+                                       records={"ids.txt": f"{old}\ntests/test_f93.py::test_ok\n"})
+        named = f"`{old}` is skipped or xfailed now and a run at the base ran it"
+    else:
+        new = "tests/test_f93.py::test_ac_1_moved"
+        run = _run_under_this_conftest(
+            _HELPER_SKIP.replace("def test_ac_1(", "def test_ac_1_moved("),
+            tmp_path, "f93", workers,
+            records={"ids.txt": f"{old}\n",
+                     "BOOTSTRAP.md": f"## F-55 — a planted entry\n"
+                                     f"- renamed: `{old}` -> `{new}`\n"})
+        named = f"`{new}` is skipped or xfailed now and a run at the base ran it as `{old}`"
+    for expected in ("1 skipped", "1 passed",  # the other test still ran to its end
+                     _BANNER, named):  # naming the test, not only counting it
+        assert expected in run.stdout, (expected, run.stdout + run.stderr)
+    assert run.returncode == 1, run.stdout + run.stderr
+
+# --------------------------------------------------------------------------
+# AC-7: docs and fences
+# --------------------------------------------------------------------------
+
+
+def test_ac_7():
+    """AC-7: the current docs name each moved function's new home; the
+    historical records are byte-identical to the base; ``factory/pipeline/**``
+    is protected and covered by the risk globs wherever they covered
+    ``orchestrator.py``."""
+    assert f55.moved(), "no function has moved yet: there is no new home to name"
+    problems = f55.doc_violations()
+    assert not problems, "\n".join(problems)
+    problems = f55.historical_violations()
+    assert not problems, "\n".join(problems)
+    assert not f55.fence_violations(), "\n".join(f55.fence_violations())
+
+
+# --------------------------------------------------------------------------
+# AC-1..3: the original hygiene items, on the split code
+# --------------------------------------------------------------------------
+
+
+def test_ac_1():
+    """AC-1: venv creation, the prompt builders and ``reclaim_runs`` move
+    out of ``orchestrator.py``; ``now_iso()`` moves to ``runs.py``;
+    ``importer.py`` no longer imports ``_atomic_write_json`` privately."""
+    problems = f55.hygiene_violations()
+    assert not problems, "\n".join(problems)
+
+
+def test_ac_2():
+    """AC-2: the ``contract``/``toolkit`` import cycle is broken — neither
+    imports the other in any form — and the package's LAYERING (its
+    module-level, import-time import graph) is acyclic. Function-local
+    imports are deferred by design all over the package (25 modules form
+    one component when they are counted), so they are not a layering."""
+    problems = f55.toolkit_cycle_broken() + f55.cycle_violations()
+    assert not problems, "\n".join(problems)
+
+
+def test_ac_3():
+    """AC-3: one git wrapper; no direct ``subprocess`` git call outside
+    it, beyond a named allowlist with a reason per site."""
+    problems = f55.git_call_violations()
+    assert not problems, "\n".join(problems)

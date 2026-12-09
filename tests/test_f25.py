@@ -890,7 +890,6 @@ def test_review7_risk_flags_are_computed_once(tmp_path, monkeypatch):
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(sentinels_module, "matched_risk_flags", counting)
     monkeypatch.setattr(l0_module, "matched_risk_flags", counting)
     report = _run(repo, profile, task=task)
     assert report.verdict == "pass"
