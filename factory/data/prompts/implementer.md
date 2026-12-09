@@ -125,6 +125,10 @@ should change is review's decision, in review.
   your session by design — the sandbox denies the bind; they run at the
   gate. Do not weaken, skip or rework them because they fail in-session.
 - End with a short factual summary of what changed and which acceptance
-  items you believe are met. Claims are not evidence — the validator
-  re-runs everything, and the reviewer never sees this summary; it is
-  the run's record, for the owner who reads the transcript.
+  items you believe are met. Before reporting done, run a real check
+  that exercises the change. A syntax-only check, or a check that failed
+  to start, does not count. When none can run, name the check not run
+  and why. Your final message must quote the command and its result.
+  Claims are not evidence — the validator re-runs everything, and the
+  reviewer never sees this summary; it is the run's record, for the
+  owner who reads the transcript.

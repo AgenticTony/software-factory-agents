@@ -1388,6 +1388,55 @@ def _profile_semantic_violations(data: dict, origin: str, *,
     # _check_allowlist_hosts).
     out.extend(("allowlist", message)
                for message in _allowlist_host_violations(data, origin))
+    # F-128 AC-1: verify declaration semantic checks (non-blank command and
+    # health_check, relative in-checkout evidence/files paths, no duplicates).
+    verify_cfg = data.get("verify")
+    if isinstance(verify_cfg, dict):
+        for field_name in ("command", "health_check"):
+            val = verify_cfg.get(field_name)
+            if isinstance(val, str) and not val.strip():
+                out.append(("verify", f"{origin}: verify.{field_name} must not be blank (F-128)"))
+        ev_list = verify_cfg.get("evidence")
+        if isinstance(ev_list, list):
+            seen_ev: set[str] = set()
+            for item in ev_list:
+                if not isinstance(item, str) or not item.strip():
+                    out.append((
+                        "verify",
+                        f"{origin}: verify.evidence entry must be a non-empty "
+                        "relative path (F-128)",
+                    ))
+                    continue
+                p = Path(item)
+                if p.is_absolute() or ".." in p.parts:
+                    out.append((
+                        "verify",
+                        f"{origin}: verify.evidence path {item!r} must stay "
+                        "inside the checkout (F-128)",
+                    ))
+                if item in seen_ev:
+                    out.append((
+                        "verify",
+                        f"{origin}: verify.evidence lists {item!r} twice (F-128)",
+                    ))
+                seen_ev.add(item)
+        files_list = verify_cfg.get("files")
+        if isinstance(files_list, list):
+            for item in files_list:
+                if not isinstance(item, str) or not item.strip():
+                    out.append((
+                        "verify",
+                        f"{origin}: verify.files entry must be a non-empty "
+                        "relative path (F-128)",
+                    ))
+                    continue
+                p = Path(item)
+                if p.is_absolute() or ".." in p.parts:
+                    out.append((
+                        "verify",
+                        f"{origin}: verify.files path {item!r} must stay "
+                        "inside the checkout (F-128)",
+                    ))
     # F-63 R2-1(b): no control character in ANY profile string — the
     # profile feeds the approval prompt and the run's own paths.
     out.extend(("baseline", message)

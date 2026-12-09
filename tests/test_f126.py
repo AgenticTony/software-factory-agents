@@ -54,13 +54,13 @@ from _support.f72 import (
     Seats,
     _verdict,
 )
+from _support.f126 import same_run as _same_run
 from _support.tokens import fake_aws_key
 
 from factory.contract import ContractError, load_profile, load_tasks
 
 REPO = Path(__file__).resolve().parent.parent
 RULE, SECOND = f126.RULE, f126.SECOND_RULE
-LAYERS = ("L0", "L1", "L2")
 
 
 def _gatemodes():
@@ -99,32 +99,13 @@ def _load(tmp_path: Path, gates: str | None) -> dict:
 
 
 def _record(event: dict) -> dict:
-    return {key: event.get(key) for key in (
+    return {key: event[key] for key in (
         "rule", "reason", "layer", "file", "line", "run_id", "attempt",
-        "head_sha")}
+        "head_sha") if key in event}
 
 
-def _same_run(reference: f126.Round, other: f126.Round, *, rounds: int) -> None:
-    """``other`` is ``reference`` run for run: same outcome and attempt
-    story, byte-identical layer sections, same fix list, same PR."""
-    assert other.outcomes() == reference.outcomes(), (reference.name, other.name)
-    assert (other.result.outcome, other.result.reason) == (
-        reference.result.outcome, reference.result.reason)
-    assert other.seats.seats() == reference.seats.seats()
-    assert len(other.reports) == len(reference.reports) == rounds
-    for index in range(rounds):
-        for layer in LAYERS:
-            assert f126.stable(other.layer(index, layer), other.env.tmp) == \
-                f126.stable(reference.layer(index, layer), reference.env.tmp), \
-                (reference.name, other.name, index, layer)
-        assert set(other.reports[index]) - set(reference.reports[index]) <= {
-            "would_refuse"}, (reference.name, other.name, index)
-        assert "would_refuse" not in reference.reports[index]
-    assert f126.stable(other.seats.prompts("implementer")[1:], other.env.tmp) == \
-        f126.stable(reference.seats.prompts("implementer")[1:], reference.env.tmp)
-    assert other.pr.title == reference.pr.title
-    assert f126.stable(other.pr.body, other.env.tmp) == \
-        f126.stable(reference.pr.body, reference.env.tmp)
+# _same_run (the run-for-run oracle of AC-2) lives in _support/f126.py as
+# ``same_run`` so F-128's tests reuse the same one.
 
 
 # --------------------------------------------------------------------------
@@ -296,14 +277,27 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         assert absent.outcomes() == [("fail", 1, None), ("pass", 2, None)]
 
         # Absent and observe are the same run, everywhere a reader looks.
-        _same_run(absent, observe, rounds=2)
+        if fixture.verify is None:
+            _same_run(absent, observe, rounds=2)
+        else:
+            # verify_failed refuses on a verify that fails in round 1 and
+            # PASSES in round 2 (the trip's marker is gone). A passing
+            # verify adds its evidence to the PR in any mode (F-128 AC-3),
+            # so observe's PR carries a Testing section absent's cannot:
+            # that section is lifted out and named, and everything else
+            # goes through the same oracle, whole.
+            testing, rest = f126.split_testing_section(observe.pr.body)
+            assert testing is not None and "evidence.txt" in testing
+            _same_run(absent, observe, rounds=2, other_pr_body=rest)
 
         # Only observe has would_refuse: round 1's record names the rule,
         # its reason, the run, the attempt and the head it judged.
         head = observe.head(1)
         run_id = observe.attempts[0]["run_id"]
         record = f126.would_refuse(rule_id, fixture.reason, run_id=run_id,
-                                   attempt_no=1, head_sha=head)
+                                   attempt_no=1, head_sha=head,
+                                   layer=fixture.layer, file=fixture.file,
+                                   line=fixture.line)
         assert observe.reports[0]["would_refuse"] == [record]
         assert "would_refuse" not in observe.reports[1]  # round 2 trips nothing
         assert observe.would_refuse() == [record]
@@ -320,17 +314,18 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         assert rule_id not in fix_prompt and fixture.reason not in fix_prompt
         assert f126.FINDING_TEXT in fix_prompt  # the fix list is the review's
 
-        # Enforce refuses: L0 fails on the rule's own finding, no reviewer
+        # Enforce refuses: its layer fails on the rule's own finding, no reviewer
         # runs in round 1, the fix list carries it, and nothing is recorded.
-        first = enforce.layer(0, "L0")
+        first = enforce.layer(0, fixture.layer)
         assert first["verdict"] == "fail"
         assert [(f["id"], f["file"], f["line"], f["text"])
                 for f in first["findings"]] == [
             (rule_id, fixture.file, fixture.line, fixture.reason)]
         assert enforce.seats.seats().index("reviewer") > 1
         fix_prompt = enforce.seats.prompts("implementer")[1]
-        assert f"[L0 {rule_id}] {fixture.reason}" in fix_prompt
-        assert f"({fixture.file}:{fixture.line})" in fix_prompt
+        assert f"[{fixture.layer} {rule_id}] {fixture.reason}" in fix_prompt
+        if fixture.file is not None:
+            assert f"({fixture.file}:{fixture.line})" in fix_prompt
         assert enforce.would_refuse() == []
         assert all("would_refuse" not in report for report in enforce.reports)
         assert not [event for event in enforce.trace()
@@ -597,7 +592,7 @@ def test_register_refuses_what_cannot_stand(monkeypatch):
         rules.register(rules.Rule(SECOND, "   "))
     with pytest.raises(rules.GateModeError, match="not callable"):
         rules.register(rules.Rule("f126_bad_scan", "scan is a string", scan="x"))
-    assert {rule.id for rule in rules.rules()} == {RULE, SECOND}
+    assert {RULE, SECOND} <= {rule.id for rule in rules.rules()}
 
 
 # --------------------------------------------------------------------------
@@ -839,12 +834,16 @@ def test_report_escapes_what_it_prints(tmp_path, monkeypatch, capsys):
     assert _by_id(_world_report(world))[RULE]["entries"][0]["outcome"] == "merged"
 
 
-def test_report_on_a_project_with_nothing_to_show(tmp_path, capsys):
+def test_report_on_a_project_with_nothing_to_show(tmp_path, capsys, monkeypatch):
     """Day one of a project: no rule is registered and no stored report
     holds a record. The page says so and exits 0. (Found on the real
     data: the first run against the owner's own projects, whose registry
     is empty, refused with "no rule None".)"""
+    from factory import gatemodes
     from factory.cli import main
+
+    monkeypatch.setattr(gatemodes, "RULES", {})
+    monkeypatch.setattr(gatemodes, "RULE_MODULES", ())
 
     world = f126.outcome_world(tmp_path)
     for task in load_tasks(world.queue_path)["tasks"]:

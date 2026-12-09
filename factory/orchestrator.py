@@ -227,6 +227,7 @@ from factory.state import (
 from factory.toolkit import resolve_toolkit
 from factory.trace import TraceWriter, prune_traces
 from factory.vent import flush_vents
+from factory.verify import require_verify_check, run_verify_after_l1
 
 __all__ = [
     "LoopResult",
@@ -1640,7 +1641,7 @@ def _numbered_findings(reports: dict, extra: list[str],
     # come from the registered sequence, in run order — a registered
     # layer's findings reach the record and the fix prompt through this
     # same loop — with "L2-delta" last as today.
-    for layer in (*gate_layer_names(), "L2-delta"):
+    for layer in (*gate_layer_names(), "verify", "L2-delta"):
         report = reports.get(layer) or {}
         for finding in report.get("findings") or []:
             where = ""
@@ -3689,6 +3690,13 @@ class _Ctx:
     not_ready: "list[str] | None" = None
 
 
+def _open_run_ledger(factory_root: Path, profile: dict) -> ApprovalLedger:
+    """Open the project's approval ledger and enforce F-128's AC-4 bar."""
+    ledger = ApprovalLedger.for_project(factory_root, profile["name"])
+    require_verify_check(profile, ledger)
+    return ledger
+
+
 def run_once(
     queue_path: Path | str,
     profile_path: Path | str | None = None,
@@ -3788,7 +3796,7 @@ def run_once(
     # gate runs under are exactly the content the owner approved.
     require_profile_approval(profile, factory_root, origin=str(profile_path))
     # F-63 AC-1: the owner ledger this run's every acting path consults.
-    ledger = ApprovalLedger.for_project(factory_root, profile["name"])
+    ledger = _open_run_ledger(factory_root, profile)
     admission(profile, protection or gh_branch_protection)
     # F-58 AC-4: prove the host can sandbox BEFORE the queue is read,
     # reclaimed, picked or anything is recorded — a host whose sandbox
@@ -5753,6 +5761,7 @@ class _RunState:
     # verdict, the numbered findings, the fix list, the PR body) is
     # exactly what it is without those rules.
     would_refuse: list = field(default_factory=list)
+    verify_evidence: "list[dict] | None" = None
 
     def observe(self, record: dict, head: "str | None" = None) -> None:
         """F-126: record one refusal an observing rule would have made.
@@ -7174,6 +7183,7 @@ def _round_reset(st: _RunState) -> None:
     st.final_field = None  # the final review's attempt-record summary
     st.final_exhausted = False  # a failed final review, repeats spent
     st.would_refuse = []  # F-126: this round's observed refusals
+    st.verify_evidence = None  # F-128: this round's verify evidence
 
 
 def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
@@ -8275,6 +8285,14 @@ def _layer_l1(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             # review (or anything else) can end the
             # round without a publish.
             _keep_wip(ctx, st, cast(str, st.head_sha))
+            v_report, st.verify_evidence = run_verify_after_l1(
+                st.profile, st.clean.root, st.runner,
+                egress_secrets=st.egress_secrets, observe=st.observe,
+                reports_dir=st.reports_dir, run_id=st.work.run_id,
+                attempt_no=st.attempt_no,
+            )
+            if v_report is not None:
+                st.reports["verify"] = v_report
     return None
 
 
@@ -8285,6 +8303,7 @@ def _layer_l2(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     # skips its regular review entirely: the repeat is
     # the round's review, over the full diff.
     if (st.l1 is not None and st.l1.verdict == "pass"
+            and (st.reports.get("verify") or {}).get("verdict") != "fail"
             and not st.final_pending):
         result = _review_round(ctx, st)
         if result is not None:
@@ -8703,6 +8722,7 @@ def _publish_body(ctx: _Ctx, st: _RunState) -> "tuple[str, str, list, bool]":
             # joins when F-97 lands its seats).
             implementer_model=st.provider_record.get(
                 "model"),
+            verify_evidence=st.verify_evidence,
         )
         if len(body) <= _PR_BODY_LIMIT:
             break

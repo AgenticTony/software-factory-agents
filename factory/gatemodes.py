@@ -166,7 +166,7 @@ RULES: "dict[str, Rule]" = {}
 # its module is imported, so without this list the registry would depend on
 # import order — the profile loader, which imports nothing else of the
 # package, would refuse a rule a run knows.
-RULE_MODULES: "tuple[str, ...]" = ()
+RULE_MODULES: "tuple[str, ...]" = ("factory.verify",)
 
 _LOADED: "set[str]" = set()
 

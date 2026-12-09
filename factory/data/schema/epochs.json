@@ -201,11 +201,25 @@
       "migration": {
         "kind": "none",
         "note": "an optional additive key: profiles without checklist load unchanged"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-08",
+      "wo": "F-128",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "project.schema.json gains the optional verify block (command, timeout_sec, health_check, evidence, optional files) and verify joins the F-63 security groups; approvals.schema.json gains the verify_check entry kind — additive: a profile without verify loads under the pre-F-128 rules",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "an optional additive key: no profile needs to change"
       },
       "fingerprint": {
         "schemas": {
           "tasks.schema.json": "e2369abacee53d948fa94ea05220fafeca99c816b13cd2d8788ca79586082865",
-          "project.schema.json": "78c414063b7790e370425400fc1153729dd47d4ed847d93e8cdbebd3edec675e"
+          "project.schema.json": "c489f33cbbc2ffc8cc6f59975308933b0b374f81ba38b510eb7215e1d814bc5c"
         },
         "functions": {
           "NON_EXECUTABLE_KINDS": "754109e838ef8dde8d170cbb6743eda5288735c39ebc908a134c4f4b93ba5b7d",
