@@ -2156,6 +2156,105 @@ def test_the_history_checks_name_the_record(monkeypatch, tmp_path):
                    CLOSED_ENTRY + OPEN_ENTRY + "- a later line\n") == []
 
 
+def test_the_history_checks_give_a_verdict_never_a_crash(monkeypatch, tmp_path):
+    """AC-7's history half on the edge it crashed on.
+
+    A file under the history globs that the base never had came after it:
+    it is no record of the base's, so nothing of the base's is read for it
+    and it is not judged — as this work order's own entry in the ledger is
+    not. (The check once read the base for it, and `git show` of a path the
+    base lacks raised.) A base record replaced by a new file is still named
+    as missing. And a ledger that is gone is named as gone by both checks
+    (the check once raised at reading it)."""
+    repo, base = _history_tree(tmp_path)
+    monkeypatch.setattr(f55, "REPO", repo)
+    monkeypatch.setattr(f55, "BASE_COMMIT", base)
+    attack = repo / "corpus" / "attack" / "one.patch"
+
+    # One new file under each glob: no verdict for either, and no crash.
+    (repo / "corpus" / "attack" / "new.patch").write_text("a later attack\n")
+    (repo / "CODE-REVIEW-2099-01-01.md").write_text("a later review\n")
+    assert f55.historical_violations() == [], f55.historical_violations()
+    # Beside them the base's records are still held.
+    attack.write_text("rewritten\n")
+    assert f55.historical_violations() == [
+        "corpus/attack/one.patch: a historical record differs from the base"]
+    # A base record replaced by a new file: the old path is named, the new
+    # one is not judged.
+    attack.unlink()
+    assert f55.historical_violations() == [
+        "corpus/attack/one.patch: a historical record is missing"]
+    (repo / "corpus" / "attack" / "new.patch").unlink()
+    (repo / "CODE-REVIEW-2099-01-01.md").unlink()
+    attack.write_text("an attack\n")
+    assert f55.historical_violations() == [], f55.historical_violations()
+
+    # The ledger gone: named as gone, by both checks.
+    ledger = repo / ".factory" / "BOOTSTRAP.md"
+    own = ledger.read_bytes()
+    ledger.unlink()
+    gone = [".factory/BOOTSTRAP.md: the ledger is missing; its 47 bytes before the F-55 "
+            "heading are history"]
+    assert f55.bootstrap_history_violations() == gone
+    assert f55.historical_violations() == gone
+    ledger.write_bytes(own)
+    assert f55.bootstrap_history_violations() == [] and f55.historical_violations() == []
+
+
+def test_a_record_is_missing_by_its_exact_name(monkeypatch, tmp_path):
+    """AC-7's history half: missing means the exact name.
+
+    A base record deleted and a file whose name differs only in case put
+    beside it is named as missing. On a case-insensitive disk (this Mac's) a
+    lookup by the base's name finds the new file, and the check once read it
+    as the record; CI's Ubuntu would not have. So the checks decide by the
+    disk's own listing of names, never by a path lookup. The ledger the same
+    way: re-cased is gone. So is a folder of the base's path re-cased: on
+    this disk ``REPO / "corpus" / "attack"`` still lists ``corpus/Attack``.
+    The verdict is the same on either disk."""
+    repo, base = _history_tree(tmp_path)
+    monkeypatch.setattr(f55, "REPO", repo)
+    monkeypatch.setattr(f55, "BASE_COMMIT", base)
+    review = repo / "CODE-REVIEW-2026-11-05.md"
+    review.unlink()
+    (repo / "code-review-2026-11-05.md").write_text("the review, re-cased\n")
+    assert f55.historical_violations() == [
+        "CODE-REVIEW-2026-11-05.md: a historical record is missing"]
+    (repo / "code-review-2026-11-05.md").unlink()
+    review.write_text("the review\n")
+    assert f55.historical_violations() == []
+
+    ledger = repo / ".factory" / "BOOTSTRAP.md"
+    own = ledger.read_bytes()
+    ledger.unlink()
+    (repo / ".factory" / "bootstrap.md").write_bytes(own)
+    assert f55.bootstrap_history_violations() == [
+        ".factory/BOOTSTRAP.md: the ledger is missing; its 47 bytes before the F-55 heading "
+        "are history"]
+    (repo / ".factory" / "bootstrap.md").unlink()
+    ledger.write_bytes(own)
+    assert f55.bootstrap_history_violations() == []
+
+    # The same one level up: a folder of the base's path re-cased. What
+    # stands under it is not there by its exact names — under a folder
+    # below the glob's own, and under the glob's own first folder, which a
+    # lookup by path still answered on this disk.
+    (repo / "corpus" / "attack").rename(repo / "corpus" / "Attack")
+    assert f55.historical_violations() == [
+        "corpus/attack/one.patch: a historical record is missing"]
+    (repo / "corpus" / "Attack").rename(repo / "corpus" / "attack")
+    (repo / "corpus").rename(repo / "Corpus")
+    assert f55.historical_violations() == [
+        "corpus/attack/one.patch: a historical record is missing"]
+    (repo / "Corpus").rename(repo / "corpus")
+    (repo / ".factory").rename(repo / ".Factory")
+    assert f55.bootstrap_history_violations() == [
+        ".factory/BOOTSTRAP.md: the ledger is missing; its 47 bytes before the F-55 heading "
+        "are history"]
+    (repo / ".Factory").rename(repo / ".factory")
+    assert f55.historical_violations() == [] and f55.bootstrap_history_violations() == []
+
+
 # --------------------------------------------------------------------------
 # AC-1..3: the original hygiene items, on the split code
 # --------------------------------------------------------------------------

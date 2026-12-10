@@ -2281,11 +2281,68 @@ def doc_violations() -> list:
     return problems
 
 
+def _disk_names(pattern: str) -> set[str]:
+    """The repo-relative names of the files a history glob names in the
+    tree, exactly as the disk lists them.
+
+    Every directory is read with ``os.scandir`` and each name is matched in
+    its exact case: a folder of the pattern in its parent's listing first,
+    then the names under it. No path lookup. On a case-insensitive disk
+    (macOS) ``REPO / "CODE-REVIEW-1.md"`` finds ``code-review-1.md`` and
+    ``REPO / ".factory"`` finds ``.Factory``, and a record would read as
+    here that CI's Ubuntu calls missing. The base's names are exact, so the
+    tree's are read exactly, folders too: a folder not there by its exact
+    name lists nothing. The two shapes :data:`HISTORICAL_GLOBS` uses: a
+    name pattern in one directory, and a directory followed by ``**``
+    (everything in it and below)."""
+    parts = pattern.split("/")
+    below = parts[-1] == "**"
+    names: set[str] = set()
+    directory, prefix = REPO, ""
+    for component in parts[:-1]:
+        try:
+            entries = list(os.scandir(directory))
+        except (NotADirectoryError, FileNotFoundError):
+            return names  # nothing of that name here
+        found = next((entry for entry in entries if entry.name == component
+                      and entry.is_dir(follow_symlinks=False)), None)
+        if found is None:
+            return names  # not there by its exact name: nothing to list under it
+        directory, prefix = Path(found.path), prefix + component + "/"
+    pending = [(directory, prefix)]
+    while pending:
+        directory, prefix = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except (NotADirectoryError, FileNotFoundError):
+            continue  # nothing of that name here: no file to list
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                if below:
+                    pending.append((Path(entry.path), prefix + entry.name + "/"))
+            elif fnmatch.fnmatchcase(entry.name, "*" if below else parts[-1]):
+                names.add(prefix + entry.name)
+    return names
+
+
+def _on_disk(relative: str) -> bool:
+    """Whether a file of exactly this name is in the tree, by its
+    directory's own listing (:func:`_disk_names`), never by a path lookup."""
+    return relative in _disk_names(relative)
+
+
 def bootstrap_history_violations() -> list:
     """The closed BOOTSTRAP entries — every byte before this work order's
-    ``## F-55`` heading — against the base."""
-    live = (REPO / ".factory" / "BOOTSTRAP.md").read_bytes()
+    ``## F-55`` heading — against the base.
+
+    A verdict, never a crash: a ledger that is gone is named as gone, by its
+    exact name. What came after the base — this work order's entry, a later
+    work order's — is not history and is not judged."""
     base = base_source(".factory/BOOTSTRAP.md")
+    if not _on_disk(".factory/BOOTSTRAP.md"):
+        return [f".factory/BOOTSTRAP.md: the ledger is missing; its {len(base)} bytes "
+                "before the F-55 heading are history"]
+    live = (REPO / ".factory" / "BOOTSTRAP.md").read_bytes()
     marker = b"\n## F-55"
     cut = live.index(marker) if marker in live else len(live)
     if cut != len(base) or live[:cut] != base:
@@ -2298,16 +2355,27 @@ def bootstrap_history_violations() -> list:
 
 
 def historical_violations() -> list:
-    """Every historical record against the base, byte for byte."""
+    """Every historical record against the base, byte for byte — and a
+    verdict for every path the history globs name, never a crash.
+
+    Byte-identical is a property of what the base holds. A record the base
+    had must still be here, unchanged, under its exact name: one that is
+    gone is named as missing — re-cased counts as gone, on any disk — and
+    one that differs as differing. A file under the globs that the base did
+    not have came after it, as this work order's own entry in the ledger
+    did, and is no record of the base's: it is not judged, and nothing of
+    the base's is read for it."""
     problems = bootstrap_history_violations()
-    paths = set()
+    on_disk: set[str] = set()
     for pattern in HISTORICAL_GLOBS:
-        paths.update(path.relative_to(REPO).as_posix()
-                     for path in REPO.glob(pattern) if path.is_file())
-        paths.update(path for path in _base_paths() if fnmatch.fnmatchcase(path, pattern))
-    for path in sorted(paths):
+        on_disk.update(_disk_names(pattern))
+    at_base = {path for path in _base_paths()
+               if any(fnmatch.fnmatchcase(path, pattern) for pattern in HISTORICAL_GLOBS)}
+    for path in sorted(at_base | on_disk):
+        if path not in at_base:
+            continue  # came after the base: no record of its, nothing of the base's to read
         live = REPO / path
-        if not live.is_file():
+        if path not in on_disk:
             problems.append(f"{path}: a historical record is missing")
         elif live.read_bytes() != base_source(path):
             problems.append(f"{path}: a historical record differs from the base")
