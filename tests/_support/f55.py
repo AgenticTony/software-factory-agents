@@ -765,9 +765,32 @@ class _Binder:
                 found.append(self.scopes[node])
         return found or [self.scopes[self.tree]]
 
+    def _comprehension_bound(self, at: ast.AST) -> frozenset:
+        """The names the generators of a comprehension bind around ``at``,
+        in every comprehension that encloses it. A comprehension is a scope
+        of its own: its targets shadow an import of the same name inside
+        it, and its first iterable is evaluated outside it."""
+        bound: set = set()
+        node, child = at, None
+        while node in self.parents:
+            parent = self.parents[node]
+            if isinstance(parent, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
+                                   ast.DictComp)):
+                first = parent.generators[0]
+                if not (node is first and child is first.iter):
+                    # Entered through the first iterable: evaluated outside the scope.
+                    for generator in parent.generators:
+                        bound.update(n.id for n in ast.walk(generator.target)
+                                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+            node, child = parent, node
+        return frozenset(bound)
+
     def _root(self, name: str, at: ast.AST, depth: int = 0) -> _Ref:
         if depth > 16:
             return _Ref("unresolved", why=f"`{name}` is an alias cycle")
+        if name in self._comprehension_bound(at):
+            return _Ref("unresolved", why=f"`{name}` is a comprehension's own variable "
+                                          "here, not the import of that name")
         for scope in self._scopes(at):
             if name in scope.globals:
                 continue
@@ -777,6 +800,11 @@ class _Binder:
             if name in scope.imports and name in scope.aliases:
                 return _Ref("unresolved", why=f"`{name}` is imported and also assigned "
                                               "in this file: either could be meant")
+            if name in scope.imports and name in scope.own_stores:
+                return _Ref("unresolved", why=f"`{name}` is imported and also rebound in "
+                                              "this file (a loop, with, except or match "
+                                              "target, or a def of that name): either "
+                                              "could be meant")
             if name in scope.imports:
                 origins = scope.imports[name]
                 if len(origins) > 1:
@@ -854,7 +882,11 @@ class _Binder:
         if depth > 16:
             return _Ref("unresolved", why="an alias cycle")
         root, _, rest = chain.partition(".")
-        ref = self._root(root, at, depth)
+        root_node: ast.expr = expr
+        while isinstance(root_node, ast.Attribute):
+            root_node = root_node.value
+        # Where the name itself stands, so a comprehension holding it is seen.
+        ref = self._root(root, root_node if isinstance(root_node, ast.Name) else at, depth)
         if ref.kind != "module":
             return ref
         module = self.world.walk(ref.module, rest.split(".") if rest else [])

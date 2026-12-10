@@ -337,6 +337,71 @@ class Library:
 '''
 
 
+#: The resolver's corner (reported in S2a; fixed after part 1). A
+#: comprehension is a scope of its own: inside it its targets shadow an
+#: import of the same name, so a seam call written there patches the
+#: loop's variable — never the module — and must not read live.
+PLANTED_SEAM_IN_A_COMPREHENSION = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    '_PATCHED = [monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+    "            for library in [object()]]\n"
+)
+PLANTED_SEAM_IN_A_NESTED_COMPREHENSION = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    '_PATCHED = [[monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+    "             for _ in row] for library in [object()]]\n"
+)
+#: A comprehension's first iterable is evaluated outside its own scope: the
+#: alias there is still the module.
+PLANTED_SEAM_IN_A_FIRST_ITERABLE = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "_SEEN = [library for library\n"
+    '          in [monkeypatch.setattr(library, "recorded_repos", lambda: []), object()]]\n'
+)
+#: Controls: a comprehension elsewhere binds nothing for a seam outside it.
+PLANTED_SEAM_BESIDE_A_COMPREHENSION = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "_SEEN = [library for library in [object()]]\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: The same shape without a comprehension: a module-level loop that rebinds
+#: the alias leaves it the loop's last value, not the module.
+PLANTED_SEAM_AFTER_A_LOOP_REBINDS_THE_ALIAS = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "for library in [object()]:\n"
+    "    pass\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: …and a loop that rebinds another name changes nothing.
+PLANTED_SEAM_AFTER_ANOTHER_LOOP = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "for other in [object()]:\n"
+    "    pass\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+
+
 def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
              modules: dict | None = None, base: dict | None = None,
              probe_only: bool = False) -> list:
@@ -487,6 +552,28 @@ def test_ac_4(monkeypatch):
         "tests/_planted_f55.py:6: violation factory.orchestrator.N: " + together,
         "tests/_planted_f55.py:7: violation factory.pipeline_planted.N: " + together], \
         "a pair that still misses a reader is named, on both of its seams"
+
+    # The resolver's corner (reported in S2a; fixed after part 1): a
+    # comprehension is a scope of its own, and an alias that its own file
+    # rebinds is no longer trusted to be the import.
+    corner = ("tests/_planted_f55.py:4: violation .: unresolvable target: `library` is a "
+              "comprehension's own variable here, not the import of that name")
+    rebind = ("tests/_planted_f55.py:9: violation .: unresolvable target: `library` is imported "
+              "and also rebound in this file (a loop, with, except or match target, or a def of "
+              "that name): either could be meant")
+    live = dict(library=PLANTED_READING_LIBRARY, probe_only=True)
+    assert _planted(PLANTED_SEAM_IN_A_COMPREHENSION, **live) == [corner], \
+        "a seam inside a comprehension that binds the alias's name patches the loop's variable"
+    assert _planted(PLANTED_SEAM_IN_A_NESTED_COMPREHENSION, **live) == [corner], \
+        "the outer comprehension's target shadows inside the inner one"
+    assert _planted(PLANTED_SEAM_IN_A_FIRST_ITERABLE, **live) == [], \
+        "a comprehension's first iterable is evaluated outside its own scope"
+    assert _planted(PLANTED_SEAM_BESIDE_A_COMPREHENSION, **live) == [], \
+        "a comprehension elsewhere shadows nothing for a seam outside it"
+    assert _planted(PLANTED_SEAM_AFTER_A_LOOP_REBINDS_THE_ALIAS, **live) == [rebind], \
+        "a module-level loop that rebinds the alias leaves it the loop's last value"
+    assert _planted(PLANTED_SEAM_AFTER_ANOTHER_LOOP, **live) == [], \
+        "a loop that rebinds another name changes nothing"
 
     # B2 (review): a name that only a parameter, a local or a function-local
     # import shares with the global is not a read of it.
