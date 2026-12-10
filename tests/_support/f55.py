@@ -166,6 +166,12 @@ class _Scope:
         self.global_names: set[str] = set()
         self.nonlocal_names: set[str] = set()
         self.comprehension_targets: set[str] = set()  # bound in the comprehension's own scope
+        # Filled by :func:`_scopes_of` once every scope exists — ``name ->
+        # "global" | "nonlocal"`` — for a binding of THIS scope that a
+        # nested scope rebinds: a function's ``global`` store into the
+        # module's, a nested function's ``nonlocal`` store into its
+        # enclosing function's. Either could be meant where the alias stands.
+        self.rebound: dict[str, str] = {}
         args = getattr(node, "args", None)
         if args is not None:  # a function or lambda: its parameters are locals
             for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg,
@@ -248,8 +254,53 @@ def _scopes_of(tree: ast.Module) -> dict:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
                                  ast.ClassDef)):
                 scopes[node] = _Scope(node)
+        _note_rebinds(tree, scopes)
         tree._f55_scopes = scopes
     return scopes
+
+
+def _scope_bindings(scope: _Scope) -> frozenset:
+    """Every name a scope binds, however it does: a store, an alias, an
+    import, a class."""
+    return frozenset(scope.own_stores | scope.aliases.keys() | scope.imports.keys()
+                     | scope.classes)
+
+
+def _note_rebinds(tree: ast.Module, scopes: dict) -> None:
+    """Tell each scope which of its bindings a NESTED scope rebinds.
+
+    A function that declares ``global X`` and binds ``X`` rebinds the
+    MODULE's ``X``; one that declares ``nonlocal X`` and binds it rebinds
+    the nearest enclosing function's that binds ``X``. Where that function
+    has run, the name is no longer what it was imported as — so the scope
+    holding the binding is told, and resolves the name to neither (review,
+    round 1, B1; the ``nonlocal`` side is its sibling). A declaration with
+    no binding behind it rebinds nothing.
+    """
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def enclosing_function(node: ast.AST) -> ast.AST | None:
+        node = parents.get(node)
+        while node is not None and not isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            node = parents.get(node)
+        return node
+
+    for node, scope in scopes.items():
+        if node is tree:
+            continue  # the module binds its own names; nothing is nested in it
+        bound = _scope_bindings(scope)
+        for name in sorted(scope.global_names & bound):
+            scopes[tree].rebound.setdefault(name, "global")
+        for name in sorted(scope.nonlocal_names & bound):
+            holder = enclosing_function(node)
+            while holder is not None and name not in _scope_bindings(scopes[holder]):
+                holder = enclosing_function(holder)
+            if holder is not None:
+                scopes[holder].rebound.setdefault(name, "nonlocal")
 
 
 _OUTER_SCOPE = ("annotation", "returns")  # never evaluated under PEP 563
@@ -805,6 +856,10 @@ class _Binder:
                                               "this file (a loop, with, except or match "
                                               "target, or a def of that name): either "
                                               "could be meant")
+            if name in scope.imports and name in scope.rebound:
+                return _Ref("unresolved", why=f"`{name}` is imported and also rebound from a "
+                                              f"nested scope (a `{scope.rebound[name]}` store): "
+                                              "either could be meant")
             if name in scope.imports:
                 origins = scope.imports[name]
                 if len(origins) > 1:
@@ -882,11 +937,10 @@ class _Binder:
         if depth > 16:
             return _Ref("unresolved", why="an alias cycle")
         root, _, rest = chain.partition(".")
-        root_node: ast.expr = expr
-        while isinstance(root_node, ast.Attribute):
-            root_node = root_node.value
-        # Where the name itself stands, so a comprehension holding it is seen.
-        ref = self._root(root, root_node if isinstance(root_node, ast.Name) else at, depth)
+        # Resolved where the chain stands: ``at`` is the chain's node or the
+        # one holding it, so a comprehension around the chain is seen, and a
+        # name standing for an argument is resolved where that argument is.
+        ref = self._root(root, at, depth)
         if ref.kind != "module":
             return ref
         module = self.world.walk(ref.module, rest.split(".") if rest else [])
@@ -1181,8 +1235,16 @@ def _count_entries(monkeypatch, entered: dict) -> None:
     seams under AC-4(a): when a function moves and nothing in
     ``orchestrator.py`` reads the name any more, the guard fails here
     first, and the counter follows its reader in the same slice.
+
+    The patch goes where the readers are; the function it wraps is read
+    where it is DEFINED, through its own home — never through a module
+    that only imports it (AC-6's second-hand read check). One of the six
+    has moved already: ``_record_publish_followup`` lives in the pipeline
+    package, and the callers it still has in the orchestrator read it
+    there.
     """
     import factory.orchestrator as orch
+    from factory.pipeline import accounting
 
     def counted(key: str, real):
         def wrapper(*args, **kwargs):
@@ -1201,7 +1263,7 @@ def _count_entries(monkeypatch, entered: dict) -> None:
     monkeypatch.setattr(orch, "revalidate_pr_base",
                         counted("revalidate_pr_base", orch.revalidate_pr_base))
     monkeypatch.setattr(orch, "_record_publish_followup",
-                        counted("_record_publish_followup", orch._record_publish_followup))
+                        counted("_record_publish_followup", accounting._record_publish_followup))
 
 
 def _json_bytes(value) -> bytes:
@@ -2058,7 +2120,9 @@ def moved() -> dict:
     """``function -> its module path`` for every BASE-orchestrator function
     that now lives outside ``orchestrator.py`` — read off history and the
     tree, never kept by hand. Empty until S2a moves the first function. The
-    docs check, the re-export check and the source readers follow it."""
+    docs check and the source readers follow it; the re-export check and
+    the second-hand read check are held against :func:`moved_bindings`,
+    which has these functions with the classes and the constants."""
     born = definitions_at_base().get(ORCHESTRATOR, {})
     now = definitions_now()
     split = set(split_modules())
@@ -2072,7 +2136,61 @@ def moved() -> dict:
     return homes
 
 
+def _own_bindings(tree: ast.Module) -> frozenset:
+    """The names a module binds by its own top-level statement — a def, a
+    class, an assignment, a loop's or a ``with``'s target — never an
+    import, and never a comprehension's target (it binds in the
+    comprehension's own scope)."""
+    scope = _scopes_of(tree)[tree]
+    return frozenset((scope.own_stores - scope.comprehension_targets)
+                     | scope.aliases.keys() | scope.classes) - scope.imports.keys()
+
+
+@functools.lru_cache(maxsize=1)
+def moved_bindings() -> dict:
+    """``name -> its module path`` for every module-level binding the BASE
+    orchestrator made by its own statement — a function, a class or an
+    assignment — that only a module under ``factory/pipeline/`` makes now.
+    :func:`moved` is the functions among these, for the checks that are
+    about code; this is every name a reader can reach, a constant's
+    included, and is what the second-hand read check
+    (:func:`secondhand_read_violations`) and the re-export check
+    (:func:`reexport_violations`) are held against."""
+    born = _own_bindings(ast.parse(base_source(ORCHESTRATOR)))
+    now = {path: _own_bindings(_file_tree(REPO / path)) for path in split_modules()}
+    homes = {}
+    for name in sorted(born):
+        kept = sorted(path for path, names in now.items() if name in names)
+        if kept and kept[0] != ORCHESTRATOR:
+            homes[name] = kept[0]
+    return homes
+
+
+def _module_path(world: _World, dotted: str) -> str:
+    """A factory module's file as the tree shows it: its real one, or the
+    one a planted module would have."""
+    path = (REPO / (dotted.replace(".", "/") + ".py") if dotted in world._planted_modules
+            else world._path_of(dotted))
+    return path.relative_to(REPO).as_posix()
+
+
+def _moved_name(bound: str, origins: Iterable, homes: dict, dotted_of: dict) -> "str | None":
+    """The moved name an import binding stands for: the name it binds
+    (``from x import N``) or the one the import renamed (``from x import N
+    as _N``) — when the import takes it from the module that defines it
+    now. A same-named function imported from any other module is that
+    module's own (``factory.status`` has a ``_tokens`` of its own beside
+    the one that moved), and no reference to the name that moved."""
+    for origin in origins:
+        holder, _, original = origin.rpartition(".")
+        home = homes.get(original)
+        if home is not None and holder == dotted_of.get(home, home):
+            return original
+    return None
+
+
 _SECTION = re.compile(r"^### (F-\d+) ")
+_PHASE = re.compile(r"^#{1,2} ")
 
 
 def _open_line_numbers(document: str, ledger: str, current: str = "F-55") -> set:
@@ -2081,13 +2199,20 @@ def _open_line_numbers(document: str, ledger: str, current: str = "F-55") -> set
     section whose work order the ledger does not record — or which is
     ``current``, the work order under construction. A recorded work
     order's section is history: it says where a function lived when that
-    work order was built, and stays byte for byte."""
+    work order was built, and stays byte for byte.
+
+    A phase heading (``## …``) ends the section before it: what stands
+    under it, up to the phase's first ``### F-NN``, is no work order's and
+    is current, whatever the ledger says of the work order above it
+    (review, round 1, B2)."""
     recorded = set(re.findall(r"^## (F-\d+)\b", ledger, re.M))
     open_numbers, section = set(), None
     for number, line in enumerate(document.split("\n"), start=1):
         heading = _SECTION.match(line)
         if heading:
             section = heading.group(1)
+        elif _PHASE.match(line):
+            section = None
         if section is None or section == current or section not in recorded:
             open_numbers.add(number)
     return open_numbers
@@ -2277,14 +2402,29 @@ def toolkit_cycle_broken() -> list:
     return []
 
 
-def reexport_violations() -> list:
+def reexport_violations(planted_modules: dict | None = None,
+                        moved_names: "dict | None" = None) -> list:
     """Every module that binds a moved name its own code never reads — a
     re-export left for its callers' sake — and every ``__all__`` outside
-    the name's home that offers it."""
-    problems = []
-    world = _shared_world()
+    the name's home that offers it.
+
+    A moved name is whatever :func:`moved_bindings` names — a function, a
+    class or a constant — or what ``moved_names`` plants, and a module
+    binds it under the name it moved as or under one the import gave it
+    (``from x import N as _N``): the provider's side of a second-hand read
+    (review, round 1, A1). An import of a same-named function from a
+    module that is not the name's home is that module's own, and no
+    reference to the name that moved (:func:`_moved_name`).
+    ``planted_modules`` adds modules that do not exist."""
+    homes = moved_bindings() if moved_names is None else moved_names
+    if not homes:
+        return []
+    world = _World(planted_modules=planted_modules) if planted_modules else _shared_world()
     through = world.read_through()
-    for dotted in sorted(world.factory_modules()):
+    modules = sorted(set(world.factory_modules()) | set(world._planted_modules))
+    dotted_of = {_module_path(world, dotted): dotted for dotted in modules}
+    problems = []
+    for dotted in modules:
         surface = world.surface(dotted)
         tree = world._tree(dotted)
         exported: set = set()
@@ -2293,18 +2433,103 @@ def reexport_violations() -> list:
                     isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets):
                 exported = {elt.value for elt in getattr(node.value, "elts", ())
                             if isinstance(elt, ast.Constant)}
-        for name, home in sorted(moved().items()):
-            if home == world._path_of(dotted).relative_to(REPO).as_posix():
-                continue
-            if name in exported:
+        for name, home in sorted(homes.items()):
+            if dotted != dotted_of.get(home, home) and name in exported:
                 problems.append(f"{dotted} lists the moved `{name}` in __all__: a re-export")
-            if name in surface.imports and name not in surface.read \
-                    and name not in through.get(dotted, ()):
+        for bound, origins in sorted(_scopes_of(tree)[tree].imports.items()):
+            name = _moved_name(bound, origins, homes, dotted_of)
+            if name is None or dotted == dotted_of.get(homes[name], homes[name]):
+                continue  # not a moved name; or its own home, binding what it defines
+            as_ = f" as `{bound}`" if bound != name else ""
+            if bound not in surface.read and bound not in through.get(dotted, ()):
                 problems.append(
-                    f"{dotted} binds the moved `{name}` but nothing reads it through "
+                    f"{dotted} binds the moved `{name}`{as_} but nothing reads it through "
                     f"that module: a re-export for its callers' sake "
-                    f"(it lives in {home})")
-    return problems
+                    f"(it lives in {homes[name]})")
+    return sorted(problems)
+
+
+def _object_reads(node: ast.AST, binder: _Binder):
+    """``(module, name)`` for each way ``node`` loads a name THROUGH a
+    factory module that its object expression resolves to: an attribute
+    load ``<module>.<name>``, and ``getattr(<module>, "<name>")`` with a
+    literal name. The binding is resolved where it stands — an alias, a
+    module-level or a function-local import (:class:`_Binder`). A name held
+    in a variable, a subscript or a parameter-carried module is no read
+    this can see."""
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+        ref = binder.chain(node.value, node)
+        if ref.kind == "module":
+            yield ref.module, node.attr
+        return
+    if isinstance(node, ast.Call):
+        callee = _dotted(node.func)
+        if (callee is not None and callee.split(".")[-1] == "getattr"
+                and len(node.args) >= 2 and not isinstance(node.args[0], ast.Starred)
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)):
+            ref = binder.chain(node.args[0], node)
+            if ref.kind == "module":
+                yield ref.module, node.args[1].value
+
+
+def secondhand_read_violations(planted_tests: dict | None = None,
+                               planted_modules: dict | None = None,
+                               moved_names: "dict | None" = None) -> list:
+    """AC-6: every load under ``factory/`` and ``tests/`` of a moved name
+    read SECOND-HAND — through a factory module that does not define it,
+    and so only imports it, or does not bind it at all. The import check
+    (:func:`import_violations`) sees ``from X import name``; this sees the
+    reference that never was an import statement: ``orchestrator.name``
+    read where the orchestrator only imports ``name`` for the readers it
+    kept (review, round 1, A1). It is a re-export's other half — the
+    caller it was left for — and it breaks the day that import goes.
+
+    Judged on MOVED names only (:func:`moved_bindings`, or ``moved_names``
+    planted): a function, a class or a constant, read under the name it
+    moved as or under one the importing module gave it (``from x import N
+    as _N``). A name that never moved is read through the module importing
+    it all over the base's own tests, and AC-6 clears those its own way.
+    A read through the name's home, and through a module that defines a
+    name of its own, is no violation. Each line names where the read is,
+    the module read through, and the one that defines the name.
+    """
+    homes = moved_bindings() if moved_names is None else moved_names
+    if not homes:
+        return []
+    planted = bool(planted_tests or planted_modules)
+    world = _World(planted_tests, planted_modules) if planted else _shared_world()
+    modules = sorted(set(world.factory_modules()) | set(world._planted_modules))
+    dotted_of = {_module_path(world, dotted): dotted for dotted in modules}
+    # A planted world scans what it planted: the files on disk are the same
+    # in every world, and are the unplanted run's to judge.
+    scanned = sorted(world._planted_modules) if planted else modules
+    files = [(_module_path(world, dotted), dotted) for dotted in scanned]
+    tests = sorted(world.test_sources())
+    if planted:
+        tests = [rel for rel in tests if rel in world._planted_tests]
+    files.extend((rel, rel) for rel in tests)
+    problems = []
+    for rel, key in files:
+        binder = world.binder(key)
+        for node in ast.walk(binder.tree):
+            for module, name in _object_reads(node, binder):
+                tree = world._tree(module)
+                scope = _scopes_of(tree)[tree]
+                if name in _own_bindings(tree):
+                    continue  # a name of this module's own, whatever moved elsewhere
+                original = _moved_name(name, scope.imports.get(name, ()), homes, dotted_of)
+                if original is None:
+                    if name in scope.imports or name not in homes:
+                        continue  # never moved; or another module's own function of that name
+                    original = name  # bound here by nothing at all: not even an import
+                if module == dotted_of.get(homes[original], homes[original]):
+                    continue  # read through the module that defines it
+                as_ = f" as `{name}`" if name != original else ""
+                bound = "only imports it" if name in scope.imports else "does not bind it"
+                problems.append(f"{rel}:{node.lineno}: reads the moved `{original}` through "
+                                f"{module}{as_}, which {bound}; it is defined in {homes[original]}")
+    return sorted(set(problems))
 
 
 # ---- AC-6: the tests that read a module's source ---------------------------
@@ -2461,14 +2686,16 @@ def _source_of(expr: ast.expr, binder: _Binder, at: ast.AST, split: list) -> str
     return ref.module if ref.kind == "module" else None
 
 
-def source_mentions() -> dict:
+def source_mentions(planted_tests: dict | None = None) -> dict:
     """``file::qualname -> the split modules whose SOURCE a function or a
     module-level block under ``tests/`` names``: a path string naming one
-    of their files, or ``inspect.getsource`` on a name imported from one."""
+    of their files, or ``inspect.getsource`` on a name imported from one.
+    ``planted_tests`` (repo-relative path -> source) adds files that do
+    not exist, so a test can plant a reader."""
     split = split_dotted()
     paths, basenames, packages = _split_names()
     found: dict = {}
-    world = _shared_world()
+    world = _World(planted_tests) if planted_tests else _shared_world()
     for rel in world.test_sources():
         binder = world.binder(rel)
         tree = binder.tree

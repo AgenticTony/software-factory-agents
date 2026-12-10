@@ -401,6 +401,111 @@ PLANTED_SEAM_AFTER_ANOTHER_LOOP = (
     '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
 )
 
+#: Review, round 1 (B1): a store that reaches a scope's binding from a
+#: NESTED scope rebinds it — a function's ``global`` store into the
+#: module's alias. Where that function has run, the name is whatever it
+#: stored, so the seam resolves to neither.
+PLANTED_SEAM_AFTER_A_GLOBAL_REBINDS_THE_ALIAS = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def _rebind():\n"
+    "    global library\n"
+    "    library = object()\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    "    _rebind()\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: …from any depth: a function inside a function stores the global the same.
+PLANTED_SEAM_AFTER_A_NESTED_GLOBAL_REBINDS_THE_ALIAS = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def _outer():\n"
+    "    def _rebind():\n"
+    "        global library\n"
+    "        library = object()\n"
+    "\n"
+    "    return _rebind\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    "    _outer()()\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: …and from a class body: a ``global`` store there is the module's too.
+PLANTED_SEAM_AFTER_A_CLASS_BODY_GLOBAL_REBIND = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "class Rebind:\n"
+    "    global library\n"
+    "    library = object()\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: The sibling, found while planting B1: a nested function's ``nonlocal``
+#: store rebinds the ENCLOSING function's own function-local alias.
+PLANTED_SEAM_AFTER_A_NONLOCAL_REBINDS_THE_ALIAS = (
+    "def test_planted(monkeypatch):\n"
+    "    import factory.planted_library as library\n"
+    "\n"
+    "    def _rebind():\n"
+    "        nonlocal library\n"
+    "        library = object()\n"
+    "\n"
+    "    _rebind()\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: …through functions between that do not bind it: the store reaches the
+#: one that does.
+PLANTED_SEAM_AFTER_A_DEEP_NONLOCAL_REBINDS_THE_ALIAS = (
+    "def test_planted(monkeypatch):\n"
+    "    import factory.planted_library as library\n"
+    "\n"
+    "    def _middle():\n"
+    "        def _rebind():\n"
+    "            nonlocal library\n"
+    "            library = object()\n"
+    "\n"
+    "        _rebind()\n"
+    "\n"
+    "    _middle()\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+#: Controls: a ``global`` declaration with no store behind it rebinds
+#: nothing, and neither does a store of another name.
+PLANTED_SEAM_AFTER_A_BARE_GLOBAL_DECLARATION = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def _peek():\n"
+    "    global library\n"
+    "    return library\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    "    _peek()\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+PLANTED_SEAM_AFTER_A_GLOBAL_STORE_OF_ANOTHER_NAME = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def _rebind():\n"
+    "    global other\n"
+    "    other = object()\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    "    _rebind()\n"
+    '    monkeypatch.setattr(library, "recorded_repos", lambda: [])\n'
+)
+
 
 def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
              modules: dict | None = None, base: dict | None = None,
@@ -574,6 +679,32 @@ def test_ac_4(monkeypatch):
         "a module-level loop that rebinds the alias leaves it the loop's last value"
     assert _planted(PLANTED_SEAM_AFTER_ANOTHER_LOOP, **live) == [], \
         "a loop that rebinds another name changes nothing"
+
+    # B1 (review, round 1): the same from INSIDE a nested scope. A
+    # function's `global` store rebinds the module's alias; a nested
+    # function's `nonlocal` store rebinds its enclosing function's (the
+    # sibling, found while planting B1). Either could be meant.
+    def rebind(kind: str, line: int) -> str:
+        return (f"tests/_planted_f55.py:{line}: violation .: unresolvable target: `library` is "
+                f"imported and also rebound from a nested scope (a `{kind}` store): "
+                "either could be meant")
+
+    assert _planted(PLANTED_SEAM_AFTER_A_GLOBAL_REBINDS_THE_ALIAS, **live) == [
+        rebind("global", 11)], "a function's global store rebinds the module's alias"
+    assert _planted(PLANTED_SEAM_AFTER_A_NESTED_GLOBAL_REBINDS_THE_ALIAS, **live) == [
+        rebind("global", 14)], "a function inside a function stores the global the same"
+    assert _planted(PLANTED_SEAM_AFTER_A_CLASS_BODY_GLOBAL_REBIND, **live) == [
+        rebind("global", 10)], "a global store in a class body is the module's too"
+    assert _planted(PLANTED_SEAM_AFTER_A_NONLOCAL_REBINDS_THE_ALIAS, **live) == [
+        rebind("nonlocal", 9)], "a nested function's nonlocal store rebinds the local alias"
+    assert _planted(PLANTED_SEAM_AFTER_A_DEEP_NONLOCAL_REBINDS_THE_ALIAS, **live) == [
+        rebind("nonlocal", 12)], "the store reaches the function that binds the alias"
+    # A declaration with no store behind it rebinds nothing; nor does a
+    # store of another name.
+    assert _planted(PLANTED_SEAM_AFTER_A_BARE_GLOBAL_DECLARATION, **live) == [], \
+        "a global declaration that stores nothing leaves the alias the import"
+    assert _planted(PLANTED_SEAM_AFTER_A_GLOBAL_STORE_OF_ANOTHER_NAME, **live) == [], \
+        "a global store of another name changes nothing"
 
     # B2 (review): a name that only a parameter, a local or a function-local
     # import shares with the global is not a read of it.
@@ -1029,13 +1160,16 @@ def test_ac_5_pin_list():
 
 def test_ac_6():
     """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and
-    function-local) imports a name from the module that defines it; every
-    seam passes AC-4(a); every test that reads a module's source is
+    function-local) imports a name from the module that defines it, and no
+    moved name is read through a module that only imports it; every seam
+    passes AC-4(a); every test that reads a module's source is
     registered with a mutant its property dies on; the goldens are
     byte-identical; and the collected test ids differ from the base only
     by renames listed in BOOTSTRAP, with none deleted, skipped or xfailed.
     """
     problems = f55.import_violations()
+    assert not problems, "\n".join(problems)
+    problems = f55.secondhand_read_violations()
     assert not problems, "\n".join(problems)
     assert not f55.seam_violations(), "\n".join(f55.seam_violations())
     problems = f55.source_reader_violations()
@@ -1321,13 +1455,60 @@ def test_a_string_names_a_split_module_only_when_it_is_unambiguous():
         assert "factory.pipeline" not in mentions.get(test, ()), (test, mentions.get(test))
 
 
+#: Review, round 1 (C1): readers of a split module's source through
+#: ``inspect.getsource``. One file binds the module inside the test alone —
+#: nothing at the top of the file could resolve it by accident; the other
+#: binds it at the top of the file, and not at all inside a comprehension
+#: that rebinds the alias.
+PLANTED_GETSOURCE_LOCAL_IMPORT = (
+    "import inspect\n"
+    "\n"
+    "\n"
+    "def test_local_import():\n"
+    "    from factory import orchestrator\n"
+    "\n"
+    "    return inspect.getsource(orchestrator)\n"
+)
+PLANTED_GETSOURCE_MODULE_IMPORT = (
+    "import inspect\n"
+    "import factory.orchestrator as orchestrator\n"
+    "\n"
+    "\n"
+    "def test_module_import():\n"
+    "    return inspect.getsource(orchestrator)\n"
+    "\n"
+    "\n"
+    "def test_rebound_in_a_comprehension():\n"
+    "    return [inspect.getsource(orchestrator) for orchestrator in [object()]]\n"
+)
+
+
 def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
     """AC-6's source-reader check (S2a): on what a reader NAMES now, not on
     the list it was registered with. A reader of the split package's
     directory follows the split as it grows; a registered list the reader
     no longer honours is a finding of its own; and a reader about a
     function reads that function's home, wherever the code has moved it —
-    an entry claiming the new home excuses nothing."""
+    an entry claiming the new home excuses nothing.
+
+    A module handed to ``inspect.getsource`` is resolved where that
+    argument stands (review, round 1, C1): one imported inside the test
+    names the source as surely as one imported at the top of the file,
+    and one a comprehension rebinds names nothing."""
+    # The real census on two planted files, before anything below is stubbed.
+    def census(path: str, source: str) -> dict:
+        found = f55.source_mentions(planted_tests={path: source})
+        return {key: named for key, named in found.items() if key.startswith(path)}
+
+    local = "tests/_planted_local.py"
+    assert census(local, PLANTED_GETSOURCE_LOCAL_IMPORT) == {
+        f"{local}::test_local_import": ("factory.orchestrator",)}, \
+        "a module imported inside the test names its source"
+    top = "tests/_planted_top.py"
+    assert census(top, PLANTED_GETSOURCE_MODULE_IMPORT) == {
+        f"{top}::test_module_import": ("factory.orchestrator",)}, (
+        "a module bound at the top of the file names its source; "
+        "one a comprehension rebinds names none")
     registered = [problem for problem in f55.source_reader_violations()
                   if "registered" in problem or "drop the entry" in problem]
     assert not registered, "no reader of the real tree is unregistered, stale or mislisted"
@@ -1383,24 +1564,45 @@ def test_only_open_build_order_sections_are_current():
     current documents. A section whose work order the ledger records is
     history — it says where a function lived when that work order was
     built — and stays byte for byte; the work order under construction
-    stays current whatever the ledger says."""
+    stays current whatever the ledger says. A phase heading ends the
+    section before it: what stands under it, up to the phase's first work
+    order, is no work order's and is current (review, round 1, B2)."""
     document = "\n".join([
         "## Queue", "", "| F-01 | done |", "",
         "### F-53 — Split `_run_task`", "`_record_publish_followup` is 170 lines", "",
+        "## Phase 1r — Review remediation", "Every finding of the review: a section below.", "",
         "### F-55 — Module hygiene", "`_record_publish_followup` moves", "",
         "### F-132 — prompts", "a plan", "",
+        "## Phase 1c — First outside project", "The first project outside this repo.", "",
         "### F-83 — attempt records", "`_attempt_cost`", "",
     ])
-    preamble, own, f132, f83 = {1, 2, 3, 4}, {8, 9, 10}, {11, 12, 13}, {14, 15, 16}
+    preamble = {1, 2, 3, 4}
+    own, f132, f83 = {11, 12, 13}, {14, 15, 16}, {20, 21, 22}
+    phase_1r, phase_1c = {8, 9, 10}, {17, 18, 19}
     # F-53 and F-132 are recorded: their sections are history.
     ledger = "## F-53 — Split\n\n## F-132 — prompts\n"
-    assert f55._open_line_numbers(document, ledger) == preamble | own | f83
+    assert f55._open_line_numbers(document, ledger) == (
+        preamble | phase_1r | own | phase_1c | f83), "a phase's intro is no work order's"
     # The work order under construction is current once its entry exists too.
     ledger += "\n## F-55 — Module hygiene\n"
-    assert f55._open_line_numbers(document, ledger) == preamble | own | f83
+    assert f55._open_line_numbers(document, ledger) == preamble | phase_1r | own | phase_1c | f83
     # A section with no entry yet is current, whatever its number.
     late = f55._open_line_numbers(document, "## F-53 — Split\n\n## F-83 — attempt records\n")
-    assert late == preamble | own | f132, late
+    assert late == preamble | phase_1r | own | f132 | phase_1c, late
+    # And on the real BUILD-ORDER.md: every line under a phase heading, up to
+    # its first section, is current whatever the ledger says of the work
+    # order above it.
+    text = (f55.REPO / "BUILD-ORDER.md").read_text(encoding="utf-8")
+    ledger = (f55.REPO / ".factory" / "BOOTSTRAP.md").read_text(encoding="utf-8")
+    under_phase, phase = set(), None
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line.startswith("#"):
+            phase = number if line.startswith("## ") else None
+        elif phase is not None:
+            under_phase.add(number)
+    assert under_phase, "BUILD-ORDER.md has no line under a phase heading: this check is vacuous"
+    open_numbers = f55._open_line_numbers(text, ledger)
+    assert under_phase <= open_numbers, sorted(under_phase - open_numbers)
 
 
 def test_the_package_stays_below_the_orchestrator():
@@ -1408,12 +1610,53 @@ def test_the_package_stays_below_the_orchestrator():
     module under ``factory/pipeline/`` imports the orchestrator, at import
     time or deferred; the import graph has no cycle; and no module binds a
     moved name its own code never reads — a re-export left for its
-    callers' sake. (``test_ac_5`` and ``test_ac_2`` take these over when
-    the whole split is built.)"""
+    callers' sake. A moved name is a function, a class or a constant, bound
+    under the name it moved as or under one the import gave it (review,
+    round 1: the provider's side of a second-hand read). (``test_ac_5``
+    and ``test_ac_2`` take these over when the whole split is built.)"""
     assert f55.moved(), "no function has moved yet: nothing to judge"
     assert not f55.layering_violations(), "\n".join(f55.layering_violations())
     assert not f55.cycle_violations(), "\n".join(f55.cycle_violations())
     assert not f55.reexport_violations(), "\n".join(f55.reexport_violations())
+
+    home = "factory.pipeline_planted"
+
+    def binds(as_: str = "", name: str = "N") -> str:
+        return (f"factory.planted_holder binds the moved `{name}`{as_} but nothing reads it "
+                f"through that module: a re-export for its callers' sake (it lives in {home})")
+
+    # A module that imports a moved name and reads it there is no re-export…
+    assert _reexported("from factory.pipeline_planted import N, CAP\n\n\n"
+                       "def caller():\n    return N(), CAP\n") == []
+    # …and one that imports it for its callers alone is: a function, a
+    # constant, or the name under the one the import gave it.
+    assert _reexported("from factory.pipeline_planted import N\n") == [binds()]
+    assert _reexported("from factory.pipeline_planted import CAP\n") == [binds("", "CAP")]
+    assert _reexported("from factory.pipeline_planted import N as _N\n") == [
+        binds(" as `_N`")], "a renamed import is a re-export all the same"
+    # …as is a module that offers it in ``__all__``.
+    assert _reexported('__all__ = ["N"]\nfrom factory.pipeline_planted import N\n\n\n'
+                       "def caller():\n    return N()\n") == [
+        "factory.planted_holder lists the moved `N` in __all__: a re-export"]
+    # A name another factory module reads THROUGH the importer is read.
+    assert _reexported("from factory.pipeline_planted import N\n",
+                       "import factory.planted_holder as holder\n\n\n"
+                       "def caller():\n    return holder.N()\n") == [], \
+        "a module that another reads the name through is no re-export"
+    # A same-named function of another module is that module's own: it is
+    # no reference to the name that moved (``factory.status`` has a
+    # ``_tokens`` beside the one that moved).
+    assert _reexported("from factory.planted_other_1 import N\n",
+                       "def N():\n    return 3\n") == [], \
+        "another module's own function of the name is no reference to the moved one"
+    # With nothing planted, the names judged are :func:`f55.moved_bindings`':
+    # a constant's with the functions'.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "moved_bindings", lambda: {"CAP": home})
+        found = f55.reexport_violations(planted_modules={
+            home: "def N():\n    return 1\n\n\nCAP = 3\n",
+            "factory.planted_holder": "from factory.pipeline_planted import CAP\n"})
+    assert found == [binds("", "CAP")], found
 
 
 def test_moved_names_are_imported_from_their_new_home():
@@ -1427,6 +1670,283 @@ def test_moved_names_are_imported_from_their_new_home():
                  if re.search(r"imports `([^`]+)` from", line)
                  and re.search(r"imports `([^`]+)` from", line).group(1) in moved_names]
     assert not offenders, "\n".join(offenders)
+
+
+#: Review, round 1 (A1). At the base ``N`` lived in orchestrator.py; it
+#: lives in a pipeline module now, and the orchestrator still imports it
+#: for the readers it kept (``caller``). ``M`` never moved and lives in
+#: another module the orchestrator imports too — the base's own shape,
+#: read through the importer all over the base's tests.
+PLANTED_SECONDHAND_WORLD = {
+    "factory.pipeline_planted": "def N():\n    return 1\n",
+    "factory.planted_elsewhere": "def M():\n    return 2\n",
+    "factory.orchestrator": "from factory.pipeline_planted import N\n"
+                            "from factory.planted_elsewhere import M\n"
+                            "\n"
+                            "\n"
+                            "def caller():\n"
+                            "    return N()\n",
+}
+
+#: A read of ``N`` through the orchestrator in ``factory/``: each way a
+#: binding to a module can stand, and each way a name is read off it.
+PLANTED_FACTORY_READS_THROUGH_THE_ORCHESTRATOR = {
+    "a module-level import": (
+        "from factory import orchestrator\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        "    return orchestrator.N(record)\n"),
+    "a function-local import": (
+        "def grade(record):\n"
+        "    from factory import orchestrator\n"
+        "\n"
+        "    return orchestrator.N(record)\n"),
+    "an aliased import": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        "    return orch.N(record)\n"),
+    "an aliased from-import": (
+        "from factory import orchestrator as orch\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        "    return orch.N(record)\n"),
+    "a module-level read": (
+        "from factory import orchestrator\n"
+        "\n"
+        "_REAL = orchestrator.N\n"),
+    "getattr with a literal name": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        '    return getattr(orch, "N")(record)\n'),
+    "the import machinery with a literal": (
+        "import importlib\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        '    return importlib.import_module("factory.orchestrator").N(record)\n'),
+    "a dotted chain": (
+        "import factory.orchestrator\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        "    return factory.orchestrator.N(record)\n"),
+    "a method": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "class Grade:\n"
+        "    def run(self, record):\n"
+        "        return orch.N(record)\n"),
+}
+
+#: The same through a test file's own binding.
+PLANTED_TEST_READS_THROUGH_THE_ORCHESTRATOR = {
+    "a module-level import": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "def test_planted():\n"
+        "    assert orch.N() == 1\n"),
+    "a function-local import": (
+        "def test_planted():\n"
+        "    import factory.orchestrator as orch\n"
+        "\n"
+        "    assert orch.N() == 1\n"),
+    "getattr with a literal name": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "def test_planted():\n"
+        '    assert getattr(orch, "N")() == 1\n'),
+    "a module-level read": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "_REAL = orch.N\n"),
+    "a method": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "class TestPlanted:\n"
+        "    def test_planted(self):\n"
+        "        assert orch.N() == 1\n"),
+}
+
+#: What is NOT a second-hand read of a moved name.
+PLANTED_READS_THAT_FOLLOW_THE_CODE = {
+    # Through the module that defines it.
+    "through its home": (
+        "import factory.pipeline_planted as home\n"
+        "\n"
+        "\n"
+        "def grade(record):\n"
+        "    return home.N(record)\n"),
+    # A name that never moved, through the module defining it.
+    "a name that never moved": (
+        "from factory import orchestrator\n"
+        "\n"
+        "\n"
+        "def grade():\n"
+        "    return orchestrator.caller()\n"),
+    # A name that never moved, through a module that only imports it: the
+    # base's own reads, and AC-6's to clear — not this check's.
+    "a name that never moved, through its importer": (
+        "from factory import orchestrator\n"
+        "\n"
+        "\n"
+        "def grade():\n"
+        "    return orchestrator.M()\n"),
+    # A local that shares the alias's text is no binding to the module.
+    "a parameter that shares the alias's text": (
+        "from factory import orchestrator\n"
+        "\n"
+        "\n"
+        "def grade(orchestrator):\n"
+        "    return orchestrator.N\n"),
+    # A store is not a load.
+    "a store": (
+        "import factory.orchestrator as orch\n"
+        "\n"
+        "\n"
+        "orch.N = lambda record: 2\n"),
+    # A package's submodule is bound by the import system, by no statement
+    # of its own: it is no name that moved.
+    "a package's submodule": (
+        "import factory\n"
+        "\n"
+        "\n"
+        "def grade():\n"
+        "    return factory.orchestrator.caller()\n"),
+}
+
+
+def _secondhand(source: str, *readers: str, home: str = "factory.pipeline_planted",
+                world: dict | None = None) -> list:
+    """The second-hand reads in a planted test file (``source``) and in
+    planted factory modules (``readers``, in order), where ``N`` is defined
+    in ``home``: their own lines, never the real tree's."""
+    modules = dict(PLANTED_SECONDHAND_WORLD if world is None else world)
+    modules.update({f"factory.planted_reader_{n}": reader
+                    for n, reader in enumerate(readers, start=1)})
+    found = f55.secondhand_read_violations(
+        planted_tests={"tests/_planted_f55.py": source}, planted_modules=modules,
+        moved_names={"N": home})
+    return [line for line in found if line.startswith("tests/_planted_f55.py:")
+            or "factory/planted_reader_" in line]
+
+
+def _read_line(source: str) -> int:
+    """The line a planted source first reads ``N`` on: ``.N``, ``._N`` or ``"N"``."""
+    return source[:re.search(r'\._?N\b|"N"', source).start()].count("\n") + 1
+
+
+def _reexported(holder: str, *others: str, home: str = "factory.pipeline_planted") -> list:
+    """What the re-export check says of a planted module (``holder``) and
+    the planted modules beside it (``others``, in order), where the
+    function ``N`` and the constant ``CAP`` are defined in ``home``: the
+    holder's own lines, never the real tree's."""
+    modules = {home: "def N():\n    return 1\n\n\nCAP = 3\n", "factory.planted_holder": holder}
+    modules.update({f"factory.planted_other_{n}": other
+                    for n, other in enumerate(others, start=1)})
+    found = f55.reexport_violations(planted_modules=modules, moved_names={"N": home, "CAP": home})
+    return [line for line in found if line.startswith("factory.planted_holder ")]
+
+
+def _secondhand_line(where: str, line: int, module: str = "factory.orchestrator",
+                     bound: str = "only imports it") -> str:
+    return (f"{where}:{line}: reads the moved `N` through {module}, which {bound}; "
+            "it is defined in factory.pipeline_planted")
+
+
+def test_moved_names_are_read_through_their_new_home():
+    """AC-6, green from the first move on: no load under ``factory/`` or
+    ``tests/`` reads a moved name through a module that does not define it
+    — through the orchestrator while it only imports the name for the
+    readers it kept. The import check sees ``from X import name``; this is
+    the reference that was never an import statement (review, round 1,
+    A1: ``accounting.is_quota`` turned into ``orchestrator.is_quota`` in
+    eval.py went red nowhere).
+
+    Judged on MOVED names only — a function, a class or a constant. A name
+    that never moved is read through the module importing it all over the
+    base's own tests; those reads are AC-6's to clear, and a moved name's
+    break must not drown in them."""
+    bindings = f55.moved_bindings()
+    assert bindings, "no name has moved yet: nothing to judge"
+    assert {name: home for name, home in bindings.items() if name in f55.moved()} == f55.moved(), \
+        "every moved function is a moved binding, with the same home"
+    assert set(f55.moved_bindings()) - set(f55.moved()), \
+        "a constant or a class moved too: the names a reader can reach, not only code"
+    assert not f55.secondhand_read_violations(), "\n".join(f55.secondhand_read_violations())
+
+    # In factory/: each way the binding stands, each way the name is read.
+    for shape, source in PLANTED_FACTORY_READS_THROUGH_THE_ORCHESTRATOR.items():
+        found = _secondhand("", source)
+        assert found == [_secondhand_line("factory/planted_reader_1.py", _read_line(source))], \
+            f"in factory/, {shape}: {found}"
+    # In tests/: the same.
+    for shape, source in PLANTED_TEST_READS_THROUGH_THE_ORCHESTRATOR.items():
+        found = _secondhand(source)
+        assert found == [_secondhand_line("tests/_planted_f55.py", _read_line(source))], \
+            f"in tests/, {shape}: {found}"
+    # A moved constant and a moved class are names a reader reaches the
+    # same way.
+    for name in ("QUOTA_API_STATUSES", "RetryFit"):
+        assert name in bindings, bindings
+    # The message says which module defines the name, and whether the one
+    # read through imports it or does not bind it at all.
+    bare = ("import factory.planted_bare as bare\n\n\ndef grade(record):\n"
+            "    return bare.N(record)\n")
+    found = _secondhand(bare, world={"factory.planted_bare": ""})
+    assert found == [_secondhand_line("tests/_planted_f55.py", _read_line(bare),
+                                      "factory.planted_bare", "does not bind it")], found
+    # …and under the name the import gave it: the orchestrator imports ``N``
+    # as ``_N`` for the readers it kept, and a consumer reads it so.
+    renamed = ("import factory.orchestrator as orch\n\n\ndef grade(record):\n"
+               "    return orch._N(record)\n")
+    found = _secondhand(renamed, world={
+        **PLANTED_SECONDHAND_WORLD,
+        "factory.orchestrator": "from factory.pipeline_planted import N as _N\n\n\n"
+                                "def caller():\n    return _N()\n"})
+    assert found == [f"tests/_planted_f55.py:{_read_line(renamed)}: reads the moved `N` "
+                     "through factory.orchestrator as `_N`, which only imports it; "
+                     "it is defined in factory.pipeline_planted"], found
+
+    # What follows the code is not flagged.
+    for shape, source in PLANTED_READS_THAT_FOLLOW_THE_CODE.items():
+        assert _secondhand(source) == [], f"{shape} is no second-hand read"
+    # A module that defines a name of its own is read first-hand, whatever
+    # moved elsewhere under that name (a duplicate is AC-5's to name).
+    own = "import factory.planted_own as own\n\n\ndef grade(record):\n    return own.N(record)\n"
+    assert _secondhand(own, world={"factory.planted_own": "def N():\n    return 2\n"}) == [], \
+        "a module's own definition is the name read through it"
+    # …and a module that only IMPORTS another's own function of that name
+    # is read first-hand too: the reference is to that module's, not to
+    # the name that moved (``factory.status`` has a ``_tokens`` of its own).
+    twin = ("import factory.planted_twin_holder as holder\n\n\ndef grade(record):\n"
+            "    return holder.N(record)\n")
+    assert _secondhand(twin, world={
+        "factory.planted_twin": "def N():\n    return 3\n",
+        "factory.planted_twin_holder": "from factory.planted_twin import N\n\n\n"
+                                       "def caller():\n    return N()\n"}) == [], \
+        "another module's own function of the name is no reference to the moved one"
+    # With nothing planted, the names judged are :func:`f55.moved_bindings`':
+    # the constants and the classes with the functions', not :func:`f55.moved`
+    # alone.
+    through = ("from factory import orchestrator\n\n\ndef grade():\n"
+               "    return orchestrator.M(), orchestrator.N()\n")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "moved_bindings", lambda: {"M": "factory.planted_elsewhere"})
+        found = f55.secondhand_read_violations(
+            planted_tests={"tests/_planted_f55.py": through},
+            planted_modules=dict(PLANTED_SECONDHAND_WORLD))
+    assert found == ["tests/_planted_f55.py:5: reads the moved `M` through factory.orchestrator, "
+                     "which only imports it; it is defined in factory.planted_elsewhere"], found
 
 
 # --------------------------------------------------------------------------
