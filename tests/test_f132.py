@@ -51,12 +51,16 @@ def _no_peak_window(monkeypatch):
     import factory.bench as bench_module
     import factory.cli as cli_module
 
-    for module in (bench_module, cli_module):
-        real = module.load_config
-        monkeypatch.setattr(
-            module, "load_config",
-            lambda path, _real=real: dataclasses.replace(
-                _real(path), peak_window=None))
+    # One literal seam per module (F-55's seam guard fails closed on a
+    # target held in a loop variable).
+    monkeypatch.setattr(
+        bench_module, "load_config",
+        lambda path, _real=bench_module.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
+    monkeypatch.setattr(
+        cli_module, "load_config",
+        lambda path, _real=cli_module.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
 
 
 @pytest.fixture(autouse=True)
@@ -73,10 +77,16 @@ def _no_real_session(monkeypatch):
     def refused(*_args, **_kwargs):
         raise AssertionError("a real session was about to start")
 
-    for module in (bench_module, eval_module, orchestrator_module,
-                   session_module):
-        monkeypatch.setattr(module, "run_session_sandboxed", refused,
-                            raising=False)
+    # One literal seam per module, in the loop's order (F-55's seam guard
+    # fails closed on a target held in a loop variable).
+    monkeypatch.setattr(bench_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(eval_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(orchestrator_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(session_module, "run_session_sandboxed", refused,
+                        raising=False)
 
 
 # ------------------------------------------------------------------ AC-1 ---
