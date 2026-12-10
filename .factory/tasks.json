@@ -4611,7 +4611,7 @@
         },
         {
           "id": "AC-4",
-          "text": "Guards land first and pass on the unsplit code. (a) Seam integrity: every `monkeypatch.setattr` in `tests/` that targets a factory module (by object or by dotted string) names an attribute that exists on that module AND that the module's own code reads (AST), so a patch left on a name's old home fails instead of silently patching nothing; a target the guard cannot resolve statically (a name held in a variable) fails it, closed, naming the file and line. (b) Fence coverage: every module holding code that was in `factory/orchestrator.py` at the F-55 base is matched by `.factory/project.yaml` `paths.protected` and by every `paths.risk` glob that matched `orchestrator.py`. (c) Golden runs: scripted end-to-end runs through the existing fixtures record the stored report, the trace, the fix list and the PR body, compared byte for byte with run ids, timestamps and temporary paths normalised. Together they exercise a pass, a fix round, a park, and each of the six functions F-53 froze at a ceiling (`run_once`, `run_verifier_fanout`, `_sweep_stale_prs`, `_recover_accept_leased`, `revalidate_pr_base`, `_record_publish_followup`), so the move of each is proven by a run that went through it.",
+          "text": "Guards land first and pass on the unsplit code. (a) Seam integrity: every `monkeypatch.setattr` in `tests/` that targets a factory module (by object or by dotted string) names an attribute that exists on that module AND that the module's own code reads (AST), so a patch left on a name's old home fails instead of silently patching nothing; a target the guard cannot resolve statically (a name held in a variable) fails it, closed, naming the file and line. (b) Fence coverage: every module holding code that was in `factory/orchestrator.py` at the F-55 base is matched by `.factory/project.yaml` `paths.protected` and by every `paths.risk` glob that matched `orchestrator.py`. (c) Golden runs: scripted end-to-end runs through the existing fixtures record the stored report, the trace, the fix list and the PR body, compared byte for byte with run ids, timestamps and temporary paths normalised. Together they exercise a pass, a fix round, a park, and each of the six functions F-53 froze at a ceiling (`run_once`, `run_verifier_fanout`, `_sweep_stale_prs`, `_recover_accept_leased`, `revalidate_pr_base`, `_record_publish_followup`), so the move of each is proven by a run that went through it. (d) The guards that compare the live tree with the F-55 base are scaffolding for the move: the golden runs and their recorded files, the before/after test-id comparison, the reach check against the base's AST inside (a), and the check that every function `factory/orchestrator.py` defined at the base is still defined. Once the S3 head has passed them, the last slice removes them from `tests/` and `paths.protected`, and the BOOTSTRAP entry records each one's last result at that head. The rest stays: (a)'s exists-and-is-read check, (b), AC-5's caps and pin list, and the check that no test the base ran is skipped or xfailed.",
           "check": {
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_4"
@@ -4619,7 +4619,7 @@
         },
         {
           "id": "AC-5",
-          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-54 gate-layer seam, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
+          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the F-54 gate-layer registry (`GATE_LAYERS`, `GateLayer`, `gate_layer_names` and their validation) and the stored-report helpers (`_store`, `_judged_tree`) move into `factory/pipeline/` with every test seam on them, because no module under `factory/pipeline/` imports `factory/orchestrator.py`, at module level or inside a function; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
           "check": {
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_5"
@@ -4679,7 +4679,7 @@
         },
         {
           "id": "S2a",
-          "text": "Move the accept recovery (`recover_accept_round`, `_recover_accept_leased`) and the spend, quota and attempt-record bookkeeping (`is_quota`, `attempt_record`, `_record_publish_followup`, …) into `factory/pipeline/`, every reference following.",
+          "text": "Move the F-54 gate-layer registry and the stored-report helpers (`GATE_LAYERS`, `gate_layer_names`, `_store`, `_judged_tree`, …), the accept recovery (`recover_accept_round`, `_recover_accept_leased`) and the spend, quota and attempt-record bookkeeping (`is_quota`, `attempt_record`, `_record_publish_followup`, …) into `factory/pipeline/`, every reference following.",
           "status": "todo",
           "acceptance_ids": [
             "AC-6",
@@ -4722,6 +4722,14 @@
             "AC-1",
             "AC-2",
             "AC-3"
+          ]
+        },
+        {
+          "id": "S4",
+          "text": "Retire the move's scaffolding (AC-4(d)) on the verified S3 head, before the push: the guards that compare with the F-55 base leave `tests/` and `paths.protected`, and the lasting guards stay.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-4"
           ]
         }
       ],
@@ -9236,7 +9244,8 @@
         "F-43",
         "F-100",
         "F-126",
-        "F-55"
+        "F-55",
+        "F-133"
       ],
       "risk": [
         "factory_control",
@@ -9394,6 +9403,99 @@
           ".factory/BOOTSTRAP.md",
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-133",
+      "title": "The sandbox never holds a real provider credential",
+      "source": "BUILD-ORDER.md#f-133--the-sandbox-never-holds-a-real-provider-credential",
+      "kind": "build",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-05",
+        "F-59",
+        "F-100"
+      ],
+      "risk": [
+        "safety",
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "No real credential inside the sandbox. For every caller of the sandboxed session runner (every seat, the importer, eval and bench sessions) on the `zai`, `anthropic` and `anthropic_compatible` kinds, nothing the session can read (its env, argv, the files under its readable paths, its srt settings file) holds the real provider credential; the env keeps today's names with a per-session random placeholder as the value, unique to that session. Proven by a planted session that dumps its env and searches every readable path for the test credential: zero hits, on macOS and on CI's Ubuntu. The session env holds no git or GitHub credential either (asserted).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A host-side gateway, outside every session's sandbox, is the only way to the provider, and it is narrow. srt routes the session's spec egress host(s) through the gateway's unix socket (srt `network.mitmProxy`); no loopback port is opened to sessions (`allowLocalBinding` stays off, asserted from the generated settings). The gateway swaps in the real credential (read from the keychain as today) only for a live session's own placeholder, to that session's own endpoint host, on the provider API paths the pinned CLI uses; it refuses and records, forwarding nothing, a missing or other placeholder, an ended session's placeholder, a placeholder replayed from another session, another host and another path. The real credential never appears in a response the session sees, a record, a trace or a log.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "Fail closed, before spend. Gateway not started, socket missing or stale, keychain item absent, TLS set-up failing: the session refuses as a named setup error before any provider call and never falls back to the real credential in its env (a test removes the gateway and asserts the env holds only the placeholder and the session refused). A gateway that dies mid-session ends that session as an infrastructure failure, never as quota (F-122) and never as a review finding. A `bedrock` seat is refused at the same point with a message naming F-120: the gateway does not carry Bedrock's bearer token yet, and the real token is never put in the session's env instead.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "Lifecycle and records. The gateway lives exactly as long as its session: placeholders are minted per session and revoked at session end, crash and wall-clock timeout; after a hard kill, the next session start finds and stops an orphaned gateway and never reuses a stale socket. Each refusal, and each session's request count, hosts and HTTP statuses, is recorded host-side (outside the sandbox) and summarised on the session record; the run's scrub list still holds the real credentials.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "Docs and approval. README's setup, DESIGN-LOCAL-FACTORY's sandbox section and VALIDATOR-SPEC say where provider credentials live now and that Bedrock waits for F-120; the BOOTSTRAP entry records the Stage 1 design decisions (TLS termination and where its key lives, Linux under bubblewrap, streaming, the host-channel pattern F-131 reuses) and the measured added latency; any profile change is re-approved by the owner.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_5"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/gateway.py",
+          "factory/session.py",
+          "factory/sandbox.py",
+          "factory/provider.py",
+          "factory/importer.py",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f133.py",
+          "tests/_support/f133.py",
+          "tests/test_f05.py",
+          "tests/test_f59.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md",
+          "DESIGN-LOCAL-FACTORY.md",
+          "README.md"
         ]
       }
     }
