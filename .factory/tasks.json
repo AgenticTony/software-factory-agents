@@ -9244,7 +9244,8 @@
         "F-43",
         "F-100",
         "F-126",
-        "F-55"
+        "F-55",
+        "F-133"
       ],
       "risk": [
         "factory_control",
@@ -9402,6 +9403,99 @@
           ".factory/BOOTSTRAP.md",
           "BUILD-ORDER.md",
           "VALIDATOR-SPEC.md"
+        ]
+      }
+    },
+    {
+      "id": "F-133",
+      "title": "The sandbox never holds a real provider credential",
+      "source": "BUILD-ORDER.md#f-133--the-sandbox-never-holds-a-real-provider-credential",
+      "kind": "build",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-05",
+        "F-59",
+        "F-100"
+      ],
+      "risk": [
+        "safety",
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "No real credential inside the sandbox. For every caller of the sandboxed session runner (every seat, the importer, eval and bench sessions) on the `zai`, `anthropic` and `anthropic_compatible` kinds, nothing the session can read (its env, argv, the files under its readable paths, its srt settings file) holds the real provider credential; the env keeps today's names with a per-session random placeholder as the value, unique to that session. Proven by a planted session that dumps its env and searches every readable path for the test credential: zero hits, on macOS and on CI's Ubuntu. The session env holds no git or GitHub credential either (asserted).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A host-side gateway, outside every session's sandbox, is the only way to the provider, and it is narrow. srt routes the session's spec egress host(s) through the gateway's unix socket (srt `network.mitmProxy`); no loopback port is opened to sessions (`allowLocalBinding` stays off, asserted from the generated settings). The gateway swaps in the real credential (read from the keychain as today) only for a live session's own placeholder, to that session's own endpoint host, on the provider API paths the pinned CLI uses; it refuses and records, forwarding nothing, a missing or other placeholder, an ended session's placeholder, a placeholder replayed from another session, another host and another path. The real credential never appears in a response the session sees, a record, a trace or a log.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "Fail closed, before spend. Gateway not started, socket missing or stale, keychain item absent, TLS set-up failing: the session refuses as a named setup error before any provider call and never falls back to the real credential in its env (a test removes the gateway and asserts the env holds only the placeholder and the session refused). A gateway that dies mid-session ends that session as an infrastructure failure, never as quota (F-122) and never as a review finding. A `bedrock` seat is refused at the same point with a message naming F-120: the gateway does not carry Bedrock's bearer token yet, and the real token is never put in the session's env instead.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "Lifecycle and records. The gateway lives exactly as long as its session: placeholders are minted per session and revoked at session end, crash and wall-clock timeout; after a hard kill, the next session start finds and stops an orphaned gateway and never reuses a stale socket. Each refusal, and each session's request count, hosts and HTTP statuses, is recorded host-side (outside the sandbox) and summarised on the session record; the run's scrub list still holds the real credentials.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_4"
+          }
+        },
+        {
+          "id": "AC-5",
+          "text": "Docs and approval. README's setup, DESIGN-LOCAL-FACTORY's sandbox section and VALIDATOR-SPEC say where provider credentials live now and that Bedrock waits for F-120; the BOOTSTRAP entry records the Stage 1 design decisions (TLS termination and where its key lives, Linux under bubblewrap, streaming, the host-channel pattern F-131 reuses) and the measured added latency; any profile change is re-approved by the owner.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f133.py::test_ac_5"
+          }
+        }
+      ],
+      "attempts": [],
+      "links": {},
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/gateway.py",
+          "factory/session.py",
+          "factory/sandbox.py",
+          "factory/provider.py",
+          "factory/importer.py",
+          "factory/data/schema/project.schema.json",
+          "tests/test_f133.py",
+          "tests/_support/f133.py",
+          "tests/test_f05.py",
+          "tests/test_f59.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md",
+          "DESIGN-LOCAL-FACTORY.md",
+          "README.md"
         ]
       }
     }
