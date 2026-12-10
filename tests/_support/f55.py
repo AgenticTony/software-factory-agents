@@ -2040,14 +2040,42 @@ def moved() -> dict:
     return homes
 
 
+_SECTION = re.compile(r"^### (F-\d+) ")
+
+
+def _open_line_numbers(document: str, ledger: str, current: str = "F-55") -> set:
+    """The numbers of the lines of a BUILD-ORDER document that are CURRENT:
+    everything before its first work-order section, and every ``### F-NN``
+    section whose work order the ledger does not record — or which is
+    ``current``, the work order under construction. A recorded work
+    order's section is history: it says where a function lived when that
+    work order was built, and stays byte for byte."""
+    recorded = set(re.findall(r"^## (F-\d+)\b", ledger, re.M))
+    open_numbers, section = set(), None
+    for number, line in enumerate(document.split("\n"), start=1):
+        heading = _SECTION.match(line)
+        if heading:
+            section = heading.group(1)
+        if section is None or section == current or section not in recorded:
+            open_numbers.add(number)
+    return open_numbers
+
+
 def doc_violations() -> list:
     """Where a current document names a moved function without naming its
-    new home (the same line or paragraph must carry the module path)."""
+    new home (the same line must carry the module path). Of BUILD-ORDER.md
+    only its open sections are current (:func:`_open_line_numbers`); the
+    other documents whole."""
     problems = []
+    ledger = (REPO / ".factory" / "BOOTSTRAP.md").read_text(encoding="utf-8")
     for doc in CURRENT_DOCS:
         text = (REPO / doc).read_text(encoding="utf-8")
-        for name, home in sorted(moved().items()):
-            for number, line in enumerate(text.splitlines(), start=1):
+        current = (_open_line_numbers(text, ledger) if doc == "BUILD-ORDER.md"
+                   else None)
+        for number, line in enumerate(text.splitlines(), start=1):
+            if current is not None and number not in current:
+                continue
+            for name, home in sorted(moved().items()):
                 if re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", line) \
                         and home not in line:
                     problems.append(f"{doc}:{number}: names `{name}` but not its "

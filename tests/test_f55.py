@@ -1273,6 +1273,31 @@ def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
         "an entry that claims the new home does not excuse a reader of the old one"
 
 
+def test_only_open_build_order_sections_are_current():
+    """AC-7's doc check (S2a): of BUILD-ORDER.md only its OPEN sections are
+    current documents. A section whose work order the ledger records is
+    history — it says where a function lived when that work order was
+    built — and stays byte for byte; the work order under construction
+    stays current whatever the ledger says."""
+    document = "\n".join([
+        "## Queue", "", "| F-01 | done |", "",
+        "### F-53 — Split `_run_task`", "`_record_publish_followup` is 170 lines", "",
+        "### F-55 — Module hygiene", "`_record_publish_followup` moves", "",
+        "### F-132 — prompts", "a plan", "",
+        "### F-83 — attempt records", "`_attempt_cost`", "",
+    ])
+    preamble, own, f132, f83 = {1, 2, 3, 4}, {8, 9, 10}, {11, 12, 13}, {14, 15, 16}
+    # F-53 and F-132 are recorded: their sections are history.
+    ledger = "## F-53 — Split\n\n## F-132 — prompts\n"
+    assert f55._open_line_numbers(document, ledger) == preamble | own | f83
+    # The work order under construction is current once its entry exists too.
+    ledger += "\n## F-55 — Module hygiene\n"
+    assert f55._open_line_numbers(document, ledger) == preamble | own | f83
+    # A section with no entry yet is current, whatever its number.
+    late = f55._open_line_numbers(document, "## F-53 — Split\n\n## F-83 — attempt records\n")
+    assert late == preamble | own | f132, late
+
+
 # --------------------------------------------------------------------------
 # AC-7: docs and fences
 # --------------------------------------------------------------------------
