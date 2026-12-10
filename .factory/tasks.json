@@ -9490,6 +9490,8 @@
           "tests/_support/f133.py",
           "tests/test_f05.py",
           "tests/test_f59.py",
+          "tests/test_f31.py",
+          "tests/test_f67.py",
           ".factory/tasks.json",
           ".factory/project.yaml",
           ".factory/BOOTSTRAP.md",
