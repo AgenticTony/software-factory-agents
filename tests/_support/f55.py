@@ -2673,25 +2673,43 @@ def split_paths() -> list:
 
 
 def _source_of(expr: ast.expr, binder: _Binder, at: ast.AST, split: list) -> str | None:
-    """The split module whose object an expression handed to
-    ``inspect.getsource`` is: a name imported from it, or
-    ``__import__("factory.…")`` of it."""
+    """The SPLIT module whose source an expression handed to
+    ``inspect.getsource`` reads: the module itself — by a name imported
+    from it, by ``__import__("factory.…")``, or by a dotted path — or the
+    module an attribute of it is reached through.
+
+    A dotted path names the module it LEADS to, not the package it starts
+    from: ``factory.prompts`` is that module, and ``factory.orchestrator.
+    run_once`` reads the orchestrator's. (The census once took the root of
+    every path, so a reader of ``factory.prompts`` was reported as naming
+    the package ``factory`` — two of F-132's were, once main was merged.)
+    A module outside the split names nothing."""
     if isinstance(expr, ast.Call) and _dotted(expr.func) == "__import__" and expr.args \
             and isinstance(expr.args[0], ast.Constant):
         return expr.args[0].value if expr.args[0].value in split else None
     chain = _dotted(expr)
     if chain is None:
         return None
-    ref = binder.chain(ast.Name(id=chain.split(".")[0], ctx=ast.Load()), at)
-    return ref.module if ref.kind == "module" else None
+    root, _, rest = chain.partition(".")
+    ref = binder.chain(ast.Name(id=root, ctx=ast.Load()), at)
+    if ref.kind != "module":
+        return None
+    module = ref.module
+    for part in rest.split(".") if rest else []:
+        deeper = binder.world.walk(module, [part])
+        if deeper is None:
+            break  # the path has left the modules: an attribute of this one
+        module = deeper
+    return module if module in split else None
 
 
 def source_mentions(planted_tests: dict | None = None) -> dict:
     """``file::qualname -> the split modules whose SOURCE a function or a
     module-level block under ``tests/`` names``: a path string naming one
-    of their files, or ``inspect.getsource`` on a name imported from one.
-    ``planted_tests`` (repo-relative path -> source) adds files that do
-    not exist, so a test can plant a reader."""
+    of their files, or ``inspect.getsource`` of one — by a name or by a
+    dotted path (:func:`_source_of`). ``planted_tests`` (repo-relative
+    path -> source) adds files that do not exist, so a test can plant a
+    reader."""
     split = split_dotted()
     paths, basenames, packages = _split_names()
     found: dict = {}

@@ -1481,6 +1481,27 @@ PLANTED_GETSOURCE_MODULE_IMPORT = (
     "def test_rebound_in_a_comprehension():\n"
     "    return [inspect.getsource(orchestrator) for orchestrator in [object()]]\n"
 )
+#: After the merge of main (F-132): a dotted path to ``inspect.getsource``
+#: names the module it LEADS to, not the package it starts from, and an
+#: attribute of a module is reached through that module. A module outside
+#: the split names nothing, so its reader owes no entry — F-132 reads
+#: ``factory.prompts`` that way.
+PLANTED_GETSOURCE_DOTTED = (
+    "import inspect\n"
+    "import factory\n"
+    "\n"
+    "\n"
+    "def test_a_module_outside_the_split():\n"
+    "    return inspect.getsource(factory.prompts)\n"
+    "\n"
+    "\n"
+    "def test_the_split_module():\n"
+    "    return inspect.getsource(factory.orchestrator)\n"
+    "\n"
+    "\n"
+    "def test_an_attribute_of_the_split_module():\n"
+    "    return inspect.getsource(factory.orchestrator.run_once)\n"
+)
 
 
 def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
@@ -1494,7 +1515,10 @@ def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
     A module handed to ``inspect.getsource`` is resolved where that
     argument stands (review, round 1, C1): one imported inside the test
     names the source as surely as one imported at the top of the file,
-    and one a comprehension rebinds names nothing."""
+    and one a comprehension rebinds names nothing. A dotted path names
+    the module it leads to, not the package it starts from (after the
+    merge of main: two of F-132's readers of ``factory.prompts`` were
+    reported as naming ``factory``)."""
     # The real census on two planted files, before anything below is stubbed.
     def census(path: str, source: str) -> dict:
         found = f55.source_mentions(planted_tests={path: source})
@@ -1509,6 +1533,12 @@ def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
         f"{top}::test_module_import": ("factory.orchestrator",)}, (
         "a module bound at the top of the file names its source; "
         "one a comprehension rebinds names none")
+    dotted = "tests/_planted_dotted.py"
+    assert census(dotted, PLANTED_GETSOURCE_DOTTED) == {
+        f"{dotted}::test_the_split_module": ("factory.orchestrator",),
+        f"{dotted}::test_an_attribute_of_the_split_module": ("factory.orchestrator",),
+    }, ("a dotted path names the module it leads to, an attribute the module it is "
+        "reached through, and a module outside the split names nothing")
     registered = [problem for problem in f55.source_reader_violations()
                   if "registered" in problem or "drop the entry" in problem]
     assert not registered, "no reader of the real tree is unregistered, stale or mislisted"
