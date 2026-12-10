@@ -314,7 +314,7 @@ class TraceWriter:
 
         ``api_status`` (F-122) is the provider's HTTP error status the
         session died on, as data, beside the ``reason`` row — the
-        classifier's input (``factory.orchestrator.is_quota``), so a
+        classifier's input (``factory.pipeline.accounting.is_quota``), so a
         trace shows WHY a run stopped as quota when the reason alone
         does not say. Only a non-bool int renders; a record built before
         F-122 or carrying any other shape renders None.

@@ -54,6 +54,7 @@ from claude_agent_sdk import ProcessError, ResultError, ResultMessage
 
 import factory.importer as importer
 import factory.orchestrator as orch
+import factory.pipeline.accounting as accounting
 from factory.config import FactoryConfig
 from factory.eval import (
     build_soloadventurer_fixture,
@@ -272,7 +273,7 @@ def _failed(reason=None, api_status=None) -> SessionRecord:
 def test_ac_2(tmp_path: Path):
     """AC-2 — one classifier, data first; the text match only where
     there is no status, exactly as narrow as today."""
-    quota = orch.is_quota
+    quota = accounting.is_quota
 
     # (1) The status decides: in the named set, quota whatever the
     # reason says (the brief's case: a 402 with an unrelated reason).
@@ -310,10 +311,10 @@ def test_ac_2(tmp_path: Path):
 
     # (5) The set is a named module-level frozenset with exactly the
     # cited members; the fallback is today's regex byte for byte.
-    assert isinstance(orch.QUOTA_API_STATUSES, frozenset)
-    assert orch.QUOTA_API_STATUSES == frozenset({402, 429, 529})
-    assert orch._QUOTA.pattern == TODAYS_PATTERN
-    assert orch._QUOTA.flags & re.IGNORECASE  # case-insensitive, as before
+    assert isinstance(accounting.QUOTA_API_STATUSES, frozenset)
+    assert accounting.QUOTA_API_STATUSES == frozenset({402, 429, 529})
+    assert accounting._QUOTA.pattern == TODAYS_PATTERN
+    assert accounting._QUOTA.flags & re.IGNORECASE  # case-insensitive, as before
 
     # (6) The same through the real record path from a scripted
     # ResultMessage: the too-broad probes (each NOT quota), the
@@ -346,7 +347,10 @@ def test_ac_2(tmp_path: Path):
     # in exactly one regular expression — the fallback itself.
     words = re.compile(TODAYS_PATTERN, re.IGNORECASE)
     sites: list[str] = []
-    for path in sorted((REPO / "factory").glob("*.py")):
+    # F-55: the fallback moved to factory/pipeline/accounting.py, so the scan
+    # reaches into the package — every module under factory/, and the
+    # classifier's home names where the one regex is compiled.
+    for path in sorted((REPO / "factory").rglob("*.py")):
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -368,10 +372,10 @@ def test_ac_2(tmp_path: Path):
                 if words.search(literal.value):
                     sites.append(f"{path.relative_to(REPO)}:{node.lineno}:"
                                  f" {literal.value}")
-    source = (REPO / "factory" / "orchestrator.py").read_text().splitlines()
+    source = (REPO / "factory" / "pipeline" / "accounting.py").read_text().splitlines()
     compiled_on = next(number for number, text in enumerate(source, start=1)
                        if text.startswith("_QUOTA = re.compile("))
-    assert sites == [f"factory/orchestrator.py:{compiled_on}: {TODAYS_PATTERN}"], sites
+    assert sites == [f"factory/pipeline/accounting.py:{compiled_on}: {TODAYS_PATTERN}"], sites
 
     # (8) Hostile shapes. A status that is not an int, on a duck-typed
     # record, reads as "no status" and never raises; absurd ints are
@@ -669,6 +673,11 @@ def test_every_consumer_routes_through_is_quota(tmp_path: Path, monkeypatch):
         return getattr(record, "reason", None) == _PLAIN
 
     monkeypatch.setattr(orch, "is_quota", plain_failure_is_quota)
+    # F-55: eval and the importer read the classifier through
+    # factory.pipeline.accounting, its home now; the round's own paths still
+    # read it in the orchestrator. Both see the one predicate.
+    import factory.pipeline.accounting as accounting
+    monkeypatch.setattr(accounting, "is_quota", plain_failure_is_quota)
 
     # the implementer site
     env = _env(tmp_path / "implementer")

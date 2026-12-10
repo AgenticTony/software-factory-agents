@@ -425,7 +425,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     # IMPLEMENTER's count — the number max_turns bounds — with
     # `turns_by_seat` carrying each seat's, session-REPORTED telemetry
     # only (amended in place).
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.orchestrator import VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
 
     assert {kw["max_turns"] for kw in seats.kwargs("reviewer")} == {
         REVIEWER_TURN_CAP
@@ -1078,7 +1079,8 @@ def test_review3_turn_caps_are_fixed_not_remainder(tmp_path: Path):
     spent (19, or 15 with the reviewers claiming their full caps) still
     runs the whole fan-out at full caps: review is the quality guarantee,
     never squeezed out, and no record funds or drains a seat."""
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.orchestrator import VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
 
     env = Env(tmp_path)
     seats = Fanout(

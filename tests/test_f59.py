@@ -1138,7 +1138,7 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     # quota: Bedrock's throttle shape still classifies as quota (so
     # F-64's requeue works on the SAME provider) — and the requeue
     # re-resolves the same provider, never Z.ai.
-    from factory.orchestrator import is_quota
+    from factory.pipeline.accounting import is_quota
     from factory.session import SessionRecord
     for reason in ("api_error_429: too many requests",
                    "error_throttlingexception: ThrottlingException",

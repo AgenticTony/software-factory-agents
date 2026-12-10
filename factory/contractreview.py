@@ -903,7 +903,7 @@ def _turns(record: SessionRecord) -> int | None:
 
 def _sum_usage(first: dict | None, second: dict | None) -> dict | None:
     """Two session-REPORTED usage blocks summed, holding the F-59 rule
-    both were validated under (``factory.orchestrator._attempt_usage``
+    both were validated under (``factory.pipeline.accounting._attempt_usage``
     semantics): a count unknown on either side makes that total unknown —
     None, never 0 — and a pair that reported nothing omits the block.
     Telemetry only; it drives no decision."""
@@ -1044,7 +1044,7 @@ def review_contract(
     # twice — F-108 pins its wording) with the record's path and stats
     # appended. Every failed exit shares it.
     def _fail(status: str, reason: str, message: str) -> ContractReviewError:
-        from factory.orchestrator import _attempt_cost_estimated
+        from factory.pipeline.accounting import _attempt_cost_estimated
 
         turns = _turns(record)
         usage = _usage(record)

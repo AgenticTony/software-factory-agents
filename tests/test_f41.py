@@ -590,7 +590,8 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # and never squeezed out by the implementer; the PR opens only after
     # it passed. (The pre-F-64 remainder rule escalated budget_exhausted
     # here — the exact starvation the amendment removes.)
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.orchestrator import VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
 
     env = Env(tmp_path / "turns", tasks=[_task(
         # max_turns 13 is deliberately NOT the verifier cap (10) or the

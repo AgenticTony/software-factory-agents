@@ -200,7 +200,8 @@ def _round_report(env, attempt_no=0) -> dict:
 
 
 def test_ac_1(tmp_path):
-    from factory.orchestrator import REPAIR_TURN_CAP, REVIEWER_TURN_CAP
+    from factory.orchestrator import REPAIR_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
 
     # (a) The repair rescues the seat: no full re-run, the repaired
     # verdict is the seat's, the trace records reviewer_repair.

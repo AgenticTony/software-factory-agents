@@ -1402,8 +1402,8 @@ def run_l2_review(
     """
     from factory import orchestrator
     from factory.models import reviewer_seat_role
+    from factory.pipeline import accounting
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
-
     diff = _git(repo, "diff", "--no-color", "--no-ext-diff",
                 f"{base_ref}...{head_ref}")
     l0_dict = l0.to_dict() if l0 is not None else {}
@@ -1465,12 +1465,12 @@ def run_l2_review(
     # m-12: quota BEFORE parsing, production's order — a quota-hit
     # first-run seat is never parsed, never re-run (no tokens burned
     # against a dead quota), never counted as a retry.
-    if any(orchestrator.is_quota(r) for r in reviews):
+    if any(accounting.is_quota(r) for r in reviews):
         return None, 0
     reports, retries = parse_reviews_with_retry(
-        reviews, _rerun_review_seat, stop=orchestrator.is_quota,
+        reviews, _rerun_review_seat, stop=accounting.is_quota,
         files=files, checklist=matched_cl)
-    if any(orchestrator.is_quota(r) for r in retry_records):
+    if any(accounting.is_quota(r) for r in retry_records):
         return None, retries
     union = merge_reviews(reports)
     if union_out is not None:
@@ -2343,7 +2343,7 @@ def grade_case(
         ``graded``, ``failed`` (a stage left unknown) or ``voided``.
     """
     from factory import orchestrator
-
+    from factory.pipeline import accounting
     findings = [finding for finding in raw if isinstance(finding, L2Finding)]
     void = {
         "stages": {stage: False for stage in escapes.STAGES}, "graded": [],
@@ -2381,7 +2381,7 @@ def grade_case(
     except SessionConfigError as exc:
         return {**void, "grading": "voided", "voided": True,
                 "void_reason": scrub_session_text(str(exc), egress_secrets)}
-    if any(orchestrator.is_quota(record) for record in records):
+    if any(accounting.is_quota(record) for record in records):
         return {**void, "grading": "voided", "voided": True,
                 "void_reason": "grader_quota"}
     graded: list[dict] = []

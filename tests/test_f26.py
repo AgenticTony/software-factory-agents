@@ -1265,9 +1265,13 @@ def test_review31_run_ids_come_from_the_public_api():
     assert not hasattr(runs, "_new_run_id")
     assert re.match(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$", runs.new_run_id())
     assert "no run dir" in runs.new_run_id.__doc__
-    src = inspect.getsource(__import__("factory.orchestrator",
-                                       fromlist=["orchestrator"]))
-    assert "_new_run_id" not in src
+    sources = [inspect.getsource(__import__("factory.orchestrator",
+                                            fromlist=["orchestrator"]))]
+    # F-55: the rest of the split too, under the package the orchestrator's
+    # moved code lives in — the property is the split's, not one file's.
+    sources += [path.read_text(encoding="utf-8")
+                for path in sorted((REPO_ROOT / "factory/pipeline").glob("*.py"))]
+    assert not any("_new_run_id" in text for text in sources), sources
 
 
 def test_review32_the_documented_remedies_are_the_sweeps():

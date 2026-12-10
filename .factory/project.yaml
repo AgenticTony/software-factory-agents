@@ -73,6 +73,9 @@ paths:
     - "factory/session.py"
     - "factory/publish.py"
     - "factory/orchestrator.py"
+    # F-55: the package the orchestrator's code moves into — fenced from the
+    # day its first module exists, as the orchestrator is.
+    - "factory/pipeline/**"
     - "factory/prompts.py"
     - "factory/trace.py"
     - "prompts/**"

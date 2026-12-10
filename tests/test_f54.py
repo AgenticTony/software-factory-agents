@@ -404,8 +404,11 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     # resolve, and fails closed on).
     spies["review_prompt"] = spy("review_prompt", orch.review_prompt)
     monkeypatch.setattr(orch, "review_prompt", spies["review_prompt"])
-    spies["is_quota"] = spy("is_quota", orch.is_quota)
-    monkeypatch.setattr(orch, "is_quota", spies["is_quota"])
+    # F-55: `is_quota` lives in factory.pipeline.accounting and eval reads it
+    # there, so its spy sits there; the other three still read the orchestrator.
+    import factory.pipeline.accounting as accounting
+    spies["is_quota"] = spy("is_quota", accounting.is_quota)
+    monkeypatch.setattr(accounting, "is_quota", spies["is_quota"])
     spies["verifier_parallel"] = spy("verifier_parallel", orch.verifier_parallel)
     monkeypatch.setattr(orch, "verifier_parallel", spies["verifier_parallel"])
     spies["outside_diff"] = spy("outside_diff", orch.outside_diff)

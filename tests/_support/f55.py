@@ -2355,7 +2355,8 @@ SOURCE_READERS: dict = {
         reads=(ORCHESTRATOR,),
         about=("_keep_work_pr", "_publish_push", "_recover_accept_leased")),
     "tests/test_f122.py::test_ac_2": Reader(  # the one compiled quota regex
-        reads=(ORCHESTRATOR,), about=("is_quota",)),
+        reads=("factory/pipeline/accounting.py",), about=("is_quota",),
+        mutants=("f122-quota-fallback-narrowed",)),
     "tests/test_f124.py::test_every_review_site_hands_over_the_files": Reader(
         reads=(ORCHESTRATOR,),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
@@ -2386,7 +2387,16 @@ SOURCE_READERS: dict = {
 
 #: The recorded mutants (``id -> Mutant``): one per reader whose code has
 #: moved, RED at the new home (BOOTSTRAP §F-55 lists the runs).
-MUTANTS: dict = {}
+MUTANTS: dict = {
+    # S2a, part 1: `is_quota` moved to factory/pipeline/accounting.py, and
+    # tests/test_f122.py::test_ac_2 reads it there. Its property: the
+    # fallback is today's regex, byte for byte.
+    "f122-quota-fallback-narrowed": Mutant(
+        file="factory/pipeline/accounting.py",
+        old='    r"(?<!\\d)429(?!\\d)|rate[ _-]?limit|quota|throttl", re.IGNORECASE)\n',
+        new='    r"(?<!\\d)429(?!\\d)|rate[ _-]?limit|quota", re.IGNORECASE)\n',
+        killers=("tests/test_f122.py::test_ac_2",)),
+}
 
 
 def split_dotted() -> list:

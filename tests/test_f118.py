@@ -262,7 +262,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # dangling `\x0`.
     import re as _re
 
-    from factory.orchestrator import REASON_CAP, _reason_flat
+    from factory.pipeline.accounting import REASON_CAP, _reason_flat
 
     for pad in range(0, 6):
         boundary = "A" * (REASON_CAP - 2 - pad) + "\nB" + "tail"
@@ -659,7 +659,7 @@ def test_ac_4(tmp_path: Path):
     # (5) the attempt: an aborted session with observed usage is priced
     # and marked estimated; a completed session's reported cost is
     # never replaced; one unknown poisons the total.
-    from factory.orchestrator import _attempt_cost_estimated
+    from factory.pipeline.accounting import _attempt_cost_estimated
 
     aborted = SessionRecord(
         seat="implementer", status="aborted", reason="wall_clock",

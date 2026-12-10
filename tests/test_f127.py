@@ -619,11 +619,14 @@ def test_drafts_are_never_a_read_path():
     # out on purpose: it names the drafts directory in the propose help.)
     import re
 
-    joined = [f"{name}:{m.start()}" for name in ("orchestrator.py", "eval.py", "l2.py",
-                                                 "prompts.py")
+    # F-55: the orchestrator's moved code reads under factory/pipeline too.
+    paths = [REPO / "factory" / name
+             for name in ("orchestrator.py", "eval.py", "l2.py", "prompts.py")]
+    paths += sorted((REPO / "factory/pipeline").glob("*.py"))
+    joined = [f"{path.relative_to(REPO / 'factory').as_posix()}:{m.start()}"
+              for path in paths
               for m in re.finditer(r"checklist.{0,60}drafts|drafts.{0,60}checklist",
-                                   (REPO / "factory" / name).read_text(encoding="utf-8"),
-                                   re.S)]
+                                   path.read_text(encoding="utf-8"), re.S)]
     assert not joined, joined
 
 

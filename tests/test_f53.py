@@ -21,14 +21,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ORCH = REPO / "factory" / "orchestrator.py"
 
-#: The six pre-existing over-150 functions at 049a3aa, with that day's
-#: measured length as their ceiling (BUILD-ORDER §F-53, amended).
+#: The pre-existing over-150 functions at 049a3aa, with that day's
+#: measured length as their ceiling (BUILD-ORDER §F-53, amended). Six that
+#: day; one leaves as F-55 moves its function under the cap.
 _CEILINGS = {
     "_sweep_stale_prs": 346,
     "run_once": 331,
     "_recover_accept_leased": 311,
     "run_verifier_fanout": 204,
-    "_record_publish_followup": 170,
     "revalidate_pr_base": 164,
 }
 

@@ -42,6 +42,7 @@ from _support.f83 import FAILED_RUN, GREEN_CHECK, LOG_TAIL, TelemetrySeats
 from claude_agent_sdk import ResultError, ResultMessage
 
 import factory.orchestrator as orch
+import factory.pipeline.accounting as accounting
 from factory.ci import settle as ci_settle
 from factory.cli import main as cli_main
 from factory.config import FactoryConfig
@@ -162,7 +163,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         SessionRecord(seat="arbiter", status="completed",
                       num_turns="many"),  # the forged shape renders 0
     ]
-    by_seat = orch._turns_by_seat(records)
+    by_seat = accounting._turns_by_seat(records)
     assert by_seat == {"implementer": 60, "reviewer": 20, "verifier": 0,
                        "arbiter": 0}, by_seat
 
@@ -314,7 +315,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
                              "output": 1}),  # no block: primary, no model
         SessionRecord(seat="arbiter", status="failed"),  # nothing at all
     ]
-    rows = orch._attempt_provider_usage(
+    rows = accounting._attempt_provider_usage(
         records, {"kind": "zai", "endpoint_host": "api.z.ai"})
     assert [(row["kind"], row["model"]) for row in rows] == [
         ("zai", "glm-4.7"), ("anthropic", "opus-5"),

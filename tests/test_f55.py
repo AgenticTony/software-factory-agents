@@ -628,9 +628,27 @@ def test_the_goldens_may_be_recorded_on_the_unsplit_code_only(tmp_path, monkeypa
     is the one way they change. The real check, on real git: true while
     ``factory/`` is the base's, false the moment any of it differs — a
     tracked edit, a committed change, or a new module not yet added. A
-    commit that touches only tests (as this slice's does) leaves it true."""
+    commit that touches only tests leaves it true.
+
+    So it reads true exactly while no function has moved: true through S1,
+    false from the first move on — where, on the real tree, the real
+    tripwire refuses a re-record before anything is written. (A ``factory/``
+    that differs from the base with no function moved would be a change the
+    tripwire exists to catch, and fails here first.) A planted repository
+    then shows each way ``factory/`` can differ."""
     check = f55.on_unsplit_code
-    assert check(), "factory/ in this tree is not the base's: split code has landed"
+    split = bool(f55.moved())
+    assert check() is (not split), (
+        f"{len(f55.moved())} functions moved; the real check read {check()}")
+    if split:
+        monkeypatch.setenv(f55.RECORD_ENV, "1")
+        monkeypatch.setattr(f55, "GOLDEN_DIR", tmp_path / "never-written")
+        monkeypatch.setattr(f55.Stage, "artifacts", lambda self: {"x.json": b"{}\n"})
+        stage = f55.Stage(tmp_path, monkeypatch)
+        stage.ended = stage.started
+        with pytest.raises(AssertionError, match="refusing to record the `pass` golden"):
+            f55.compare_or_record("pass", stage)
+        assert not (tmp_path / "never-written").exists()
     repo, base = _planted_repo(tmp_path)
     assert check(repo, base), "an untouched factory/ reads as split"
     (repo / "factory" / "a.py").write_text("x = 2\n")  # an uncommitted edit
@@ -1296,6 +1314,32 @@ def test_only_open_build_order_sections_are_current():
     # A section with no entry yet is current, whatever its number.
     late = f55._open_line_numbers(document, "## F-53 — Split\n\n## F-83 — attempt records\n")
     assert late == preamble | own | f132, late
+
+
+def test_the_package_stays_below_the_orchestrator():
+    """AC-5 and AC-6, the part that is green from the first module on: no
+    module under ``factory/pipeline/`` imports the orchestrator, at import
+    time or deferred; the import graph has no cycle; and no module binds a
+    moved name its own code never reads — a re-export left for its
+    callers' sake. (``test_ac_5`` and ``test_ac_2`` take these over when
+    the whole split is built.)"""
+    assert f55.moved(), "no function has moved yet: nothing to judge"
+    assert not f55.layering_violations(), "\n".join(f55.layering_violations())
+    assert not f55.cycle_violations(), "\n".join(f55.cycle_violations())
+    assert not f55.reexport_violations(), "\n".join(f55.reexport_violations())
+
+
+def test_moved_names_are_imported_from_their_new_home():
+    """AC-6, the part that is green from the first move on: no import under
+    ``factory/`` or ``tests/`` binds a name that has moved from a module
+    other than the one that defines it now. (The base's own twenty such
+    imports are ``test_ac_6``'s to clear, slice by slice.)"""
+    moved_names = set(f55.moved())
+    assert moved_names, "no function has moved yet: nothing to judge"
+    offenders = [line for line in f55.import_violations()
+                 if re.search(r"imports `([^`]+)` from", line)
+                 and re.search(r"imports `([^`]+)` from", line).group(1) in moved_names]
+    assert not offenders, "\n".join(offenders)
 
 
 # --------------------------------------------------------------------------
