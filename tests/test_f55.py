@@ -1502,6 +1502,57 @@ PLANTED_GETSOURCE_DOTTED = (
     "def test_an_attribute_of_the_split_module():\n"
     "    return inspect.getsource(factory.orchestrator.run_once)\n"
 )
+#: A LITERAL names a module as surely as a name does: the import machinery,
+#: ``sys.modules``, and ``getattr`` with the name written out — an attribute
+#: read that way is reached through its module too. A name held in a
+#: variable names nothing, and neither does a rebound ``sys``.
+PLANTED_GETSOURCE_LITERALS = (
+    "import importlib\n"
+    "import inspect\n"
+    "import sys\n"
+    "\n"
+    "import factory\n"
+    "import factory.orchestrator as orchestrator\n"
+    "\n"
+    "NAME = \"factory.orchestrator\"\n"
+    "\n"
+    "\n"
+    "def test_import_module():\n"
+    "    return inspect.getsource(importlib.import_module(\"factory.orchestrator\"))\n"
+    "\n"
+    "\n"
+    "def test_dunder_import():\n"
+    "    return inspect.getsource(__import__(\"factory.orchestrator\"))\n"
+    "\n"
+    "\n"
+    "def test_sys_modules():\n"
+    "    return inspect.getsource(sys.modules[\"factory.orchestrator\"])\n"
+    "\n"
+    "\n"
+    "def test_getattr_of_a_submodule():\n"
+    "    return inspect.getsource(getattr(factory, \"orchestrator\"))\n"
+    "\n"
+    "\n"
+    "def test_getattr_of_an_attribute():\n"
+    "    return inspect.getsource(getattr(orchestrator, \"run_once\"))\n"
+    "\n"
+    "\n"
+    "def test_a_name_held_in_a_variable():\n"
+    "    return inspect.getsource(importlib.import_module(NAME))\n"
+    "\n"
+    "\n"
+    "def test_a_subscript_by_a_name_held_in_a_variable():\n"
+    "    return inspect.getsource(sys.modules[NAME])\n"
+    "\n"
+    "\n"
+    "def test_a_getattr_name_held_in_a_variable():\n"
+    "    return inspect.getsource(getattr(orchestrator, NAME))\n"
+    "\n"
+    "\n"
+    "def test_a_rebound_sys():\n"
+    "    sys = object()\n"
+    "    return inspect.getsource(sys.modules[\"factory.orchestrator\"])\n"
+)
 
 
 def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
@@ -1518,7 +1569,9 @@ def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
     and one a comprehension rebinds names nothing. A dotted path names
     the module it leads to, not the package it starts from (after the
     merge of main: two of F-132's readers of ``factory.prompts`` were
-    reported as naming ``factory``)."""
+    reported as naming ``factory``). A literal names the module as a name
+    does — the import machinery, ``sys.modules``, ``getattr`` with its name
+    written out — and a name held in a variable names nothing."""
     # The real census on two planted files, before anything below is stubbed.
     def census(path: str, source: str) -> dict:
         found = f55.source_mentions(planted_tests={path: source})
@@ -1539,6 +1592,15 @@ def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
         f"{dotted}::test_an_attribute_of_the_split_module": ("factory.orchestrator",),
     }, ("a dotted path names the module it leads to, an attribute the module it is "
         "reached through, and a module outside the split names nothing")
+    literals = "tests/_planted_literals.py"
+    assert census(literals, PLANTED_GETSOURCE_LITERALS) == {
+        f"{literals}::test_import_module": ("factory.orchestrator",),
+        f"{literals}::test_dunder_import": ("factory.orchestrator",),
+        f"{literals}::test_sys_modules": ("factory.orchestrator",),
+        f"{literals}::test_getattr_of_a_submodule": ("factory.orchestrator",),
+        f"{literals}::test_getattr_of_an_attribute": ("factory.orchestrator",),
+    }, ("a literal names the module — the import machinery, sys.modules, getattr — "
+        "and a name held in a variable, or a rebound `sys`, names none")
     registered = [problem for problem in f55.source_reader_violations()
                   if "registered" in problem or "drop the entry" in problem]
     assert not registered, "no reader of the real tree is unregistered, stale or mislisted"

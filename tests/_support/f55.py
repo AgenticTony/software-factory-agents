@@ -902,6 +902,10 @@ class _Binder:
         with a literal name — anything else is unresolved unless it is
         provably not a module (a literal, or an instance of a class the
         guard can see).
+
+        The source census reads one shape more, with a literal
+        (:func:`literal_module`): there an unresolved shape would read as
+        no reader at all.
         """
         if isinstance(expr, ast.Call):
             callee = _dotted(expr.func)
@@ -928,6 +932,43 @@ class _Binder:
         module = self.world.walk(FACTORY, dotted_name.split(".")[1:])
         return (_Ref("module", module=module) if module is not None
                 else _Ref("unresolved", why=f"`{dotted_name}` names no module in this repo"))
+
+    def imported_from(self, name: str, at: ast.AST) -> str | None:
+        """The one module an import binds ``name`` to in the scope where
+        ``at`` stands — ``import sys`` binds ``sys`` to ``sys`` — when that
+        is all that binds it there; None otherwise: a parameter, an
+        assignment, a def, imports from several modules, or no import."""
+        for scope in self._scopes(at):
+            if name in scope.globals:
+                continue
+            origins = scope.imports.get(name, frozenset())
+            if not origins and name not in scope.stores \
+                    and name not in scope.aliases and name not in scope.classes:
+                continue  # not this scope's: an outer one may bind it
+            if len(origins) == 1 and name not in scope.stores \
+                    and name not in scope.aliases and name not in scope.rebound:
+                return next(iter(origins))
+            return None
+        return None
+
+    def literal_module(self, expr: ast.expr, at: ast.AST) -> str | None:
+        """The factory module a non-dotted expression names with a LITERAL:
+        ``sys.modules["factory.…"]``, or the import machinery with a string
+        — ``importlib.import_module("factory.…")``, ``__import__("factory.…")``
+        — which :func:`value` answers. None for anything else, a name held in
+        a variable included.
+
+        Only the source census uses this. A seam is not written in these
+        shapes: :func:`value` refuses them and the seam guard fails closed.
+        A reader the census cannot name is a reader no check holds."""
+        if (isinstance(expr, ast.Subscript) and _dotted(expr.value) == "sys.modules"
+                and self.imported_from("sys", at) == "sys"
+                and isinstance(expr.slice, ast.Constant)
+                and isinstance(expr.slice.value, str)):
+            named = self._import_name(expr.slice.value)
+            return named.module if named.kind == "module" else None
+        ref = self.value(expr, at)
+        return ref.module if ref.kind == "module" else None
 
     def chain(self, expr: ast.expr, at: ast.AST, depth: int = 0) -> _Ref:
         """What the dotted chain ``expr`` names."""
@@ -2449,6 +2490,19 @@ def reexport_violations(planted_modules: dict | None = None,
     return sorted(problems)
 
 
+def _getattr_literal(node: ast.AST) -> "tuple[ast.expr, str] | None":
+    """``(object, name)`` when ``node`` is ``getattr(X, "name")`` with the
+    name written out as a string; None for any other call, and for a name
+    held in a variable."""
+    if (isinstance(node, ast.Call) and _dotted(node.func) is not None
+            and _dotted(node.func).split(".")[-1] == "getattr"
+            and len(node.args) >= 2 and not isinstance(node.args[0], ast.Starred)
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)):
+        return node.args[0], node.args[1].value
+    return None
+
+
 def _object_reads(node: ast.AST, binder: _Binder):
     """``(module, name)`` for each way ``node`` loads a name THROUGH a
     factory module that its object expression resolves to: an attribute
@@ -2463,14 +2517,11 @@ def _object_reads(node: ast.AST, binder: _Binder):
             yield ref.module, node.attr
         return
     if isinstance(node, ast.Call):
-        callee = _dotted(node.func)
-        if (callee is not None and callee.split(".")[-1] == "getattr"
-                and len(node.args) >= 2 and not isinstance(node.args[0], ast.Starred)
-                and isinstance(node.args[1], ast.Constant)
-                and isinstance(node.args[1].value, str)):
-            ref = binder.chain(node.args[0], node)
+        got = _getattr_literal(node)
+        if got is not None:
+            ref = binder.chain(got[0], node)
             if ref.kind == "module":
-                yield ref.module, node.args[1].value
+                yield ref.module, got[1]
 
 
 def secondhand_read_violations(planted_tests: dict | None = None,
@@ -2678,25 +2729,33 @@ def _source_of(expr: ast.expr, binder: _Binder, at: ast.AST, split: list) -> str
     from it, by ``__import__("factory.…")``, or by a dotted path — or the
     module an attribute of it is reached through.
 
-    A dotted path names the module it LEADS to, not the package it starts
-    from: ``factory.prompts`` is that module, and ``factory.orchestrator.
-    run_once`` reads the orchestrator's. (The census once took the root of
-    every path, so a reader of ``factory.prompts`` was reported as naming
-    the package ``factory`` — two of F-132's were, once main was merged.)
-    A module outside the split names nothing."""
-    if isinstance(expr, ast.Call) and _dotted(expr.func) == "__import__" and expr.args \
-            and isinstance(expr.args[0], ast.Constant):
-        return expr.args[0].value if expr.args[0].value in split else None
+    A path names the module it LEADS to, not the package it starts from:
+    ``factory.prompts`` is that module, and ``factory.orchestrator.run_once``
+    reads the orchestrator's. Its last step may be ``getattr(X, "name")``
+    with the name written out. Where there is no path, a LITERAL names the
+    module: the import machinery, or ``sys.modules`` (:func:`_Binder.literal_module`).
+    A name held in a variable names nothing, and so does a module outside
+    the split.
+
+    (The census once took the root of every path, so a reader of
+    ``factory.prompts`` was reported as naming the package ``factory`` —
+    two of F-132's were, once main was merged; and it read no literal but
+    ``__import__``.)"""
+    parts: list[str] = []
+    got = _getattr_literal(expr)
+    if got is not None:
+        expr, parts = got[0], [got[1]]
     chain = _dotted(expr)
     if chain is None:
-        return None
-    root, _, rest = chain.partition(".")
-    ref = binder.chain(ast.Name(id=root, ctx=ast.Load()), at)
-    if ref.kind != "module":
-        return None
-    module = ref.module
-    for part in rest.split(".") if rest else []:
-        deeper = binder.world.walk(module, [part])
+        module = binder.literal_module(expr, at)
+    else:
+        root, _, rest = chain.partition(".")
+        ref = binder.chain(ast.Name(id=root, ctx=ast.Load()), at)
+        if ref.kind != "module":
+            return None
+        module, parts = ref.module, [*(rest.split(".") if rest else []), *parts]
+    for part in parts:
+        deeper = binder.world.walk(module, [part]) if module else None
         if deeper is None:
             break  # the path has left the modules: an attribute of this one
         module = deeper
@@ -2706,8 +2765,8 @@ def _source_of(expr: ast.expr, binder: _Binder, at: ast.AST, split: list) -> str
 def source_mentions(planted_tests: dict | None = None) -> dict:
     """``file::qualname -> the split modules whose SOURCE a function or a
     module-level block under ``tests/`` names``: a path string naming one
-    of their files, or ``inspect.getsource`` of one — by a name or by a
-    dotted path (:func:`_source_of`). ``planted_tests`` (repo-relative
+    of their files, or ``inspect.getsource`` of one — by a name, by a
+    dotted path or by a literal (:func:`_source_of`). ``planted_tests`` (repo-relative
     path -> source) adds files that do not exist, so a test can plant a
     reader."""
     split = split_dotted()
