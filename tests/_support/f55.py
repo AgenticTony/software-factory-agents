@@ -75,9 +75,13 @@ from _support.f76 import Env76
 
 REPO = Path(__file__).resolve().parents[2]
 
-#: The commit the split starts from: main after the F-128 reconcile. Every
-#: "at the base" in this work order means this commit.
-BASE_COMMIT = "ca4350cd98d9524941555ae51e2a7a0047262a4f"
+#: The commit the split is measured from: the ``main`` commit this branch
+#: last merged. Every "at the base" in this work order means this commit.
+#: Owner's amendment of 2026-12-10 (#236): each merge of main moves it, and
+#: the pin list and every recorded baseline are re-derived from that commit
+#: in the same merge. It was ca4350c, main after the F-128 reconcile, until
+#: 9f09a68 was merged.
+BASE_COMMIT = "9f09a68db7e403157bd9f42f0557dfa74e415a03"
 
 ORCHESTRATOR = "factory/orchestrator.py"
 PIPELINE_DIR = "factory/pipeline"
@@ -1746,6 +1750,12 @@ PIPELINE_MODULE_CAP = 1_600
 #: holds this list to a subset of what the base actually contained, so an
 #: entry may be dropped (its function is then held to 150) or lowered, never
 #: added or raised.
+#:
+#: The list is DERIVED from the base and never hand-edited: on each merge of
+#: main (:data:`BASE_COMMIT`) it is generated again from that commit's
+#: ``factory/`` — what :func:`base_long_functions` reads — modules in path
+#: order and, within a module, longest first (owner's amendment of
+#: 2026-12-10, #236).
 PINNED_LONG_FUNCTIONS = {
     "factory/approve.py:recover_task": 291,
     "factory/approve.py:_recover_escalation_pr": 222,
@@ -1753,19 +1763,19 @@ PINNED_LONG_FUNCTIONS = {
     "factory/approve.py:_recover_scope_task": 163,
     "factory/approve.py:_recover_revalidate_task": 159,
     "factory/approve.py:_recover_credential_task": 151,
-    "factory/bench.py:bench_run": 344,
+    "factory/bench.py:bench_run": 467,
     "factory/bench.py:bench_add": 331,
     "factory/bench.py:_hidden_pins": 227,
     "factory/bench.py:_replay_one": 175,
-    "factory/cli.py:build_parser": 631,
+    "factory/cli.py:build_parser": 668,
     "factory/contract.py:_profile_semantic_violations": 184,
     "factory/contract.py:resolve_test_ref": 161,
     "factory/contractreview.py:review_contract": 348,
     "factory/doctor.py:project_report": 234,
-    "factory/eval.py:run_l2_review": 200,
-    "factory/eval.py:grade_case": 171,
+    "factory/eval.py:grade_case": 176,
+    "factory/eval.py:run_seed": 166,
     "factory/eval.py:render_report": 159,
-    "factory/eval.py:run_seed": 151,
+    "factory/eval.py:_l2_review": 154,
     "factory/importer.py:run_import": 450,
     "factory/importer.py:plan_import": 309,
     "factory/importer.py:_repair_refused_proposal": 295,
@@ -2995,7 +3005,10 @@ def source_reader_violations(test_ids: "set | None" = None) -> list:
 #: per line, each bracketed parameter value replaced by a digest of itself
 #: (:func:`opaque_id`): the "before" every slice's collection is held
 #: against. The outcome check (:func:`outcome_violations`) reads it too: it
-#: tells a test the base had from one added since.
+#: tells a test the base had from one added since. Its header, lines of
+#: comments above the ids, names the commit and the method it was recorded
+#: by; the readers take the ids and never the header. Like every recorded
+#: baseline it is re-derived whenever a merge of main moves the base.
 IDS_BASE = Path(__file__).with_name("f55_ids_base.txt")
 #: The ledger whose ``## F-55`` entry lists each renamed test.
 BOOTSTRAP = REPO / ".factory" / "BOOTSTRAP.md"
@@ -3016,6 +3029,15 @@ def opaque_id(nodeid: str) -> str:
     return _PARAM_VALUE.sub(
         lambda m: "[" + hashlib.sha256(m.group(1).encode("utf-8")).hexdigest()[:16] + "]",
         nodeid)
+
+
+def _recorded_ids(record: Path) -> set:
+    """The opaque ids a record holds: one per line, and never its header.
+    The ids record names, in comments above its ids, the commit and the
+    method it was recorded by."""
+    return {line for line in record.read_text(encoding="utf-8").split("\n")
+            if line and not line.startswith("#")}
+
 
 _SKIP_CALLS = {"skip", "xfail", "importorskip"}
 
@@ -3070,9 +3092,10 @@ def _base_test_tree(tmp: Path) -> Path:
 
 
 #: What REAL runs at the base left not run — skipped or marked xfail — as
-#: opaque ids under ``[platform]`` sections. The base run on darwin (the
-#: untouched tree at ca4350c: 1845 passed, 2 skipped) skipped exactly the two
-#: F-06 live halves, which skip unless ``FACTORY_LIVE_TESTS=1`` is set
+#: opaque ids under ``[platform]`` sections, under a header that names the
+#: commit and the method. The base run on darwin (the untouched tree at
+#: 9f09a68: 1854 passed, 2 skipped) skipped exactly the two F-06
+#: live halves, which skip unless ``FACTORY_LIVE_TESTS=1`` is set
 #: explicitly. Runs differ by platform: a macOS-only seatbelt test and a
 #: Flutter test skip on a Linux runner by their own declared conditions, so
 #: each platform's run is held against its own section, and a platform with
@@ -3135,7 +3158,7 @@ def outcome_violations(seen: set, base: "frozenset | None" = None,
             return [_missing_record(SKIPS_BASE, "the base's skipped and xfailed ids")]
         if not IDS_BASE.is_file():
             return [_missing_record(IDS_BASE, "the ids collected at the base")]
-        at_base = set(IDS_BASE.read_text(encoding="utf-8").split("\n")) - {""}
+        at_base = _recorded_ids(IDS_BASE)
         base = base_skips()
     if renames is None:
         renames = recorded_renames()
@@ -3212,7 +3235,7 @@ def test_id_violations(tmp_path: Path, live_ids: set | None = None) -> list:
         return [f"{IDS_BASE.relative_to(REPO).as_posix()} is missing: the ids collected "
                 "at the base are the record every collection is held against"]
     live_ids = collected_ids() if live_ids is None else live_ids
-    base_ids = set(IDS_BASE.read_text(encoding="utf-8").split("\n")) - {""}
+    base_ids = _recorded_ids(IDS_BASE)
     renames = recorded_renames()
     for old in sorted(base_ids):
         new = renames.get(old, old)

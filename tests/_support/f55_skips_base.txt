@@ -3,10 +3,15 @@
 # against its own platform's section; a platform with no section is held
 # against every id recorded here.
 #
-# [darwin]: the untouched tree at ca4350c, a full run with -n auto — 1845
+# Source: main 9f09a68db7e403157bd9f42f0557dfa74e415a03, the commit this branch last merged (the owner's
+# amendment of 2026-12-10, #236): a clean clone at that commit, nothing of
+# this branch in it. Re-recorded 2026-12-10; the record before it was
+# ca4350c's and held the same six ids.
+#
+# [darwin]: the untouched tree at 9f09a68, a full run with -n auto — 1854
 # passed, 2 skipped. The two are the F-06 live halves, which skip unless
-# FACTORY_LIVE_TESTS=1 is set explicitly (selected alone at a base export:
-# 2 skipped, 41 deselected).
+# FACTORY_LIVE_TESTS=1 is set explicitly (selected alone at the base: 2
+# skipped).
 #
 # [linux]: the same tests, plus the two that skip on a Linux runner by their
 # own declared conditions — a macOS-only seatbelt test (skipif

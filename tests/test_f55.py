@@ -23,7 +23,8 @@ Seven acceptance criteria (``.factory/tasks.json`` F-55):
 
 The guards and their evidence live in ``tests/_support/f55.py``; the
 goldens in ``tests/_support/f55_golden/`` were recorded on the unsplit
-code at ca4350c.
+code at the base (``BASE_COMMIT`` in that module: each merge of main moves
+it, and they are re-derived there).
 """
 
 import concurrent.futures

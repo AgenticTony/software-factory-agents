@@ -1,3 +1,19 @@
+# The test ids collected BEFORE the split: AC-6's "before" is the tree the
+# split is measured from, the F-55 base. One opaque id per line, in
+# collection order; each bracketed parameter value is a digest of itself
+# (tests/_support/f55.py, opaque_id — one collected id quotes a
+# credential-shaped value).
+#
+# Source: main 9f09a68db7e403157bd9f42f0557dfa74e415a03, the commit this branch last merged (the owner's
+# amendment of 2026-12-10, #236). A clean clone at that commit, nothing of
+# this branch in it.
+# Collected with: pytest --collect-only -q -p no:cacheprovider tests
+# Method: every line holding "::", digested. 1856 ids.
+#
+# The record before it was main ca4350c's, 1847 ids; none of them is
+# gone at 9f09a68, and the 9 new ids are tests/test_f132.py's (F-132,
+# #234, merged from main). Re-record the same way at each later merge of main,
+# and log it in the F-55 entry of .factory/BOOTSTRAP.md.
 tests/test_commit_attribution.py::test_owner_commits_pass
 tests/test_commit_attribution.py::test_claude_identity_is_refused[bffb3f66c88ab259]
 tests/test_commit_attribution.py::test_claude_identity_is_refused[f172c09e7b0f6a5c]
@@ -790,6 +806,15 @@ tests/test_f128.py::test_runner_required_and_evidence_size_cap
 tests/test_f128.py::test_sandbox_strips_credentials_and_blocks_egress
 tests/test_f128.py::test_verify_end_to_end_round
 tests/test_f128.py::test_verify_and_checklist_interaction
+tests/test_f132.py::test_ac_1
+tests/test_f132.py::test_ac_2
+tests/test_f132.py::test_usage_is_recorded_per_case
+tests/test_f132.py::test_a_full_eval_names_its_run_and_prompts
+tests/test_f132.py::test_shared_text_moves_the_certified_hash
+tests/test_f132.py::test_a_prompt_edited_during_the_eval_leaves_a_report_no_record_names
+tests/test_f132.py::test_an_unknown_role_cost_stays_unknown
+tests/test_f132.py::test_ac_3
+tests/test_f132.py::test_ac_4
 tests/test_f16.py::test_ac_2
 tests/test_f16.py::test_ac_1
 tests/test_f16.py::test_l2_catch_requires_a_finding_that_names_the_seed
