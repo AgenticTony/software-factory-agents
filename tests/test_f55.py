@@ -2059,6 +2059,103 @@ def test_ac_7():
     assert not f55.fence_violations(), "\n".join(f55.fence_violations())
 
 
+#: The ledger of the scratch tree AC-7's history checks are held against:
+#: one closed entry at the base, and this work order's open entry after it.
+CLOSED_ENTRY = "## F-54 - an older work order\n- done, long ago\n"
+OPEN_ENTRY = "\n## F-55 - this one\n- open\n"
+
+
+def _history_tree(tmp_path: Path) -> tuple:
+    """A scratch tree with the three kinds of record AC-7 calls history — a
+    file under ``corpus/``, a ``CODE-REVIEW-*.md`` and the ledger's closed
+    entry — committed once (that commit is the base the checks read), and
+    this work order's open entry added to the ledger after it."""
+    repo = tmp_path / "history"
+    (repo / "corpus" / "attack").mkdir(parents=True)
+    (repo / ".factory").mkdir()
+    (repo / "corpus" / "attack" / "one.patch").write_text("an attack\n")
+    (repo / "CODE-REVIEW-2026-11-05.md").write_text("the review\n")
+    (repo / ".factory" / "BOOTSTRAP.md").write_text(CLOSED_ENTRY)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    (repo / ".factory" / "BOOTSTRAP.md").write_text(CLOSED_ENTRY + OPEN_ENTRY)
+    return repo, base
+
+
+def test_the_history_checks_name_the_record(monkeypatch, tmp_path):
+    """AC-7's history half, each check on a scratch tree: a record of the
+    base's that is edited or deleted is named by its own path — by the
+    history check for a file under ``corpus/`` or a ``CODE-REVIEW-*.md``, by
+    the closed-ledger check for the bytes before this work order's heading.
+    The open entry is not history.
+
+    Until this test the two checks could be switched off with the suite
+    green: nothing planted their mistake."""
+    repo, base = _history_tree(tmp_path)
+    monkeypatch.setattr(f55, "REPO", repo)
+    monkeypatch.setattr(f55, "BASE_COMMIT", base)
+    ledger = repo / ".factory" / "BOOTSTRAP.md"
+    review = repo / "CODE-REVIEW-2026-11-05.md"
+    attack = repo / "corpus" / "attack" / "one.patch"
+
+    def verdict(check, path: Path, text: "str | None") -> list:
+        """What ``check`` says of the tree with ONE record changed to
+        ``text``, or taken away; the record is put back afterwards, whatever
+        the check does."""
+        own = path.read_text()
+        if text is None:
+            path.unlink()
+        else:
+            path.write_text(text)
+        try:
+            return check()
+        finally:
+            path.write_text(own)
+
+    # As they stand — the closed entry byte for byte, the open entry after
+    # it — neither check has anything to say.
+    assert f55.historical_violations() == [], f55.historical_violations()
+    assert f55.bootstrap_history_violations() == [], f55.bootstrap_history_violations()
+
+    # Edited: each named by its own path.
+    differs = "{}: a historical record differs from the base"
+    assert verdict(f55.historical_violations, attack, "an attack, rewritten\n") == [
+        differs.format("corpus/attack/one.patch")]
+    assert verdict(f55.historical_violations, review, "the review, rewritten\n") == [
+        differs.format("CODE-REVIEW-2026-11-05.md")]
+    # The closed entry, in a way that keeps its length: only the bytes tell.
+    assert verdict(f55.bootstrap_history_violations, ledger,
+                   (CLOSED_ENTRY + OPEN_ENTRY).replace("long ago", "just now")) == [
+        ".factory/BOOTSTRAP.md: the 47 bytes before the F-55 heading are history; they "
+        "first differ at byte 38 (live has 47 bytes before the heading)"]
+
+    # Deleted: each named as missing.
+    missing = "{}: a historical record is missing"
+    assert verdict(f55.historical_violations, attack, None) == [
+        missing.format("corpus/attack/one.patch")]
+    assert verdict(f55.historical_violations, review, None) == [
+        missing.format("CODE-REVIEW-2026-11-05.md")]
+    # A line of the closed entry gone.
+    assert verdict(f55.bootstrap_history_violations, ledger,
+                   "## F-54 - an older work order\n" + OPEN_ENTRY) == [
+        ".factory/BOOTSTRAP.md: the 47 bytes before the F-55 heading are history; they "
+        "first differ at byte 30 (live has 30 bytes before the heading)"]
+
+    # The open entry is not history: rewritten or added to, it is not judged.
+    assert verdict(f55.bootstrap_history_violations, ledger,
+                   CLOSED_ENTRY + "\n## F-55 - renamed\n- and rewritten\n") == []
+    assert verdict(f55.bootstrap_history_violations, ledger,
+                   CLOSED_ENTRY + OPEN_ENTRY + "- a later line\n") == []
+
+
 # --------------------------------------------------------------------------
 # AC-1..3: the original hygiene items, on the split code
 # --------------------------------------------------------------------------
