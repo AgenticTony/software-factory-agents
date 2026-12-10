@@ -71,6 +71,7 @@ under two new keys, ``injections`` and ``cases``, which
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -79,10 +80,11 @@ import shutil
 import statistics
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, TypeGuard
 
 from factory import escapes
 from factory.approvals import ensure_fixture_profile_approval
@@ -99,7 +101,12 @@ from factory.l2 import (
     parse_reviews_with_retry,
     settle_review_verdict,
 )
-from factory.prompts import assemble_grader_prompt
+from factory.prompts import (
+    SEAT_PROMPT_FILES,
+    assemble_grader_prompt,
+    load_prompt,
+    seat_prompt_hashes,
+)
 from factory.runs import FACTORY_ROOT_DEFAULT, RunDir
 from factory.session import (
     SessionConfigError,
@@ -902,6 +909,9 @@ def run_seed(
     l1 = run_l1(profile, repo, seed_base, f"eval/{seed.slot}", task=task,
                 runner=command_runner)
     layers = {"L0": l0.to_dict(), "L1": l1.to_dict()}
+    # F-132 AC-2: every session record this run starts, to be summed
+    # into a stored case's usage — whatever the layers concluded.
+    sessions_ran: list = []
     if session_runner is not None:
         void_reason: list[str] = []
         # F-125: an escape's review hands back its union too — the
@@ -914,6 +924,7 @@ def run_seed(
             l0=l0, l1=l1, factory_root=factory_root,
             config=config, void_reason=void_reason,
             union_out=union if graded else None,
+            usage_out=sessions_ran,
         )
         if report is None:
             # Voided (PR #90 round 4): never a verdict — excluded from
@@ -939,10 +950,21 @@ def run_seed(
             # finding from two seats counted once, by its stable key).
             raw = merged.findings if merged.parse_error is None else list(
                 {finding.key: finding for finding in raised}.values())
-        return _stored_case_record(
+        graded_sessions: list = []
+        record = _stored_case_record(
             stored, layers, raw, repo=repo, profile=profile,
             session_runner=session_runner, factory_root=factory_root,
-            config=config, egress_secrets=tuple(egress_secrets))
+            config=config, egress_secrets=tuple(egress_secrets),
+            usage_out=graded_sessions)
+        # F-132 AC-2: the tokens, cache reads and reported dollars of
+        # every session the run started (its review's and its grading's),
+        # and the model stack it ran on — what ``compare`` measures.
+        record["usage"] = usage_summary([*sessions_ran, *graded_sessions])
+        record["stack"] = (
+            _case_stack(profile, config, reviewers=reviewers,
+                        graded=bool(stored.answer))
+            if session_runner is not None else None)
+        return record
     record = {
         "id": seed.id,
         "title": seed.title,
@@ -1347,6 +1369,7 @@ def run_l2_review(
     config=None,
     void_reason: "list[str] | None" = None,
     union_out: "list | None" = None,
+    usage_out: "list | None" = None,
 ):
     """L2 as F-38's parallel reviewer and verifier over one diff.
 
@@ -1399,7 +1422,49 @@ def run_l2_review(
         was voided: quota, or a starved verifier window), and how many
         reviewer re-runs the retry policy spent on seats whose first
         verdict failed to parse.
+
+    Args:
+        usage_out: F-132 AC-2 — an out-list; when given, it receives
+            EVERY session record this review started (each reviewer, a
+            re-run seat, each verifier), whatever came back: a settled
+            report, a voided review, a starved window. The caller sums
+            them into the case run's usage, so a review that was voided
+            still costs what it spent.
+
+    Raises:
+        EvalError: The diff cannot be reviewed (too large).
     """
+    ran: list = []
+    try:
+        return _l2_review(
+            repo, profile, base_ref, head_ref, task, ran,
+            session_runner=session_runner, reviewers=reviewers, l0=l0, l1=l1,
+            factory_root=factory_root, config=config,
+            void_reason=void_reason, union_out=union_out)
+    finally:
+        if usage_out is not None:
+            usage_out.extend(ran)
+
+
+def _l2_review(
+    repo: Path,
+    profile: dict,
+    base_ref: str,
+    head_ref: str,
+    task: dict,
+    ran: list,
+    *,
+    session_runner,
+    reviewers: int = DEFAULT_REVIEWERS,
+    l0=None,
+    l1=None,
+    factory_root: Path | None = None,
+    config=None,
+    void_reason: "list[str] | None" = None,
+    union_out: "list | None" = None,
+):
+    """:func:`run_l2_review`'s body; ``ran`` collects every session
+    record the review starts."""
     from factory import orchestrator
     from factory.models import reviewer_seat_role
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
@@ -1446,6 +1511,7 @@ def run_l2_review(
             seat_roles=[reviewer_seat_role(seat_no or 1, reviewers)],
         ))[0]
         retry_records.append(record)
+        ran.append(record)
         return record
 
     reviews = complete_records(run_sessions_parallel(
@@ -1462,6 +1528,7 @@ def run_l2_review(
         seat_roles=[reviewer_seat_role(n, reviewers)
                     for n in range(1, reviewers + 1)],
     ))
+    ran.extend(reviews)
     # m-12: quota BEFORE parsing, production's order — a quota-hit
     # first-run seat is never parsed, never re-run (no tokens burned
     # against a dead quota), never counted as a retry.
@@ -1513,6 +1580,7 @@ def run_l2_review(
             timeout_cap_min=SEAT_TIMEOUT_MIN,
             max_turns=SEAT_MAX_TURNS,
         )
+        ran.extend(fanout.records)
         if fanout.quota is not None:
             if void_reason is not None:
                 void_reason.append("verifier_quota")
@@ -2296,6 +2364,7 @@ def grade_case(
     factory_root: Path | None = None,
     config=None,
     egress_secrets: "Sequence[str]" = (),
+    usage_out: "list | None" = None,
 ) -> dict:
     """Grade one escape case's review against its answer key (F-125).
 
@@ -2334,6 +2403,8 @@ def grade_case(
         factory_root / config: Where the sessions' settings live, and the
             registry the grader's role resolves from.
         egress_secrets: The run's tokens (the scrub set).
+        usage_out: F-132 AC-2 — an out-list; when given, it receives
+            every grader session record that ran.
 
     Returns:
         ``{"stages", "graded", "disagreements", "grader_failed",
@@ -2378,6 +2449,8 @@ def grade_case(
             # 2N grader sessions — a sliding pool, never all at once.
             max_workers=orchestrator.verifier_parallel(profile),
         ))
+        if usage_out is not None:
+            usage_out.extend(records)
     except SessionConfigError as exc:
         return {**void, "grading": "voided", "voided": True,
                 "void_reason": scrub_session_text(str(exc), egress_secrets)}
@@ -2469,11 +2542,13 @@ def _stored_case_record(
     factory_root: Path | None = None,
     config=None,
     egress_secrets: "Sequence[str]" = (),
+    usage_out: "list | None" = None,
 ) -> dict:
     """A stored case's record: its layers (scrubbed with the run's
     secrets, as the orchestrator scrubs a stored report) and what it
     measures — an escape's recall per stage, or a control's blocking
-    findings (each one a false fail)."""
+    findings (each one a false fail). ``usage_out`` (F-132 AC-2) is
+    :func:`grade_case`'s, passed through."""
     record: dict = {"id": seed.id, "kind": seed.kind, "split": seed.split,
                     "title": seed.title,
                     "layers": scrub_session_value(layers, egress_secrets)}
@@ -2492,8 +2567,49 @@ def _stored_case_record(
     record.update(grade_case(
         seed.answer, raw, l2, repo=repo, profile=profile,
         session_runner=session_runner, factory_root=factory_root,
-        config=config, egress_secrets=egress_secrets))
+        config=config, egress_secrets=egress_secrets,
+        usage_out=usage_out))
     return record
+
+
+def _case_stack(profile: dict, config, *, reviewers: int,
+                graded: bool) -> "dict | None":
+    """The model stack one stored case ran on (F-132 AC-2): the
+    project's stack name and the provider and model each seat the case
+    starts resolved to — read through the ONE resolver the sessions
+    themselves resolve through (:func:`factory.models.resolve_role`),
+    never from a name spelled here. The seats a case runs are its
+    reviewer seats' lens roles, the verifier and — an escape — the
+    grader.
+
+    ``None`` when no registry was given: no stack can be named.
+
+    Raises:
+        EvalError: A role does not resolve (the reason named).
+    """
+    from factory.models import RegistryError, resolve_grader, resolve_role, reviewer_seat_role
+    from factory.provider import ProviderError
+
+    if config is None:
+        return None
+    roles = [reviewer_seat_role(number, reviewers)
+             for number in range(1, max(1, reviewers) + 1)]
+    roles.append("verifier")
+    if graded:
+        roles.append("grader")
+    try:
+        specs = {role: resolve_role(profile, config, role)
+                 for role in roles}
+        if graded:
+            specs["grader"] = resolve_grader(profile, config)
+    except (ProviderError, RegistryError) as exc:
+        raise EvalError(f"the case's model stack does not resolve: {exc}") from exc
+    names = {str(spec.stack or "") for spec in specs.values()}
+    return {
+        "name": names.pop() if len(names) == 1 else ",".join(sorted(names)),
+        "roles": {role: {"kind": spec.kind, "model": spec.model}
+                  for role, spec in specs.items()},
+    }
 
 
 def seat_settings(profile: dict, run_dir: Path, factory_root: Path) -> dict[str, dict]:
@@ -2881,6 +2997,1476 @@ def false_fails_by_split(records: "Sequence[Mapping[str, Any]]") -> dict[str, di
         }
     return out
 
+# ---------------------------------------------------------- F-132: prompts --
+#
+# A seat prompt changes only with a measured compare (BUILD-ORDER
+# F-132): recall AND cost, each against its run-to-run spread, on the
+# test split, on the stack the project runs. Below: what a case run
+# used (usage_summary), the cost measures beside recall (compare_costs),
+# the rule that accepts or refuses a change (prompt_eval_verdict), the
+# record a compare leaves and the ledger it lands in (prompt_eval_record,
+# record_prompt_eval), and the checks CI runs over that ledger — the
+# records (prompt_eval_violations) and the audit (audit_violations).
+
+#: The cost measures ``compare`` reports beside recall, as a record names
+#: them: (the measure, the usage block's field it is read from).
+COST_MEASURES = (("dollars", "cost_usd"), ("tokens", "tokens"),
+                 ("cache_hit_rate", "cache_hit_rate"))
+#: Every measure a record carries: recall per stage, then the cost
+#: measures. All six must be measured, each with a spread, before any
+#: change is accepted.
+REQUIRED_MEASURES: "tuple[str, ...]" = tuple(
+    f"recall.{stage}" for stage in escapes.STAGES
+) + tuple(name for name, _ in COST_MEASURES)
+#: The verdicts the rule emits. Only ``no regression`` certifies a hash.
+VERDICTS = ("no regression", "regression", "no spread", "nothing to compare",
+            "grader failed")
+#: The seat prompt files ``factory eval`` does not run, and so no
+#: ``compare`` can measure: the eval starts no implementer session, so
+#: no report's recall or cost moves with ``implementer.md``. The record
+#: demand covers the prompts the eval runs; these are FROZEN instead
+#: (F-132 AC-2, the 2026-12-09 amendment, #232): unchanged, they owe
+#: nothing; any edit to one fails CI, naming the missing measure, until
+#: one exists. The hash each shipped with is NOT kept here or in the
+#: ledger: it is a literal in the protected contract test
+#: (``tests/test_f132.py``), which only a reviewed change to a protected
+#: file moves — a frozen file never gets a record, so a hash that an
+#: edit could carry along with it would never expire.
+UNMEASURED_BY_EVAL = ("implementer.md",)
+#: Where ``factory eval compare --record`` writes by default.
+PROMPT_EVALS_FILE = Path(".factory") / "prompt-evals.json"
+
+_USAGE_COUNTS = ("input", "cache_read", "cache_write", "output")
+_PROMPT_COUNTS = ("input", "cache_read", "cache_write")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+# Two figures this close are the same figure: a delta equal to a spread
+# is "within", and float arithmetic must not tip it over.
+_VERDICT_EPS = 1e-9
+
+
+def _number(value: Any) -> "float | None":
+    """A real, non-negative number as a float — or None for anything
+    else (a bool, a string, a negative, a missing value)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or value < 0:
+        return None
+    return float(value)
+
+
+def _signed_number(value: Any) -> "float | None":
+    """A real number of either sign as a float — or None for anything
+    else (a bool, a string, a missing value). For figures that may
+    fall, like a delta. (:func:`_signed` below is the compare page's
+    percent formatter.)"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def usage_summary(records: "Sequence[Any]") -> dict:
+    """One case run's usage over its session records (F-132 AC-2).
+
+    Every session counts once. A count is the sum of what the sessions
+    reported, and ``None`` when any session left it unknown or reported
+    no usage at all: a seat that died before its result did spend, so
+    the run's tokens are unknown, never the smaller sum (the F-64
+    telemetry rule — an unparsable or missing count renders unknown,
+    never 0). ``cost_usd`` is the sessions' reported ``total_cost_usd``
+    summed, ``None`` when any session reported none;
+    ``cost_known_usd`` keeps what the others did report, for the reader.
+    ``cache_hit_rate`` is cache reads over prompt tokens (input + cache
+    read + cache write).
+
+    Args:
+        records: The run's session records
+            (:class:`factory.session.SessionRecord`), as the session
+            runner returned them.
+
+    Returns:
+        ``{"sessions", "unknown_sessions", "input", "cache_read",
+        "cache_write", "output", "tokens", "cache_hit_rate",
+        "cost_usd", "cost_known_usd", "cost_sessions"}``.
+    """
+    counts = dict.fromkeys(_USAGE_COUNTS, 0)
+    unknown: set[str] = set()
+    sessions = unknown_sessions = cost_sessions = 0
+    cost_known = 0.0
+    cost_unknown = False
+    for record in records:
+        sessions += 1
+        usage = getattr(record, "usage", None)
+        if not isinstance(usage, dict):
+            unknown_sessions += 1
+            unknown.update(_USAGE_COUNTS)
+        else:
+            for name in _USAGE_COUNTS:
+                # A count is a non-negative int (the record's own rule);
+                # anything else is unknown, and sums stay ints.
+                value = usage.get(name)
+                if isinstance(value, bool) or not isinstance(value, int) \
+                        or value < 0:
+                    unknown.add(name)
+                else:
+                    counts[name] += value
+        cost = _number(getattr(record, "total_cost_usd", None))
+        if cost is None:
+            cost_unknown = True
+        else:
+            cost_known += cost
+            cost_sessions += 1
+    prompt_tokens = sum(counts[name] for name in _PROMPT_COUNTS)
+    return {
+        "sessions": sessions, "unknown_sessions": unknown_sessions,
+        **{name: None if name in unknown else counts[name]
+           for name in _USAGE_COUNTS},
+        "tokens": sum(counts.values()) if not unknown else None,
+        "cache_hit_rate": (
+            counts["cache_read"] / prompt_tokens
+            if not unknown.intersection(_PROMPT_COUNTS) and prompt_tokens
+            else None),
+        # Nothing reported a cost: no cost, not a free run (F-110 B7).
+        "cost_usd": (round(cost_known, 10)
+                     if sessions and not cost_unknown else None),
+        "cost_known_usd": round(cost_known, 10),
+        "cost_sessions": cost_sessions,
+    }
+
+
+def _shared_test_rows(mine_runs: "Sequence[Mapping]",
+                      their_runs: "Sequence[Mapping]") -> "tuple[list[str], list, list]":
+    """The case ids both reports hold on the test split, and each side's
+    judged (not voided) runs of them — the rows recall AND cost are
+    measured over (one rule for both measures, F-132)."""
+    def ids(runs) -> set[str]:
+        return {str(record["id"]) for record in runs}
+
+    shared = sorted(
+        case_id for case_id in ids(mine_runs) & ids(their_runs)
+        if any(str(record["id"]) == case_id and record.get("split") == "test"
+               for record in mine_runs))
+
+    def rows(runs) -> list:
+        return [record for record in runs
+                if str(record["id"]) in shared and not record.get("voided")]
+
+    return shared, rows(mine_runs), rows(their_runs)
+
+
+def _compare_costs(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict:
+    """:func:`compare_costs`' arithmetic, over two well-shaped reports."""
+    def runs(report) -> list:
+        cases = report.get("cases") if isinstance(report, Mapping) else {}
+        return list((cases or {}).get("escapes") or [])
+
+    shared, mine_rows, their_rows = _shared_test_rows(
+        runs(before), runs(after))
+
+    def side(rows: list, value_of) -> dict:
+        """Per repeat, the mean over that repeat's rows that KNOW the
+        measure (a row whose usage is unknown leaves it and is counted),
+        then mean and spread over the repeats — recall's own shape."""
+        by_repeat: list = []
+        unknown = 0
+        for repeat in range(1, max((_repeat_of(record) for record in rows),
+                                  default=0) + 1):
+            values = [value_of(record) for record in rows
+                      if _repeat_of(record) == repeat]
+            known = [value for value in values if value is not None]
+            unknown += len(values) - len(known)
+            by_repeat.append(sum(known) / len(known) if known else None)
+        return {"stats": _stats(by_repeat), "unknown": unknown}
+
+    def measure(mine: dict, theirs: dict) -> dict:
+        known: "list[float]" = [
+            stat["stats"]["stdev"] for stat in (mine, theirs)
+            if stat["stats"] and stat["stats"]["stdev"] is not None]
+        before_mean = mine["stats"]["mean"] if mine["stats"] else None
+        after_mean = theirs["stats"]["mean"] if theirs["stats"] else None
+        return {
+            "before": before_mean, "after": after_mean,
+            "delta": (None if before_mean is None or after_mean is None
+                      else after_mean - before_mean),
+            # The larger of the two reports' spreads — as recall's is,
+            # and only when both reports have one.
+            "spread": (max(known) if len(known) == 2 else None),
+            "unknown_before": mine["unknown"],
+            "unknown_after": theirs["unknown"],
+        }
+
+    def value_of(field: str):
+        def read(record: Mapping) -> "float | None":
+            usage = record.get("usage")
+            return _number(usage.get(field)) if isinstance(usage, Mapping) \
+                else None
+        return read
+
+    measures = {
+        field: measure(side(mine_rows, value_of(field)),
+                       side(their_rows, value_of(field)))
+        for field in ("cost_usd", "tokens", "cache_hit_rate")}
+
+    def stack_of(rows: list) -> "dict | None":
+        """The one stack every row ran on, or None (no row, or more than
+        one stack among them)."""
+        seen = {json.dumps(record.get("stack"), sort_keys=True)
+                for record in rows}
+        return json.loads(seen.pop()) if len(seen) == 1 else None
+
+    return {
+        "split": "test", "compared": len(shared),
+        "measures": measures,
+        "stack": {"before": stack_of(mine_rows),
+                  "after": stack_of(their_rows)},
+        "rows": {"before": len(mine_rows), "after": len(their_rows)},
+    }
+
+
+def compare_costs(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict:
+    """Tokens, cache-hit rate and dollars per case, each with its
+    run-to-run spread, on the test split (F-132 AC-2): the cost half of
+    what ``compare`` reports beside :func:`compare_reports`' recall.
+
+    The rows are exactly recall's: the shared test cases' judged runs.
+    Per repeat, each measure is the mean over that repeat's rows that
+    know it; the figure is the mean over the repeats and the spread the
+    larger of the two reports' stdev over theirs (one repeat has none).
+    A run whose sessions left its usage unknown leaves the means and is
+    counted (``unknown_before`` / ``unknown_after``) — never a 0. A
+    report from before F-132 carries no usage: its side reads ``None``.
+
+    Dollars are the sessions' reported ``total_cost_usd` — on a flat
+    plan a list-price equivalent, not what the plan bills.
+
+    Args:
+        before / after: Two eval reports, the earlier first.
+
+    Returns:
+        ``{"split", "compared", "measures", "stack", "rows"}`` —
+        ``measures`` per field (``cost_usd``, ``tokens``,
+        ``cache_hit_rate``): ``before``, ``after``, ``delta``,
+        ``spread``, ``unknown_before``, ``unknown_after``; ``stack`` per
+        side: the one stack its rows ran on, or ``None``.
+
+    Raises:
+        EvalError: A report is not shaped like an eval report's cases.
+    """
+    try:
+        return _compare_costs(before, after)
+    except (KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise EvalError(
+            "a report is not shaped like an eval report's cases (the "
+            f"`factory eval` report's `cases` key) — {type(exc).__name__} at "
+            f"{exc}") from exc
+
+
+def _accepted(owner_acceptance: Any) -> bool:
+    """Whether an owner's acceptance is recorded: who accepted, and
+    what they accepted — both in their own words."""
+    if not isinstance(owner_acceptance, Mapping):
+        return False
+    return all(isinstance(owner_acceptance.get(field), str)
+               and owner_acceptance[field].strip()
+               for field in ("by", "note"))
+
+
+def _worse(name: str, before: Any, after: Any, spread: Any) -> "bool | None":
+    """Whether ``after`` is worse than ``before`` by MORE than
+    ``spread``: recall loses when it falls, dollars when they rise. At
+    the spread exactly it is within ("not worse beyond its spread").
+    ``None`` when it cannot be judged (a missing figure or spread)."""
+    if before is None or after is None or spread is None:
+        return None
+    delta = after - before
+    loss = delta if name == "dollars" else -delta
+    return loss > spread + _VERDICT_EPS
+
+
+def prompt_eval_verdict(measures: Mapping[str, Any], failed: Any, *,
+                        owner_acceptance: Any = None) -> str:
+    """The rule that accepts or refuses a prompt change (F-132 AC-2),
+    over the numbers of one compare — and over nothing else: the
+    ledger check re-runs it on a stored record, so a verdict typed over
+    its own numbers does not stand.
+
+    A change is accepted (``no regression``) only when every measure is
+    known, each with its spread, recall is not worse beyond its spread
+    at any stage, and dollars per case are not worse beyond theirs — a
+    cost rise beyond the spread needs the owner's recorded acceptance
+    (``owner_acceptance``: ``by`` and ``note``), which never covers a
+    recall loss. One repeat has no spread: ``no spread`` accepts
+    nothing, whoever accepts. A failed grading is no verdict. Tokens
+    and cache-hit rate are reported, not judged.
+
+    Args:
+        measures: Per name in :data:`REQUIRED_MEASURES`: ``before``,
+            ``after`` and ``spread`` (each a number or ``None``).
+        failed: ``{"before", "after"}`` — the shared test runs a failed
+            grading left not graded on each side.
+        owner_acceptance: The owner's recorded acceptance of a cost
+            rise, or ``None``.
+
+    Returns:
+        One of :data:`VERDICTS`.
+
+    Raises:
+        EvalError: A measure is missing, or carries something that is
+            neither a number nor ``None``.
+    """
+    if not isinstance(failed, Mapping):
+        failed = {}
+    if failed.get("before") or failed.get("after"):
+        return "grader failed"
+    rows = {}
+    for name in REQUIRED_MEASURES:
+        row = measures.get(name)
+        if not isinstance(row, Mapping):
+            raise EvalError(f"measure {name!r} is missing from the compare")
+        rows[name] = tuple(_number(row.get(field)) for field in
+                           ("before", "after", "spread"))
+        if any(value is None and row.get(field) is not None
+               for value, field in zip(rows[name], ("before", "after", "spread"))):
+            raise EvalError(
+                f"measure {name!r} carries a value that is neither a "
+                "number nor null")
+    if any(before is None or after is None
+           for before, after, _ in rows.values()):
+        return "nothing to compare"
+    if any(spread is None for _, _, spread in rows.values()):
+        return "no spread"
+    for stage in escapes.STAGES:
+        if _worse(f"recall.{stage}", *rows[f"recall.{stage}"]):
+            return "regression"
+    if _worse("dollars", *rows["dollars"]) and not _accepted(owner_acceptance):
+        return "regression"
+    return "no regression"
+
+
+def _report_run(report: Mapping[str, Any], which: str) -> dict:
+    """A report's ``cases.run`` block (F-132): its id and the certified
+    hash of every seat prompt it ran with. A report written before F-132
+    carries none; one whose seat prompts changed while its eval ran
+    carries ``cases.run_refused`` instead (review round 2). Neither can
+    be recorded from, and each is refused by its own reason."""
+    cases: Any = (report.get("cases")
+                  if isinstance(report, Mapping) else None)
+    run: Any = cases.get("run") if isinstance(cases, Mapping) else None
+    well_formed = isinstance(run, Mapping) and isinstance(run.get("id"), str) \
+        and bool(run["id"].strip()) \
+        and isinstance(run.get("prompt_hashes"), Mapping)
+    if well_formed:
+        return dict(run)
+    # F-132 (review round 2): the eval found a seat prompt changed
+    # while it ran, and wrote why instead of a `run` block.
+    refused = cases.get("run_refused") if isinstance(cases, Mapping) else None
+    if isinstance(refused, Mapping):
+        after = refused.get("after")
+        before = refused.get("before")
+        after = after if isinstance(after, Mapping) else {}
+        before = before if isinstance(before, Mapping) else {}
+        moved = sorted(name for name in after
+                       if after.get(name) != before.get(name))
+        raise EvalError(
+            f"the {which} report names no prompt hashes: a seat prompt "
+            "changed while its eval ran ("
+            f"{', '.join(moved) or 'a shared block'}), so its seats did "
+            "not all read one text and no record can be made from it — "
+            "re-run `factory eval`")
+    raise EvalError(
+        f"the {which} report carries no `cases.run` block (its id and "
+        "the prompt hashes it ran with — reports from before F-132 "
+        "have none): re-run `factory eval` on both sides of the compare")
+
+
+def read_eval_report(path: "Path | str") -> "tuple[dict, dict]":
+    """An eval report off disk, and the identity a record cites for it:
+    the report's own id (``cases.run.id``) and the sha256 of the file's
+    bytes (F-132 AC-2).
+
+    Args:
+        path: The report file.
+
+    Returns:
+        ``(report, {"id", "sha256", "path"})``.
+
+    Raises:
+        EvalError: The file cannot be read or is not JSON.
+    """
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+        report = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise EvalError(
+            f"the eval report {path} cannot be read — {str(exc)[:160]}") from exc
+    run = ((report.get("cases") or {}) if isinstance(report, dict) else {}
+           ).get("run")
+    return report, {
+        "id": run.get("id") if isinstance(run, Mapping) else None,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "path": str(path)}
+
+
+def _source(source: Mapping[str, Any], which: str) -> dict:
+    """A report's identity for a record: its id and the sha256 of the
+    file it was read from. Both required — a record without them is a
+    claim, not evidence."""
+    if not isinstance(source, Mapping) or not isinstance(source.get("id"), str) \
+            or not source["id"].strip() or not isinstance(
+                source.get("sha256"), str) \
+            or not _SHA256.fullmatch(source["sha256"]):
+        raise EvalError(
+            f"the {which} report needs an id and the sha256 of its file "
+            f"(got {source!r}) — `factory eval compare --record` computes "
+            "both from the file it reads")
+    return {"id": source["id"], "sha256": source["sha256"]}
+
+
+def prompt_eval_record(before: Mapping[str, Any], after: Mapping[str, Any],
+                       prompt_file: str, *, before_source: Mapping[str, Any],
+                       after_source: Mapping[str, Any],
+                       owner_acceptance: Any = None) -> dict:
+    """The record one compare leaves for one seat prompt file (F-132
+    AC-2): built from two eval reports and nothing typed by hand.
+
+    It carries the prompt file, its hash on each side, the stack both
+    reports ran on, the before/after of every measure (recall per stage,
+    dollars, tokens, cache-hit rate — each with its spread) and the
+    verdict :func:`prompt_eval_verdict` gives those numbers. Both
+    reports' ids and content hashes ride on it.
+
+    What refuses, naming the reason: a report that ran with ``--role``
+    overrides (:func:`prompt_eval_violations` holds every record to the
+    profile's own stack); a prompt file that is not a seat
+    prompt, or one the eval does not run (:data:`UNMEASURED_BY_EVAL` —
+    frozen; a record for it would cover an edit with numbers that never
+    moved with it); a report too old to name its prompts; two prompt files that
+    changed in the same pair (one change at a time, so the compare shows
+    which cut moved recall); reports that ran different stacks (a prompt
+    change is measured on the stack the project runs); and a pair with
+    nothing measured — no shared test case, or none that carries usage.
+    A compare that measured something is recorded whatever it concluded:
+    a regression and a one-repeat run are evidence too.
+
+    Args:
+        before / after: Two eval reports, the earlier first.
+        prompt_file: The seat prompt file the compare is for.
+        before_source / after_source: Each report's ``id`` and the
+            ``sha256`` of its file.
+        owner_acceptance: ``{"by", "note"}`` — the owner's acceptance of
+            a cost rise beyond the spread, when given.
+
+    Returns:
+        The record: ``{"prompt", "before", "after", "stack", "repeats",
+        "cases", "failed", "measures", "verdict", "owner_acceptance",
+        "recorded_at"}`` — ``before`` / ``after`` its ``hash`` and
+        ``report`` (``id``, ``sha256``).
+
+    Raises:
+        EvalError: Any refusal above.
+    """
+    if prompt_file in UNMEASURED_BY_EVAL:
+        # Frozen (amendment #232): no eval runs this prompt, so no
+        # compare ever measured it — a record for it would cover an
+        # edit with numbers that never moved with it.
+        raise EvalError(
+            f"{prompt_file} is frozen (the 2026-12-09 amendment, #232): "
+            "`factory eval` runs no implementer session, so no compare "
+            "measures it — a record cannot be made for it until a measure "
+            "exists")
+    if prompt_file not in SEAT_PROMPT_FILES:
+        raise EvalError(
+            f"{prompt_file!r} is not a seat prompt file — one of "
+            f"{', '.join(SEAT_PROMPT_FILES)}")
+    run_before = _report_run(before, "before")
+    run_after = _report_run(after, "after")
+    hashes_before, hashes_after = (run_before["prompt_hashes"],
+                                   run_after["prompt_hashes"])
+    for other in SEAT_PROMPT_FILES:
+        if other != prompt_file and hashes_before.get(other) != hashes_after.get(other):
+            raise EvalError(
+                f"two prompt files differ between the reports — {other} "
+                f"changed beside {prompt_file}: record one change at a "
+                "time, so the compare shows which cut moved recall")
+    comparison = compare_reports(before, after)
+    costs = compare_costs(before, after)
+    if not comparison["compared"]:
+        raise EvalError(
+            "nothing to compare: the two reports share no test case")
+    stack_before, stack_after = costs["stack"]["before"], costs["stack"]["after"]
+    if stack_before is None or stack_after is None or stack_before != stack_after:
+        raise EvalError(
+            "the two reports did not run one and the same model stack "
+            f"(before: {stack_before}; after: {stack_after}) — a prompt "
+            "change is measured on the stack the project runs")
+    for which, run in (("before", run_before), ("after", run_after)):
+        if run.get("role_overrides"):
+            # The stack a record names must be the profile's own: an
+            # override moves seats onto models the profile never chose.
+            raise EvalError(
+                f"the {which} report ran with role overrides "
+                f"({dict(run['role_overrides'])}) — a prompt change is "
+                "measured on the model stack the project's profile uses; "
+                "re-run the eval without --role")
+    hashes = (hashes_before.get(prompt_file), hashes_after.get(prompt_file))
+    if any(not isinstance(value, str) or not _SHA256.fullmatch(value)
+           for value in hashes):
+        raise EvalError(
+            f"the reports do not name the hash of {prompt_file} they ran "
+            "with — both must come from a `factory eval` that names every "
+            "seat prompt file")
+    failed = comparison["failed"]
+    measures: dict[str, dict] = {}
+    for stage in escapes.STAGES:
+        row = comparison["stages"][stage]
+        measures[f"recall.{stage}"] = {
+            "before": row["before"], "after": row["after"],
+            "delta": row["delta"], "spread": row["spread"]}
+    for name, source_field in COST_MEASURES:
+        measures[name] = dict(costs["measures"][source_field])
+    def repeats_of(report: Mapping[str, Any]) -> int:
+        return max((_repeat_of(record) for record in
+                    (report.get("cases") or {}).get("escapes") or []),
+                   default=0)
+
+    # What both reports share: a side that ran fewer repeats is the
+    # measurement's repeat count, whatever the other ran.
+    repeats = min(repeats_of(before), repeats_of(after))
+    verdict = prompt_eval_verdict(
+        measures, failed, owner_acceptance=owner_acceptance)
+    if verdict == "nothing to compare":
+        raise EvalError(
+            "nothing to compare: no shared test case carries usage — the "
+            "reports measured no tokens and no dollars (written before "
+            "F-132, or every session died before its result)")
+    acceptance = (
+        {"by": owner_acceptance["by"], "note": owner_acceptance["note"],
+         "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if _accepted(owner_acceptance) else None)
+    return {
+        "prompt": prompt_file,
+        "before": {"hash": hashes[0], "report": _source(before_source, "before")},
+        "after": {"hash": hashes[1], "report": _source(after_source, "after")},
+        "stack": stack_after,
+        "repeats": repeats,
+        "cases": comparison["compared"],
+        "failed": {"before": failed["before"], "after": failed["after"]},
+        "measures": measures,
+        "verdict": verdict,
+        "owner_acceptance": acceptance,
+        "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def load_prompt_evals(path: "Path | str") -> dict:
+    """The prompt-evals ledger (``.factory/prompt-evals.json``): its
+    ``audit`` block (F-132 AC-1) and its ``records`` (AC-2). A missing
+    file is an empty ledger.
+
+    Args:
+        path: The ledger's path.
+
+    Returns:
+        ``{"version", "audit", "records"[, "baseline_pending"]}``.
+
+    Raises:
+        EvalError: The file cannot be read, is not JSON, or is not a
+            version-1 ledger.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return {"version": 1, "audit": [], "records": []}
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise EvalError(
+            f"the prompt-evals ledger {path} cannot be read: {exc}") from exc
+    if not isinstance(ledger, dict) or ledger.get("version") != 1 \
+            or not isinstance(ledger.get("records"), list) \
+            or not isinstance(ledger.get("audit"), list):
+        raise EvalError(
+            f"{path} is not a version-1 prompt-evals ledger (an object "
+            "with `version`, `audit` and `records`)")
+    return ledger
+
+
+def _same_compare(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    """Whether two records are the same compare: one prompt file, the
+    same two hashes, the same two report files (by content)."""
+    def key(record: Mapping[str, Any]) -> tuple:
+        return (record.get("prompt"),
+                (record.get("before") or {}).get("hash"),
+                (record.get("after") or {}).get("hash"),
+                json.dumps((record.get("before") or {}).get("report"), sort_keys=True),
+                json.dumps((record.get("after") or {}).get("report"), sort_keys=True))
+    return isinstance(second, Mapping) and key(first) == key(second)
+
+
+def _writer_roots(records: "Sequence[Mapping]") -> dict:
+    """Where the writer lets a baseline stand: at its own hash. The writer
+    is not given the protected root (``baseline_at`` lives in the contract
+    test), so it cannot tell a baseline of the shipped prompt from one of
+    an edit; the check can, and is the guard."""
+    return {record["prompt"]: record["after"]["hash"] for record in records
+            if record["verdict"] == "no regression"
+            and record["before"]["hash"] == record["after"]["hash"]}
+
+
+def _intake_faults(ledger: Mapping[str, Any],
+                   incoming: "Sequence[Any]") -> list[str]:
+    """Why a batch of records cannot be put on the ledger as it stands
+    (F-132 AC-2).
+
+    * Each record must be one the ledger check accepts
+      (:func:`_record_faults`).
+    * A cut (``before != after``) with verdict ``no regression`` must be
+      anchored once the WHOLE batch is on the ledger
+      (:func:`_anchored`) — a baseline and the first cut recorded
+      together stand, and the records the batch replaces are not there
+      to anchor anything.
+    * A baseline that would certify — ``before == after``, verdict ``no
+      regression`` — is recorded once per seat prompt (review round 3,
+      A5): refused for a prompt that already holds an anchored record,
+      and refused at any hash but the prompt's ``baseline_pending`` pin
+      while the pin stands. A same-prompt compare that failed is
+      evidence; it is recorded whatever its hash.
+
+    Each record is judged against records measured on ITS OWN stack: the
+    writer is given two reports and a ledger path, no project, so it
+    cannot name the profile's stack. For a record on the profile's stack
+    that is exactly the check's rule (a record on another stack anchors
+    nothing); for a record on another stack the check refuses the record
+    itself. The writer has no root and no frozen hash either: it catches
+    the honest path early, and :func:`prompt_eval_violations` is the
+    guard.
+
+    Args:
+        ledger: The ledger as it stands.
+        incoming: The records about to be put on it.
+
+    Returns:
+        The faults, one line each; empty when the batch may be written.
+    """
+    faults: list[str] = []
+    for index, record in enumerate(incoming, start=1):
+        bad = _record_faults(record)
+        if bad:
+            faults.append(f"record {index}: " + "; ".join(bad))
+    if faults:
+        return faults
+    pending = ledger.get("baseline_pending")
+    pins: dict = {}
+    if isinstance(pending, Mapping) and isinstance(pending.get("hashes"), Mapping):
+        pins = dict(pending["hashes"])
+    kept = [record for record in ledger.get("records") or []
+            if isinstance(record, Mapping) and not _record_faults(record)
+            and not any(_same_compare(record, new) for new in incoming)]
+    for stack in sorted({record["stack"]["name"] for record in incoming}):
+        old = [record for record in kept if record["stack"]["name"] == stack]
+        new = [record for record in incoming if record["stack"]["name"] == stack]
+        # What the ledger ALREADY certifies, with no help from the batch:
+        # the records that stand on their own anchor a cut, and a prompt
+        # that holds one takes no second baseline. (The same compare
+        # recorded again replaces its record and is not a second one.)
+        _, standing = _anchored(old, _writer_roots(old))
+        _, anchored = _anchored([*old, *new], _writer_roots([*old, *new]))
+        for record in new:
+            file = record["prompt"]
+            before = record["before"]["hash"]
+            after = record["after"]["hash"]
+            if before == after and record["verdict"] == "no regression":
+                # A baseline that would CERTIFY. A same-prompt compare
+                # that failed is evidence, recorded whatever its hash.
+                if file in pins and pins[file] != after:
+                    faults.append(
+                        f"the baseline record for {file} is at {after}, not "
+                        "at the hash its baseline_pending pin names ("
+                        f"{pins[file]}) — a baseline is recorded at the "
+                        "hash the prompt shipped with")
+                elif any(id(other) in standing and other["prompt"] == file
+                         for other in old):
+                    faults.append(
+                        f"{file} already holds a record anchored on its "
+                        "baseline — the baseline is recorded once")
+            elif record["verdict"] == "no regression" and id(record) not in anchored:
+                faults.append(
+                    "the record is not anchored: its before prompt (hash "
+                    f"{before}) is certified by no no-regression record on "
+                    "this ledger — record the baseline first (two runs of "
+                    "the prompts as they shipped, at the hash they shipped "
+                    "with), then the change against it")
+    return faults
+
+
+def record_prompt_evals(path: "Path | str",
+                        records: "Sequence[Mapping[str, Any]]") -> dict:
+    """Put a batch of records on the ledger (F-132 AC-2) in ONE write:
+    appended in order — unless the same compare (the same prompt file,
+    hashes and report files) is already on it, when the new record
+    REPLACES it: the owner re-recording a regression with an acceptance
+    is the same compare judged once. A different pair of reports is a
+    different record: a regression stays on the ledger beside any later
+    pass.
+
+    The whole batch is judged against the ledger as it stands before
+    anything is written (:func:`_intake_faults`), and NO record of it
+    lands when any is refused: a record the check would refuse; a cut
+    whose ``before`` prompt nothing on the ledger certifies (review
+    round 2 — the baseline is recorded first, then every change against
+    a prompt that itself shipped measured); a second baseline for a
+    prompt, and a baseline at any hash but the prompt's pin while the
+    pin stands (review round 3, A5). The writer is given none of the
+    check's protected literals — the root of each chain, the frozen
+    hash — so it catches the honest path early, and the check is the
+    guard.
+
+    The ledger is written atomically (temp file, rename, the directory
+    fsynced — :func:`factory.state.atomic_install`). The ledger's
+    directory must exist: a path typed wrong must not quietly start a
+    second ledger no check reads.
+
+    Args:
+        path: The ledger's path.
+        records: What :func:`prompt_eval_record` built, one or more.
+
+    Returns:
+        The ledger as it now stands.
+
+    Raises:
+        EvalError: The batch is empty, the ledger's directory does not
+            exist, a record cannot be put on the ledger, or the ledger
+            cannot be read or written.
+    """
+    from factory.state import atomic_install
+
+    path = Path(path)
+    incoming = list(records)
+    if not incoming:
+        raise EvalError("no record was given to put on the ledger")
+    if not path.parent.is_dir():
+        raise EvalError(
+            f"the prompt-evals ledger's directory {path.parent} does not "
+            "exist — a ledger written elsewhere is one no check reads")
+    ledger = load_prompt_evals(path)
+    faults = _intake_faults(ledger, incoming)
+    if faults:
+        raise EvalError(
+            "no record was written to the ledger — " + "; ".join(faults))
+    ledger["records"] = [
+        *(old for old in ledger["records"]
+          if not (isinstance(old, Mapping)
+                  and any(_same_compare(old, new) for new in incoming))),
+        *incoming]
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n",
+                       encoding="utf-8")
+        atomic_install(tmp, path)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        raise EvalError(
+            f"the prompt-evals ledger {path} cannot be written: {exc}") from exc
+    return ledger
+
+
+def record_prompt_eval(path: "Path | str", record: Mapping[str, Any]) -> dict:
+    """Put one record on the ledger (F-132 AC-2): as
+    :func:`record_prompt_evals` writes a batch of one.
+
+    Args:
+        path: The ledger's path.
+        record: What :func:`prompt_eval_record` built.
+
+    Returns:
+        The ledger as it now stands.
+
+    Raises:
+        EvalError: As :func:`record_prompt_evals`.
+    """
+    return record_prompt_evals(path, [record])
+
+
+def _hash_side(side: Any, where: str) -> list[str]:
+    """The faults of a record's ``before`` / ``after`` side: a sha256
+    hash and a report named by its id and content hash."""
+    if not isinstance(side, Mapping):
+        return [f"{where} is not an object"]
+    faults = []
+    value = side.get("hash")
+    if not isinstance(value, str) or not _SHA256.fullmatch(value):
+        faults.append(f"{where}.hash is not a sha256")
+    report = side.get("report")
+    if not isinstance(report, Mapping):
+        return faults + [f"{where}.report is not an object"]
+    if not isinstance(report.get("id"), str) or not report["id"].strip():
+        faults.append(f"{where}.report.id is missing: no real report is cited")
+    if not isinstance(report.get("sha256"), str) \
+            or not _SHA256.fullmatch(report["sha256"]):
+        faults.append(f"{where}.report.sha256 is not a sha256")
+    return faults
+
+
+def _is_count(value: Any) -> TypeGuard[int]:
+    """A non-negative int that is not a bool (the record's own rule for
+    a count)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _record_faults(record: Any) -> list[str]:
+    """Why a stored record cannot stand on the ledger (F-132 AC-2):
+    every field the contract names must be there and well-formed, the
+    stored delta must be ``after - before``, a spread needs at least two
+    repeats, and the stored verdict must be what
+    :func:`prompt_eval_verdict` gives the stored numbers — a verdict
+    typed over its own numbers, a pass on one repeat, or a record with
+    no report behind it does not stand."""
+    if not isinstance(record, Mapping):
+        return ["the record is not an object"]
+    if record.get("prompt") not in SEAT_PROMPT_FILES:
+        return [f"prompt {record.get('prompt')!r} is not a seat prompt file"]
+    if record["prompt"] in UNMEASURED_BY_EVAL:
+        return [
+            f"a record for {record['prompt']}: no eval runs that prompt, so "
+            "no compare can have measured it (it is frozen — the 2026-12-09 "
+            "amendment, #232); such a record covers nothing"]
+    where = f"record for {record['prompt']}"
+    faults: list[str] = []
+    for side in ("before", "after"):
+        faults += [f"{where}: {fault}" for fault in
+                   _hash_side(record.get(side), side)]
+    stack = record.get("stack")
+    if not isinstance(stack, Mapping) or not isinstance(stack.get("name"), str) \
+            or not stack["name"].strip() or not isinstance(stack.get("roles"), Mapping) \
+            or not stack["roles"]:
+        faults.append(f"{where}: the stack is not named with its roles")
+    for count in ("repeats", "cases"):
+        if not _is_count(record.get(count)) or record[count] < 1:
+            faults.append(f"{where}: {count} is not a positive integer")
+    failed = record.get("failed")
+    if not isinstance(failed, Mapping) or not all(
+            _is_count(failed.get(side)) for side in ("before", "after")):
+        faults.append(f"{where}: failed (the runs a failed grading left) "
+                      "is missing")
+        failed = {"before": 0, "after": 0}
+    measures = record.get("measures")
+    if not isinstance(measures, Mapping):
+        return faults + [f"{where}: measures is not an object"]
+    for name in REQUIRED_MEASURES:
+        row = measures.get(name)
+        if not isinstance(row, Mapping):
+            faults.append(f"{where}: measure {name!r} is missing")
+            continue
+        # Before, after and a spread are never negative; a delta may
+        # fall (a cost cut, a recall loss) and is judged as a number of
+        # either sign.
+        before, after, spread, delta = (
+            row.get(field) for field in ("before", "after", "spread", "delta"))
+        if any(value is not None and _number(value) is None
+               for value in (before, after, spread)) \
+                or (delta is not None and _signed_number(delta) is None):
+            faults.append(f"{where}: measure {name!r} carries a value that is "
+                          "neither a number nor null")
+            continue
+        if delta is None or before is None or after is None:
+            if (delta is None) != (before is None or after is None):
+                faults.append(
+                    f"{where}: measure {name!r}: the stored delta is not "
+                    "after - before")
+        elif abs(delta - (after - before)) > 1e-6:
+            faults.append(f"{where}: measure {name!r}: the stored delta is "
+                          "not after - before")
+        if spread is not None and _is_count(record.get("repeats")) \
+                and record["repeats"] < 2:
+            faults.append(f"{where}: measure {name!r} has a spread at one "
+                          "repeat — one repeat has no spread")
+    acceptance = record.get("owner_acceptance")
+    if acceptance is not None and not (
+            isinstance(acceptance, Mapping)
+            and _accepted(acceptance) and set(acceptance) <= {"by", "note", "at"}):
+        faults.append(f"{where}: the owner's acceptance names neither who "
+                      "accepted nor what")
+    if not isinstance(record.get("verdict"), str) or record["verdict"] not in VERDICTS:
+        faults.append(f"{where}: verdict {record.get('verdict')!r} is not one "
+                      f"of {', '.join(VERDICTS)}")
+        return faults
+    try:
+        verdict = prompt_eval_verdict(measures, failed,
+                                      owner_acceptance=acceptance)
+    except EvalError as exc:
+        return faults + [f"{where}: {exc}"]
+    if verdict != record["verdict"]:
+        faults.append(
+            f"{where}: the verdict {record['verdict']!r} does not follow "
+            f"from its numbers, which say {verdict!r}")
+    return faults
+
+
+def _off_root(record: Mapping[str, Any], roots: Mapping[str, str]) -> bool:
+    """Whether a well-formed record is a baseline (``before == after``)
+    standing anywhere but its file's root."""
+    return (record["before"]["hash"] == record["after"]["hash"]
+            and roots.get(record["prompt"]) != record["after"]["hash"])
+
+
+def _anchored(sound: "Sequence[Mapping]",
+              roots: Mapping[str, str]) -> "tuple[set[tuple[str, str]], set[int]]":
+    """Which sound no-regression records stand on certified ground (F-132,
+    review rounds 2 and 3).
+
+    The ROOT of a seat prompt's chain is the certified hash it shipped
+    with (``roots``): a baseline record — ``before == after`` — anchors
+    only at that hash, and nowhere else. Every later record's ``before``
+    hash must then be the ``after`` hash of another anchored
+    no-regression record for the SAME file. So a cut is compared only
+    against a prompt that itself shipped measured — and a baseline of an
+    EDIT, taken against itself, certifies nothing: before round 3 a
+    baseline anchored at any hash, so two runs of a weakened prompt
+    with recall 0 on both sides read "no regression" and covered the
+    edit (A5). Evaluated to a fixed point over the records given: a
+    chain H1 → H2 → H3 is anchored by H1's baseline; a ring of records
+    with no baseline anchors none of them. Only the record's own verdict
+    anchors — a regression certifies no hash — and the order the records
+    sit in is no evidence either way, so it is not read.
+
+    Args:
+        sound: Well-formed records (the check: on the measured stack and
+            not off the root; the writer: whatever it can see).
+        roots: Per seat prompt file, the one hash a baseline may stand
+            at. The check takes them from the protected contract test;
+            the writer, which is not given them, from the records
+            themselves (:func:`_writer_roots`).
+
+    Returns:
+        ``(certified, anchored)`` — the ``(file, hash)`` pairs a record
+        may stand on, and the :func:`id` of every anchored record.
+    """
+    certified: "set[tuple[str, str]]" = set()
+    anchored: set[int] = set()
+    passing = [record for record in sound
+               if record["verdict"] == "no regression"]
+    grew = True
+    while grew:
+        grew = False
+        for record in passing:
+            if id(record) in anchored:
+                continue
+            file = record["prompt"]
+            before = record["before"]["hash"]
+            after = record["after"]["hash"]
+            if before == after:
+                stands = roots.get(file) == after
+            else:
+                stands = (file, before) in certified
+            if stands:
+                anchored.add(id(record))
+                certified.add((file, after))
+                grew = True
+    return certified, anchored
+
+
+def _sound_records(ledger: Mapping[str, Any], stack: Any,
+                   roots: Mapping[str, str]) -> "tuple[list[str], list[dict]]":
+    """The ledger's SOUND records, and the problems the others raise
+    (F-132 AC-2).
+
+    Sound: well-formed, measured on ``stack`` (the ``model_stack`` of the
+    profile the compared cases ran under — ``factory eval`` resolves
+    every seat from it, and a record naming any other stack was measured
+    elsewhere), and — review round 3 — not a baseline off the root. A
+    baseline record (``before == after``) at any hash but the one its
+    prompt shipped with is named and covers nothing: a baseline is
+    recorded once, at that hash, and moving the root is a reviewed change
+    to the protected contract test.
+
+    Args:
+        ledger: The ledger, as an object.
+        stack: The profile's ``model_stack``, or anything else (then no
+            record is on it).
+        roots: Per measured seat prompt file, the certified hash it
+            shipped with (:func:`_root_problems`); a file with no root
+            has no sound baseline.
+
+    Returns:
+        ``(problems, sound)``.
+    """
+    problems: list[str] = []
+    records = ledger.get("records")
+    if not isinstance(records, list):
+        problems.append("the prompt-evals ledger carries no `records` list")
+        records = []
+    sound: list[dict] = []
+    for index, record in enumerate(records, start=1):
+        faults = _record_faults(record)
+        if faults:
+            problems += [f"record {index}: {fault}" for fault in faults]
+        elif not isinstance(stack, str) or record["stack"]["name"] != stack:
+            problems.append(
+                f"record {index} ({record['prompt']}): measured on stack "
+                f"{record['stack']['name']!r}, not this project's "
+                f"{stack!r} — a prompt change is measured on the model "
+                "stack the profile uses; it covers nothing")
+        elif _off_root(record, roots):
+            file = record["prompt"]
+            root = roots.get(file)
+            problems.append(
+                f"record {index} ({file}): a baseline record at "
+                f"{record['after']['hash']} is not at the root"
+                + (f" — {file} shipped at {root}" if root
+                   else f" — no root was given for {file}")
+                + "; a baseline is recorded once, at the hash the prompt "
+                "shipped with, and moving that root is a reviewed change "
+                "to the protected contract test; it covers nothing")
+        else:
+            sound.append(record)
+    return problems, sound
+
+
+def _pin_problems(ledger: Mapping[str, Any],
+                  records: list) -> "tuple[list[str], dict]":
+    """``(problems, pins)``: the ``baseline_pending`` block, checked.
+
+    Pending is one-way and never for a frozen file: a pin for a file that
+    already holds a record, a pin for anything but a seat prompt file,
+    and a pin that is not a sha256 are problems. A pin for a file in
+    :data:`UNMEASURED_BY_EVAL` is a problem too (review round 2): no
+    eval runs it, so it never gets a record, and a pin in the ledger —
+    which any session that writes a record can edit — would move with an
+    edit for good. Its hash lives in the protected contract test, which
+    hands it to :func:`prompt_eval_violations` as ``frozen``.
+
+    Args:
+        ledger: The ledger, as an object.
+        records: Its ``records`` list, as it stands (malformed or not).
+
+    Returns:
+        ``(problems, pins)`` — ``pins`` the well-shaped block's hashes,
+        or ``{}``.
+    """
+    problems: list[str] = []
+    block = ledger.get("baseline_pending")
+    pins = block.get("hashes") if isinstance(block, Mapping) else None
+    if block is not None and not isinstance(pins, Mapping):
+        problems.append("baseline_pending carries no `hashes` object")
+    if not isinstance(pins, Mapping):
+        return problems, {}
+    for name, value in pins.items():
+        if name not in SEAT_PROMPT_FILES:
+            problems.append(
+                f"baseline_pending pins {name!r}, which is not a seat "
+                "prompt file")
+        elif name in UNMEASURED_BY_EVAL:
+            problems.append(
+                f"baseline_pending pins {name}, which is frozen: no eval "
+                "runs it, so it never gets a record and a pin here would "
+                "move with an edit for good — its hash lives in the "
+                "protected contract test; remove the pin")
+        elif not isinstance(value, str) or not _SHA256.fullmatch(value):
+            problems.append(
+                f"baseline_pending: the hash pinned for {name} is not a "
+                "sha256")
+        elif any(isinstance(record, Mapping) and record.get("prompt") == name
+                 for record in records):
+            problems.append(
+                f"baseline_pending still pins {name}, which already holds "
+                "a record — remove the pin: pending is owed only before "
+                "the first compare")
+    return problems, dict(pins)
+
+
+def _root_problems(baseline_at: Any) -> "tuple[list[str], dict]":
+    """``(problems, roots)``: the ROOT of each measured seat prompt's chain
+    — the certified hash it shipped with — which ``baseline_at`` carries
+    from the protected contract test (review round 3, A5), never from the
+    ledger. The hash a chain starts from is the one thing that keeps an
+    edit from being certified against itself, so it lives where a session
+    cannot move it.
+
+    A root not given, or not a sha256, is a problem and leaves the file
+    with none: nothing then anchors for it (the check fails closed, as it
+    does for a frozen prompt), so a baseline on the ledger covers nothing
+    and the prompt reads unmeasured.
+
+    Args:
+        baseline_at: Per measured seat prompt file, the certified hash it
+            shipped with.
+
+    Returns:
+        ``(problems, roots)`` — ``roots`` only the well-formed ones.
+    """
+    problems: list[str] = []
+    roots: dict = {}
+    given = baseline_at if isinstance(baseline_at, Mapping) else {}
+    for name in SEAT_PROMPT_FILES:
+        if name in UNMEASURED_BY_EVAL:
+            continue
+        value = given.get(name)
+        if not isinstance(value, str) or not _SHA256.fullmatch(value):
+            problems.append(
+                f"no baseline root was given for {name}: the check needs "
+                "the certified hash it shipped with, from the protected "
+                "contract test")
+        else:
+            roots[name] = value
+    return problems, roots
+
+
+def _frozen_problems(frozen: Any, hashes: Mapping[str, str]) -> list[str]:
+    """The frozen seat prompts (:data:`UNMEASURED_BY_EVAL`), each held to
+    the hash it shipped with — which ``frozen`` carries from the
+    protected contract test, never from the ledger.
+
+    At that hash the file owes nothing and is not pending. Any other
+    hash is a problem naming the file, both hashes and the missing
+    measure: ``factory eval`` starts no session that reads it, so no
+    compare measures an edit to it, and none accepts one. A frozen hash
+    not given, or not a sha256, is a problem too: the check fails
+    closed when it cannot judge.
+
+    Args:
+        frozen: Per frozen file, the sha256 it shipped with.
+        hashes: Per seat prompt file, its certified hash as it is now.
+
+    Returns:
+        The problems, one per frozen file that is not as it shipped.
+    """
+    problems: list[str] = []
+    frozen = frozen if isinstance(frozen, Mapping) else {}
+    for name in UNMEASURED_BY_EVAL:
+        shipped = frozen.get(name)
+        if not isinstance(shipped, str) or not _SHA256.fullmatch(shipped):
+            problems.append(
+                f"no frozen hash was given for {name}: the check needs the "
+                "hash it shipped with, from the protected contract test")
+            continue
+        current = hashes.get(name)
+        if current != shipped:
+            problems.append(
+                f"{name} at {current}: frozen prompt edited — it "
+                f"shipped at {shipped} (the 2026-12-09 "
+                "amendment, #232), and `factory eval` runs no "
+                "implementer session, so no compare measures it: any "
+                "edit fails here, naming the missing measure, until "
+                "one exists")
+    return problems
+
+
+def _measured_problems(name: str, current: str, mine: "list[dict]",
+                       at_hash: "list[dict]", anchored: "set[int]",
+                       pin: Any) -> "tuple[list[str], bool]":
+    """``(problems, pending)`` for one measured seat prompt at its current
+    hash (F-132 AC-2), over its own sound records.
+
+    * a ``regression`` record whose ``after`` hash is the current one
+      blocks it, whatever another record says — a pass re-rolled on
+      fresh runs until it came out right is not a pass, and the owner's
+      acceptance is recorded on the SAME compare;
+    * an anchored ``no regression`` record whose ``after`` hash is the
+      current one covers it; one that is not anchored
+      (:func:`_anchored`) is a problem and covers nothing;
+    * a file with no record at all, at the hash its ``baseline_pending``
+      pin names, owes its baseline: pending. The pin covers that hash,
+      never the file, so an edit while it is pending fails;
+    * anything else is unmeasured: a problem naming the file and the
+      hash.
+
+    Args:
+        name: The seat prompt file.
+        current: Its certified hash as it is now.
+        mine: Its sound records.
+        at_hash: Those of them whose ``after`` hash is ``current``.
+        anchored: The :func:`id` of every anchored record on the ledger.
+        pin: The hash its ``baseline_pending`` pin names, if any.
+
+    Returns:
+        ``(problems, pending)``.
+    """
+    problems: list[str] = []
+    if any(record["verdict"] == "regression" for record in at_hash):
+        reports = ", ".join(
+            f"{record['before']['report']['id']} → "
+            f"{record['after']['report']['id']}" for record in at_hash
+            if record["verdict"] == "regression")
+        problems.append(
+            f"{name} at {current}: a recorded compare is a regression "
+            f"({reports}) — revert the change, or record the owner's "
+            "acceptance of that same compare")
+        return problems, False
+    passing = [record for record in at_hash
+               if record["verdict"] == "no regression"]
+    loose = [record for record in passing if id(record) not in anchored]
+    for record in loose:
+        problems.append(
+            f"{name}: a no-regression record for {current} is not "
+            f"anchored — its before hash {record['before']['hash']} is "
+            "certified by no no-regression record on the ledger (a "
+            "baseline is recorded once, at the hash the prompt shipped "
+            "with); it covers nothing")
+    if len(loose) < len(passing):
+        return problems, False        # an anchored record covers the hash
+    if not mine and pin == current:
+        return problems, True         # nothing measured yet: owes its baseline
+    problems.append(
+        f"{name} at {current}: unmeasured prompt — no anchored "
+        "non-regression record covers this hash. Record one "
+        f"`factory eval compare <before.json> <after.json> --record "
+        f"{name}` on the profile's stack and with no --role, from "
+        "a before prompt the ledger already certifies — the baseline is "
+        "recorded once, at the hash the prompt shipped with — and commit "
+        "the ledger")
+    return problems, False
+
+
+def prompt_eval_violations(ledger: Any, hashes: Mapping[str, str], *,
+                           frozen: Mapping[str, str],
+                           baseline_at: Mapping[str, str],
+                           stack: str) -> "tuple[list[str], list[str]]":
+    """The CI check (F-132 AC-2): every seat prompt's CURRENT hash is
+    either covered by an anchored recorded compare whose verdict is not a
+    regression, or is a frozen prompt still at the hash it shipped with.
+
+    For each seat prompt file, at the hash ``hashes`` gives for it:
+
+    * a frozen file (:data:`UNMEASURED_BY_EVAL`, the 2026-12-09
+      amendment, #232) is held to ``frozen`` — the hash it shipped with,
+      which the caller takes from the protected contract test and never
+      from the ledger, because a frozen file never gets a record and a
+      pin in the ledger would move with an edit for good
+      (:func:`_frozen_problems`). At that hash it owes nothing and is not
+      pending; any other hash is a problem naming the file, both hashes
+      and the missing measure. A record made for it is a malformed
+      record, and a ledger pin for it is a problem
+      (:func:`_pin_problems`);
+    * a measured file's chain starts at ITS shipped hash, ``baseline_at``
+      — a root the caller likewise takes from the protected contract
+      test (:func:`_root_problems`; review round 3, A5). A baseline
+      record (``before == after``) anchors only there; at any other hash
+      it is a problem and covers nothing (:func:`_sound_records`). A cut
+      anchors only on a certified hash (:func:`_anchored`) and covers the
+      file when its ``after`` hash is the current one — unless a
+      ``regression`` record covers the same hash, which blocks it
+      whatever another record says (:func:`_measured_problems`);
+    * a measured file with no record at all whose hash equals its
+      ``baseline_pending`` pin owes its baseline and is returned as
+      pending — the pin covers that hash, never the file, so an edit
+      while it is pending fails. The pin anchors nothing;
+    * anything else is ``unmeasured``: a problem naming the file and the
+      hash. So is a file whose current hash was not given, and one whose
+      root was not.
+
+    Every record must have been measured on ``stack`` — the
+    ``model_stack`` of the profile the compared cases ran under, the one
+    ``factory eval`` resolves every seat from, with no ``--role``
+    override (the record's writer refuses a report that ran with one; a
+    stored record only names the stack). A record on another stack is a
+    problem and covers nothing. One limit the ledger cannot lift: a
+    compare that was never recorded leaves no trace in it, so only a
+    RECORDED regression can block a hash.
+
+    The writer (:func:`record_prompt_evals`) refuses most of what this
+    check refuses, and is given none of the three protected literals: it
+    takes its roots from the records on the ledger and its stack from the
+    record it writes. THIS check is the guard; the writer's refusals only
+    stop the honest path early.
+
+    Pending is one-way: a pin for a file that already holds a record, a
+    pin for anything but a seat prompt file, or a pin that is not a
+    sha256 is a problem. A malformed record is a problem (it certifies
+    nothing); a malformed ledger is a problem.
+
+    Args:
+        ledger: The ledger as :func:`load_prompt_evals` returns it — or
+            anything else, which is itself a problem.
+        hashes: Per seat prompt file, its certified hash as it is now
+            (:func:`factory.prompts.seat_prompt_hashes` — the shared
+            seat text as the assemblers build it, not only the file).
+        frozen: Per frozen file, the hash it shipped with. The caller
+            takes it from the protected contract test
+            (``tests/test_f132.py``), never from the ledger.
+        baseline_at: Per measured seat prompt file, the certified hash it
+            shipped with — the root of its chain. From the same
+            protected literal.
+        stack: The ``model_stack`` of the profile the compared cases
+            ran under.
+
+    Returns:
+        ``(problems, pending)`` — each problem a line naming the file;
+        ``pending`` the seat prompt files that owe their baseline, in
+        :data:`~factory.prompts.SEAT_PROMPT_FILES` order.
+    """
+    if not isinstance(ledger, Mapping):
+        ledger = {}
+    found, roots = _root_problems(baseline_at)
+    problems, sound = _sound_records(ledger, stack, roots)
+    problems[0:0] = found
+    problems += _frozen_problems(frozen, hashes)
+    records = ledger["records"] if isinstance(ledger.get("records"), list) \
+        else []
+    found, pins = _pin_problems(ledger, records)
+    problems += found
+    _, anchored = _anchored(sound, roots)
+    pending: list[str] = []
+    for name in SEAT_PROMPT_FILES:
+        if name in UNMEASURED_BY_EVAL:
+            continue        # judged above, against the hash it shipped with
+        current = hashes.get(name)
+        if not isinstance(current, str) or not _SHA256.fullmatch(current):
+            problems.append(
+                f"no current hash was given for {name}: the check cannot "
+                "judge a seat prompt it was not handed the hash of")
+            continue
+        mine = [record for record in sound if record["prompt"] == name]
+        at_hash = [record for record in mine
+                   if record["after"]["hash"] == current]
+        found, owed = _measured_problems(
+            name, current, mine, at_hash, anchored, pins.get(name))
+        problems += found
+        if owed:
+            pending.append(name)
+    return problems, pending
+
+
+#: The audit's decisions and, for each, the kinds it may carry: kept for
+#: a reason the model could not supply itself; cut on evidence; measured
+#: (a restatement of what the model does unprompted, to be shown by a
+#: run without it before it is cut).
+AUDIT_DECISIONS = {
+    "kept": ("factory_fact", "parser_format", "sandbox_boundary"),
+    "cut": ("ritual", "contradiction", "tool_duplicate"),
+    "measure": ("default_behaviour",),
+}
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _audit_block_faults(name: str, block: Mapping[str, Any],
+                        current: str) -> list[str]:
+    """Why one seat prompt's audit block cannot stand (F-132 AC-1)."""
+    where = f"audit: {name}"
+    if block.get("hash") != current:
+        return [f"{where} is audited at {block.get('hash')}, but the file's "
+                f"current hash is {current} — re-audit the prompt at its new "
+                "hash (every cited line moved with the edit), or revert it"]
+    entries = block.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return [f"{where}: the audit has no entries"]
+    lines = load_prompt(name).split("\n")
+    faults: list[str] = []
+    covered: Counter = Counter()
+    for index, entry in enumerate(entries, start=1):
+        place = f"{where} entry {index}"
+        if not isinstance(entry, Mapping):
+            faults.append(f"{place} is not an object")
+            continue
+        # A count that is missing or malformed becomes a range no file
+        # holds, so one comparison refuses it; the message shows the raw.
+        raw_start, raw_end = entry.get("line"), entry.get("end")
+        start = raw_start if _is_count(raw_start) else 0
+        end = raw_end if _is_count(raw_end) else -1
+        if not 1 <= start <= end < len(lines):
+            faults.append(
+                f"{place}: line {raw_start}..{raw_end} is not inside the file "
+                f"(1..{len(lines) - 1})")
+            continue
+        if entry.get("quote") != "\n".join(lines[start - 1:end]):
+            faults.append(
+                f"{place}: the quote does not match lines {start}..{end} of "
+                f"{name} at {current}")
+        decision, kind = entry.get("decision"), entry.get("kind")
+        if decision not in AUDIT_DECISIONS:
+            faults.append(
+                f"{place}: decision {decision!r} is not one of "
+                f"{', '.join(AUDIT_DECISIONS)}")
+            continue
+        if kind not in AUDIT_DECISIONS[decision]:
+            faults.append(
+                f"{place}: kind {kind!r} is not a {decision} kind "
+                f"({', '.join(AUDIT_DECISIONS[decision])})")
+        if not _text(entry.get("reason")):
+            faults.append(f"{place}: no reason")
+        if decision == "kept":
+            if entry.get("deletion"):
+                faults.append(f"{place}: a kept entry proposes no deletion")
+        else:
+            if not _text(entry.get("deletion")):
+                faults.append(
+                    f"{place}: a cut needs the deletion it proposes"
+                    if decision == "cut" else
+                    f"{place}: a cut to measure needs the deletion it proposes")
+            elif " ".join(entry["deletion"].split()) not in \
+                    " ".join(entry.get("quote", "").split() if isinstance(
+                        entry.get("quote"), str) else []):
+                # What a cut proposes to delete must be text the cited
+                # lines hold — a deletion typed from memory is no
+                # deletion.
+                faults.append(
+                    f"{place}: the deletion is not text from the lines it "
+                    "cites")
+            if decision == "cut" and not _text(entry.get("evidence")):
+                faults.append(
+                    f"{place}: a cut needs its evidence (the line it "
+                    "contradicts, the tool description it duplicates, the "
+                    "code that makes it a ritual)")
+        covered.update(range(start, end + 1))
+    for number, line in enumerate(lines, start=1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if covered[number] > 1:
+            faults.append(f"{where}: line {number} is covered by more than one entry")
+        elif not covered[number]:
+            faults.append(
+                f"{where}: no entry covers line {number} ({line.strip()[:60]!r})")
+    return faults
+
+
+def audit_violations(ledger: Any, hashes: Mapping[str, str]) -> list[str]:
+    """The audit check (F-132 AC-1): every seat prompt file is audited
+    at its CURRENT hash, every cited line matches the file at that hash,
+    and every instruction line is classified exactly once.
+
+    Each block names one seat prompt file and the hash it was audited
+    at; each entry cites a line range with its verbatim quote. A file
+    whose hash moved under its audit, a quote that no longer matches, a
+    line no entry covers or two cover, a kept entry without its reason,
+    a cut without evidence or without the deletion it proposes — each is
+    a problem naming the file.
+
+    Args:
+        ledger: The ledger as :func:`load_prompt_evals` returns it.
+        hashes: Per seat prompt file, the sha256 of the file's BYTES as
+            it is now. Not the certified hash a record covers
+            (:func:`factory.prompts.seat_prompt_hashes`, F-132 AC-2):
+            that one is over the shared seat text the assembly builds,
+            the audit is over the file an owner reads.
+
+    Returns:
+        The problems, each a line; empty when the audit stands.
+    """
+    audit = ledger.get("audit") if isinstance(ledger, Mapping) else None
+    if not isinstance(audit, list):
+        return ["the prompt-evals ledger carries no `audit` list"]
+    problems: list[str] = []
+    blocks: dict[str, Mapping] = {}
+    for index, block in enumerate(audit, start=1):
+        if not isinstance(block, Mapping):
+            problems.append(f"audit block {index} is not an object")
+        elif block.get("file") not in SEAT_PROMPT_FILES:
+            problems.append(
+                f"audit block {index}: {block.get('file')!r} is not a seat "
+                "prompt file")
+        elif block["file"] in blocks:
+            problems.append(f"audit: {block['file']} is audited twice")
+        else:
+            blocks[block["file"]] = block
+    for name in SEAT_PROMPT_FILES:
+        if name not in blocks:
+            problems.append(
+                f"audit: no audit of {name} — every seat prompt file is "
+                "audited")
+            continue
+        problems += _audit_block_faults(name, blocks[name], str(hashes.get(name)))
+    return problems
+
 
 def compare_reports(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict:
     """Judge one eval report against another (F-125 AC-5): the test
@@ -2957,10 +4543,9 @@ def _compare(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict:
         return [record for record in runs
                 if str(record["id"]) in shared and not record.get("voided")]
 
-    shared = sorted(
-        case_id for case_id in mine_ids & their_ids
-        if any(str(record["id"]) == case_id and record.get("split") == "test"
-               for record in mine_runs))
+    # The rows recall is judged on are the rows cost is measured on:
+    # one rule (F-132).
+    shared = _shared_test_rows(mine_runs, their_runs)[0]
 
     def caught_count(runs: list, stage: str) -> int:
         return sum(1 for record in runs if record["stages"][stage])
@@ -3051,8 +4636,85 @@ def _failed_note(before: int, after: int) -> str:
     return f"the grader failed on {' and '.join(sides)}" if sides else ""
 
 
-def render_comparison(comparison: Mapping[str, Any]) -> str:
-    """The owner-facing ``factory eval compare`` page (F-125 AC-5)."""
+def _cost_lines(costs: Mapping[str, Any]) -> list[str]:
+    """The cost half of the compare page (F-132 AC-2): dollars, tokens
+    and cache-hit rate per case, each against its run-to-run spread."""
+    measures = costs.get("measures") or {}
+
+    def money(value: Any) -> str:
+        return "n/a" if value is None else f"${value:.4f}"
+
+    def count(value: Any) -> str:
+        return "n/a" if value is None else f"{value:,.0f}"
+
+    def rate(value: Any) -> str:
+        return "n/a" if value is None else f"{value:.1%}"
+
+    def money_delta(value: Any) -> str:
+        if value is None:
+            return "n/a"
+        return f"{'+' if value >= 0 else '-'}${abs(value):.4f}"
+
+    def count_delta(value: Any) -> str:
+        return "n/a" if value is None else f"{value:+,.0f}"
+
+    def rate_delta(value: Any) -> str:
+        return "n/a" if value is None else f"{value:+.1%}"
+
+    lines = ["", "Cost per case — test split (F-132): dollars are the seat "
+             "sessions' reported total_cost_usd (on a flat plan a list-price "
+             "equivalent, not what the plan bills)"]
+    for source_field, label, show, show_delta, judged in (
+            ("cost_usd", "dollars per case", money, money_delta, True),
+            ("tokens", "tokens per case", count, count_delta, False),
+            ("cache_hit_rate", "cache-hit rate per case", rate, rate_delta,
+             False)):
+        row = measures.get(source_field) or {}
+        before = _number(row.get("before"))
+        after = _number(row.get("after"))
+        spread = _number(row.get("spread"))
+        if before is None or after is None:
+            verdict = "nothing to measure"
+        elif spread is None:
+            verdict = "no spread"
+        else:
+            delta = after - before
+            loss = delta if judged else abs(delta)
+            verdict = ("outside the spread — a cost regression"
+                       if judged and loss > spread + _VERDICT_EPS
+                       else "outside the spread" if loss > spread + _VERDICT_EPS
+                       else "within the spread")
+        lines.append(
+            f"- {label}: before {show(before)}, after {show(after)}, delta "
+            f"{show_delta(row.get('delta'))} against a run-to-run spread "
+            f"of {show(spread)} — {verdict}")
+        unknown = (row.get("unknown_before") or 0) + (row.get("unknown_after") or 0)
+        if unknown:
+            lines.append(
+                f"  ({row.get('unknown_before') or 0} before and "
+                f"{row.get('unknown_after') or 0} after run(s) left the means: "
+                "a session died before reporting usage — an unknown cost, "
+                "never a 0)")
+    stack = costs.get("stack") or {}
+    sides = (stack.get("before"), stack.get("after"))
+    if sides[0] is None or sides[0] != sides[1]:
+        lines.append(
+            f"- stack: before {sides[0] and sides[0].get('name')}, after "
+            f"{sides[1] and sides[1].get('name')} — not one and the same "
+            "stack: a prompt change is measured on the stack the project "
+            "runs, so no record can be made of this pair")
+    else:
+        lines.append(f"- stack: {sides[0].get('name')} (both reports)")
+    lines.append("")
+    return lines
+
+
+def render_comparison(comparison: Mapping[str, Any],
+                      costs: "Mapping[str, Any] | None" = None) -> str:
+    """The owner-facing ``factory eval compare`` page (F-125 AC-5):
+    recall per stage against the run-to-run spread and, when ``costs``
+    is given (:func:`compare_costs`, F-132 AC-2), dollars, tokens and
+    cache-hit rate per case beside it."""
     lines = [
         f"Escape recall — {comparison['split']} split: "
         f"{comparison['compared']} case(s) in both reports",
@@ -3090,6 +4752,8 @@ def render_comparison(comparison: Mapping[str, Any]) -> str:
             note = _failed_note(row.get("failed_before") or 0,
                                 row.get("failed_after") or 0)
             lines.append(f"{line} — {note}" if note else line)
+    if costs is not None:
+        lines += _cost_lines(costs)
     lines += [
         "The held-out (test) split decides; one repeat has no spread to "
         "judge a delta against.",
@@ -3154,6 +4818,17 @@ def _case_lines(part: Mapping[str, Any], repeats: int) -> list[str]:
     split and stage with its spread, the grader's disagreements, and the
     false fails on controls."""
     lines = ["", "## Escape cases and controls (F-125)", ""]
+    if part.get("run_refused"):
+        # F-132 (review round 2): said where the owner reads, never
+        # only in the JSON.
+        refused = part["run_refused"]
+        moved = sorted(name for name in refused.get("after") or {}
+                      if refused["after"].get(name)
+                      != (refused.get("before") or {}).get(name))
+        lines.append(
+            "NO prompt hashes for this report: a seat prompt changed while "
+            f"the eval ran ({', '.join(moved) or 'a shared block'}), so "
+            "no prompt-eval record can be made from it — re-run the eval")
     escapes_records = part.get("escapes") or []
     controls = part.get("controls") or []
     if not escapes_records and not controls:
@@ -3414,6 +5089,9 @@ def _run_under_lease(factory_root: Path, out_path: "Path | None", *,
     :func:`run_on_demand_eval`'s after the config is loaded)."""
     from factory.orchestrator import gate_settings, sandboxed_runner
     from factory.runs import RunDir, project_component
+    # F-132 (review round 2): the seat prompts as they stand BEFORE the
+    # first session; compared with the end of the run below.
+    hashes_before = seat_prompt_hashes()
     # F-54 (A-6): the names above are PUBLIC orchestrator entry points
     # (review_prompt, run_verifier_fanout, gate_settings,
     # sandboxed_runner) — the eval measures the pipeline the queue
@@ -3497,6 +5175,25 @@ def _run_under_lease(factory_root: Path, out_path: "Path | None", *,
             contexts=contexts,
             keep=keep_fixture,
         )
+        # F-132 AC-2: the run's identity — the report's id and the
+        # certified hash of every seat prompt it ran with, what a
+        # prompt-eval record cites. Under `cases` (the F-125 block): the report's
+        # own top-level keys are pinned as the seeded eval left them.
+        hashes_after = seat_prompt_hashes()
+        if hashes_after == hashes_before:
+            report["cases"]["run"] = {
+                "id": stamp,
+                "prompt_hashes": hashes_after,
+                "role_overrides": dict(
+                    getattr(config, "role_overrides", None) or {}),
+            }
+        else:
+            # F-132 (review round 2): a seat prompt changed while the eval
+            # ran. The results are kept — they were paid for — but the
+            # report names no prompts: a record cites a report's prompt
+            # hashes, and this run's seats did not all read one text.
+            report["cases"]["run_refused"] = {
+                "before": hashes_before, "after": hashes_after}
         out_path = Path(out_path) if out_path else (
             eval_root / f"seeded-eval-{stamp}.json"
         )

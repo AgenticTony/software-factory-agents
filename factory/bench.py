@@ -80,6 +80,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
 from factory.approvals import ApprovalLedger
 from factory.config import (
@@ -2448,6 +2449,297 @@ def _record_is_error(record: dict) -> bool:
     return False
 
 
+# ------------------------------------------------------- F-132: cheap-first --
+
+
+class CheapFirst(NamedTuple):
+    """What ``factory bench run --cheap-first <alias>`` resolved to for
+    one project (F-132 AC-4): the alias as it was named, the model it
+    stands for, and the model of the stack's own implementer — the one
+    that re-runs a cheap attempt that failed."""
+
+    alias: str
+    model: str
+    stack_model: str
+
+
+def cheap_first_spec(factory_root: Path | str | None, project: str,
+                     alias: str, *,
+                     config: "FactoryConfig | None" = None) -> CheapFirst:
+    """The model ``--cheap-first <alias>`` names for one project,
+    resolved BEFORE anything is loaded, cloned or replayed (F-132 AC-4)
+    — an alias outside the project's approved providers must cost
+    nothing to learn.
+
+    The alias is put where the run will put it — the implementer role's
+    in-memory override, exactly as ``--role`` rides the config — and
+    resolved through the ONE resolver every seat resolves through
+    (:func:`factory.models.resolve_role`), so the project's own guard
+    judges it: a provider that is neither the project's kind nor in its
+    ``providers_allowed`` refuses, and nothing falls back. It is never
+    written to any profile, to the registry or to the item store. The
+    factory does not check that the model is cheaper: the owner names
+    it, and the report shows what each pass cost.
+
+    Args:
+        factory_root: The factory root (``<root>/config.yaml`` carries
+            the registry when ``config`` is not given).
+        project: The project slug (the ledger names its repo).
+        alias: A registry alias (or a literal model id, as ``--role``
+            takes one).
+        config: The factory config, when the caller already loaded it.
+
+    Returns:
+        :class:`CheapFirst` — the alias, its model, and the stack's own
+        implementer model.
+
+    Raises:
+        BenchError: The alias names no model; the registry does not
+            declare it; or it resolves to a provider the project did
+            not approve — each refused, naming the alias.
+    """
+    from factory.models import RegistryError, resolve_role
+    from factory.provider import ProviderError
+
+    root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT
+    if not isinstance(alias, str) or not alias.strip():
+        raise BenchError(
+            "--cheap-first names no model: give a registry alias for the "
+            "cheaper model (e.g. one the project's provider serves)")
+    loaded = (config if config is not None
+              else load_config(root / CONFIG_FILE))
+    repo = _resolve_project_repo(root, project)
+    profile = load_profile(repo / ".factory" / "project.yaml", config=loaded)
+    overrides = dict(getattr(loaded, "role_overrides", None) or {})
+    try:
+        cheap = resolve_role(
+            profile,
+            dataclasses.replace(
+                loaded, role_overrides={**overrides, "implementer": alias}),
+            "implementer")
+    except (ProviderError, RegistryError) as exc:
+        raise BenchError(
+            f"--cheap-first {alias!r} is refused for project {project!r}: "
+            f"{exc} — the cheap model is a registry alias inside the "
+            "project's approved providers, refused by name otherwise") \
+            from exc
+    # The stack's own implementer is judged on its own: a stack that
+    # does not resolve is not the alias's fault, and must not read as
+    # one.
+    try:
+        own = resolve_role(profile, loaded, "implementer")
+    except (ProviderError, RegistryError) as exc:
+        raise BenchError(
+            "--cheap-first cannot run: the stack's own implementer does "
+            f"not resolve for project {project!r} ({exc}) — every failed "
+            "cheap attempt re-runs on it") from exc
+    return CheapFirst(alias=alias, model=cheap.model or alias,
+                      stack_model=own.model or "")
+
+
+def _sum_costs(values: "Iterable") -> "float | None":
+    """F-110 B7's rule over several figures: ``None`` when none reported
+    a cost (never a fake 0), else the sum of those that did."""
+    known = [float(value) for value in values if value is not None]
+    return round(sum(known), 6) if known else None
+
+
+def _pass_summary(record: dict, model: "str | None") -> dict:
+    """What one pass of a cheap-first replay put on its record: the
+    outcome, and what it spent — the pieces the accounting and the page
+    read."""
+    summary = {key: record.get(key) for key in (
+        "clean", "hidden_pass", "hidden_note", "factory_outcome",
+        "escalation", "escalation_note", "cost_usd", "input_tokens",
+        "output_tokens", "turns", "rounds", "attempts", "wall_sec",
+        "models")}
+    summary["model"] = model
+    summary["errored"] = _record_is_error(record)
+    summary["cost_partial"] = bool(record.get("cost_partial"))
+    return summary
+
+
+def _merge_by_role(passes: "Sequence[dict]") -> dict:
+    """The per-role usage of several passes, added bucket by bucket
+    (each session of each pass counted once).
+
+    F-132 (review round 2): a role's cost follows F-110's B7 rule,
+    as the replay's own ``cost_usd`` does (:func:`_sum_costs`) —
+    ``None`` until some pass reports a cost, and marked
+    ``cost_partial`` when only some do. A pass whose sessions of that
+    role reported no cost (its bucket counts no costed session) is
+    spend of an unknown size, not $0. A pass that ran no session of
+    the role has no bucket for it and counts nothing. A pass in which
+    only SOME of the role's sessions reported a cost is priced for what
+    they did report and leaves the bucket partial.
+
+    The bucket of ONE pass keeps F-30's shape (``cost_usd`` 0.0 beside
+    ``cost_sessions`` 0 when nothing reported); this merge is where
+    that shape is read for what it is.
+    """
+    merged: dict = {}
+    unpriced: set[str] = set()
+    for record in passes:
+        for role, usage in (record.get("by_role") or {}).items():
+            bucket = merged.setdefault(role, {
+                "sessions": 0, "turns": 0, "input_tokens": 0,
+                "output_tokens": 0, "cost_usd": None, "cost_sessions": 0,
+                "models": []})
+            for key in ("sessions", "turns", "input_tokens", "output_tokens",
+                        "cost_sessions"):
+                bucket[key] += usage.get(key, 0) or 0
+            sessions = usage.get("sessions") or 0
+            costed = usage.get("cost_sessions") or 0
+            cost = usage.get("cost_usd")
+            if costed and cost is not None:
+                bucket["cost_usd"] = (bucket["cost_usd"] or 0.0) + cost
+            if sessions > costed:
+                # A session of this pass's role reported no cost.
+                unpriced.add(role)
+            for model in usage.get("models") or []:
+                if model not in bucket["models"]:
+                    bucket["models"].append(model)
+    for role in unpriced:
+        if merged[role]["cost_usd"] is not None:
+            merged[role]["cost_partial"] = True
+    return merged
+
+
+def _merge_passes(cheap: dict, fallback: "dict | None", *,
+                  target: CheapFirst) -> dict:
+    """The record of one cheap-first replay (F-132 AC-4): the pass that
+    decided the outcome, with EVERY attempt's cost, tokens, turns and
+    wall time on it, each counted once — the failed cheap attempt
+    included, never twice, never dropped. The two passes stay readable
+    beside it under ``cheap_first``.
+
+    ``cheap_first.owed`` is True while a cheap attempt failed (and was
+    no infrastructure error) and nothing has re-run it: the stack's own
+    implementer still owes that task a pass, and a resume runs it.
+
+    Args:
+        cheap: The cheap pass's record.
+        fallback: The stack pass's record, or ``None`` when none ran.
+        target: What the run resolved (:func:`cheap_first_spec`).
+
+    Returns:
+        The merged record.
+    """
+    final = dict(fallback if fallback is not None else cheap)
+    passes = [cheap] if fallback is None else [cheap, fallback]
+    final["cost_usd"] = _sum_costs(attempt.get("cost_usd") for attempt in passes)
+    # A pass that reported no cost beside one that did: the sum is a
+    # lower bound — said on the record, never hidden.
+    final["cost_partial"] = (
+        any(attempt.get("cost_usd") is None for attempt in passes)
+        and any(attempt.get("cost_usd") is not None for attempt in passes))
+    for key in ("input_tokens", "output_tokens", "turns", "attempts",
+                "rounds"):
+        final[key] = sum(int(attempt.get(key) or 0) for attempt in passes)
+    final["wall_sec"] = round(
+        sum(float(attempt.get("wall_sec") or 0.0) for attempt in passes), 1)
+    models: list = []
+    for attempt in passes:
+        models += [model for model in attempt.get("models") or []
+                   if model and model not in models]
+    final["models"] = models
+    final["by_role"] = _merge_by_role(passes)
+    final["cheap_first"] = {
+        "alias": target.alias,
+        "cheap": _pass_summary(cheap, target.model),
+        "fallback": (None if fallback is None
+                     else _pass_summary(fallback, target.stack_model)),
+        "owed": (fallback is None and not bool(cheap.get("clean"))
+                 and not _record_is_error(cheap)),
+    }
+    return final
+
+
+def _owes_fallback(record: dict) -> bool:
+    """Whether a recorded cheap-first replay still owes its stack pass
+    (F-132 AC-4): the cheap attempt failed, was no infrastructure
+    error, and nothing has re-run it."""
+    first = record.get("cheap_first")
+    return bool(first) and bool(first.get("owed")) \
+        and first.get("fallback") is None
+
+
+def _rates(rows: "Sequence[dict]") -> dict:
+    """Pass rate and cost over replay records: the judged ones decide
+    the rate (an infrastructure error judges nothing — F-110 AC-4), and
+    the cost is every record's, each counted once."""
+    judged = [row for row in rows if not row["errored"]]
+    clean = sum(1 for row in judged if row["final_clean"])
+    return {
+        "replays": len(rows), "clean": clean, "judged": len(judged),
+        "errored": len(rows) - len(judged),
+        "pass_rate": (clean / len(judged)) if judged else None,
+        "cost_usd": _sum_costs(row.get("cost_usd") for row in rows),
+    }
+
+
+def _cheap_first_report(records: dict, run_items: list, target: CheapFirst,
+                        before: "dict | None",
+                        against: "str | Path | None") -> dict:
+    """The report's ``cheap_first`` block (F-132 AC-4): every replay's
+    two passes, the totals over them, and — against a plain report —
+    the same figures for the plain run on the tasks the two share."""
+    passes: list[dict] = []
+    for item in run_items:
+        for record in records.get(item.slot, []):
+            first = record.get("cheap_first")
+            if not first:
+                continue
+            passes.append({
+                "slot": item.slot, "repeat": record.get("repeat"),
+                "cheap": first["cheap"], "fallback": first["fallback"],
+                "owed": bool(first["owed"]),
+                "errored": _record_is_error(record),
+                "final_clean": bool(record.get("clean")),
+                "cost_usd": record.get("cost_usd"),
+                "cost_partial": bool(record.get("cost_partial"))})
+    judged = [row for row in passes if not row["errored"]]
+    firsts = sum(1 for row in judged if row["cheap"]["clean"])
+    block = {
+        "alias": target.alias, "model": target.model, "passes": passes,
+        "totals": {
+            "items": len(run_items), **_rates(passes),
+            "first_pass_clean": firsts,
+            "first_pass_rate": (firsts / len(judged)) if judged else None,
+            "fallbacks": sum(1 for row in passes
+                             if row["fallback"] is not None),
+            "fallbacks_owed": sum(1 for row in passes if row["owed"]),
+            "cheap_cost_usd": _sum_costs(
+                row["cheap"]["cost_usd"] for row in passes),
+            "fallback_cost_usd": _sum_costs(
+                row["fallback"]["cost_usd"] for row in passes
+                if row["fallback"] is not None),
+            "no_cost_replays": sum(1 for row in passes
+                                   if row["cost_partial"]),
+        },
+        "against": None,
+    }
+    if before is None:
+        return block
+    plain_slots = {str(entry.get("slot")) for entry in before.get("items") or []
+                   if isinstance(entry, dict)}
+    compared = [item.slot for item in run_items if item.slot in plain_slots]
+    plain: list[dict] = []
+    for entry in before.get("items") or []:
+        if isinstance(entry, dict) and entry.get("slot") in compared:
+            plain += [{"errored": _record_is_error(record),
+                       "final_clean": bool(record.get("clean")),
+                       "cost_usd": record.get("cost_usd")}
+                      for record in entry.get("repeats") or []
+                      if isinstance(record, dict)]
+    block["against"] = {
+        "path": str(against), "compared": compared, "plain": _rates(plain),
+        "cheap_first": _rates([row for row in passes
+                               if row["slot"] in compared]),
+    }
+    return block
+
+
 def _item_fingerprint(item: BenchItem, factory_root: Path) -> str:
     """What one report measured of an item: its contract, interface,
     hidden refs, hidden-test bytes, and what the replay STARTS FROM
@@ -2483,12 +2775,15 @@ def _report_from_records(project: str, stamp: str, repeats: int,
                          role_overrides: dict, records: dict,
                          run_items: list, against: "str | Path | None",
                          mark: "str | None" = None,
-                         fingerprints: "dict | None" = None) -> dict:
+                         fingerprints: "dict | None" = None,
+                         cheap_first: "CheapFirst | None" = None) -> dict:
     """The report dict off the finished records (bench_run's assembly,
     extracted so the aggregation is one pure function): per item k/N
     judged E errored, totals over the summed figures, the roles that
     ran, the --against diff, and the incomplete mark an interrupt
-    leaves."""
+    leaves. ``cheap_first`` (F-132 AC-4) adds the ``cheap_first`` block:
+    every replay's passes and their totals, beside the plain report's
+    figures when ``against`` is given."""
     report = {
         "kind": "bench",
         "project": project,
@@ -2528,12 +2823,18 @@ def _report_from_records(project: str, stamp: str, repeats: int,
         round(cost / clean, 4)
         if cost is not None and clean else None)
     report["against"] = None
+    before = None
     if against is not None:
         before = _load_against(against)
         report["against"] = {
             "path": str(against),
             **compare_reports(before, report),
         }
+    if cheap_first is not None:
+        # F-132 AC-4: every replay's passes, the totals over them, and
+        # the plain run's figures on the shared tasks beside them.
+        report["cheap_first"] = _cheap_first_report(
+            records, run_items, cheap_first, before, against)
     if mark:
         report["incomplete"] = mark
     return report
@@ -2563,7 +2864,8 @@ def bench_run(factory_root: Path | str | None, project: str,
               command_runner=None, config: FactoryConfig | None = None,
               keep: bool = False, now=None,
               items: "list[str] | None" = None,
-              resume: "str | Path | None" = None) -> dict:
+              resume: "str | Path | None" = None,
+              cheap_first: "str | None" = None) -> dict:
     """Run the replay benchmark (AC-4): every item, ``repeats`` times
     each, through the real pipeline with publishing replaced by
     scoring. Writes the report under ``<factory_root>/bench/<project>/
@@ -2578,6 +2880,21 @@ def bench_run(factory_root: Path | str | None, project: str,
     re-run, whatever its result). ``items`` narrows the run to the
     named slots.
 
+    ``cheap_first`` (F-132 AC-4) is a registry alias for a cheaper
+    model: each task's first implementer attempt runs on it — the cheap
+    pass — and only a cheap attempt that FAILED re-runs on the stack's
+    own implementer (a second, independent replay from the base). Every
+    attempt's cost is counted once, the failed cheap attempt included;
+    the report gives the pass rate and the cost against a plain report
+    (``against``) on the tasks the two share. The alias is resolved and
+    refused by name before anything is loaded or replayed when it is
+    not inside the project's approved providers; it rides the config in
+    memory exactly as ``role_overrides`` does. An infrastructure error
+    on the cheap pass is not a failure of the model and re-runs
+    nothing. An interrupt between a failed cheap attempt and its stack
+    pass leaves the report owing that pass: a resume runs it — never
+    the cheap attempt again.
+
     ``role_overrides`` rides the config in memory ONLY (F-100 AC-5):
     never written to any profile, the registry or the item store, named
     in the report. ``against`` diffs this report against a named earlier
@@ -2587,10 +2904,24 @@ def bench_run(factory_root: Path | str | None, project: str,
         BenchError: no items, a bad ``repeats``, an unverifiable store,
             a start inside the peak window, a leak the run itself
             refused to score over, or a resume against a report that is
-            not this project's (or whose repeats or role overrides
-            differ — one report is one measurement).
+            not this project's (or whose repeats, role overrides or
+            cheap-first model differ — one report is one measurement);
+            ``cheap_first`` with an implementer override, or naming a
+            model outside the project's approved providers.
     """
     root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT
+    # F-132 AC-4: the cheap model is named once and resolved BEFORE
+    # anything is loaded, cloned or replayed — an alias outside what
+    # the project approved costs nothing to learn.
+    if cheap_first is not None and "implementer" in dict(role_overrides or {}):
+        raise BenchError(
+            "--cheap-first names the model of the first implementer "
+            "attempt itself, so it cannot combine with "
+            f"--role implementer="
+            f"{(role_overrides or {}).get('implementer')!r} — "
+            "name the cheap model once")
+    cheap_target = (cheap_first_spec(root, project, cheap_first, config=config)
+                    if cheap_first is not None else None)
     items_loaded = load_items(root, project)
     by_slot = {item.slot: item for item in items_loaded}
 
@@ -2634,6 +2965,20 @@ def bench_run(factory_root: Path | str | None, project: str,
                 f"{resume} ran {report_overrides}, "
                 f"this run asked {dict(role_overrides)} — one report is "
                 "one measurement")
+        # F-132 AC-4: the same for the cheap-first model. A resume with
+        # no --cheap-first ADOPTS the report's; a plain report cannot
+        # be resumed as a cheap-first one, nor the reverse.
+        report_cheap = (resumed.get("cheap_first") or {}).get("alias") \
+            if isinstance(resumed.get("cheap_first"), dict) else None
+        if cheap_first is not None and report_cheap != cheap_first:
+            raise BenchError(
+                "--resume cannot change a report's cheap-first model: "
+                f"{resume} ran --cheap-first {report_cheap!r}, this run "
+                f"asked {cheap_first!r} — one report is one measurement")
+        if cheap_first is None and report_cheap:
+            cheap_first = str(report_cheap)
+            cheap_target = cheap_first_spec(
+                root, project, cheap_first, config=config)
         missing = [i.get("slot") for i in resumed.get("items") or []
                    if isinstance(i, dict)
                    and i.get("slot") not in by_slot]
@@ -2713,6 +3058,16 @@ def bench_run(factory_root: Path | str | None, project: str,
     # ci_wait_min=0 is the documented pre-F-75 shape (no CI read in the
     # publish path at all). Nothing else about the pipeline changes.
     run_config = dataclasses.replace(loaded, ci_wait_min=0)
+    # F-132 AC-4: the cheap pass replays with ONE role overridden — the
+    # implementer on the named model — in memory only, exactly as
+    # --role rides the config. The stack pass runs ``run_config``.
+    cheap_config = (
+        dataclasses.replace(
+            run_config,
+            role_overrides={
+                **dict(getattr(run_config, "role_overrides", None) or {}),
+                "implementer": cheap_first})
+        if cheap_target is not None else None)
     # The pipeline refuses to start a session inside the peak window,
     # and a replay it refuses would score as a factory failure — a
     # corrupted baseline. Refuse the whole run up front, before any
@@ -2801,17 +3156,25 @@ def bench_run(factory_root: Path | str | None, project: str,
                 for rep in range(1, repeats + 1)
                 if not any(r.get("repeat") == rep
                            for r in records.get(item.slot, [])))
-            if missing:
+            # F-132 AC-4: a failed cheap attempt whose stack pass has
+            # not run yet is work this report still owes.
+            owed = (sum(1 for replays in records.values()
+                        for record in replays if _owes_fallback(record))
+                    if cheap_config is not None else 0)
+            if missing or owed:
+                still = " and ".join(part for part in (
+                    f"{missing} replay(s) of this report's set" if missing else "",
+                    f"{owed} stack pass(es) its failed cheap attempts owe"
+                    if owed else "") if part)
                 final_mark = (
-                    f"in progress: {missing} replay(s) of this report's "
-                    "set still to run — if no bench run holds this "
-                    f"report, resume it with `factory bench run {project}"
-                    f" --resume {report_path}`")
+                    f"in progress: {still} still to run — if no bench run "
+                    f"holds this report, resume it with `factory bench run "
+                    f"{project} --resume {report_path}`")
         return _report_from_records(
             project, stamp, repeats,
             dict(getattr(run_config, "role_overrides", None) or {}),
             records, report_items, against=against, mark=final_mark,
-            fingerprints=fingerprints)
+            fingerprints=fingerprints, cheap_first=cheap_target)
 
     run_root.mkdir(parents=True, exist_ok=True)
     try:
@@ -2833,47 +3196,108 @@ def bench_run(factory_root: Path | str | None, project: str,
             except ValueError:  # pragma: no cover - not the main thread
                 pass
         try:
+            def _one_pass(item: BenchItem, one_root: Path, replay_config,
+                          repeat: int, evidence_root: Path) -> dict:
+                """One replay of one item through the real pipeline
+                (A9: a failing replay never aborts the run — the paid
+                replays already done must survive; the error is
+                recorded, never clean, the reason on the outcome — and
+                the report is always written).
+
+                A pass that was interrupted under ``--keep`` leaves its
+                scratch under the same stamp (the interrupt skipped the
+                cleanup). Scratch is never evidence — the kept evidence
+                lives outside the run root — so a pass always starts
+                from an empty root: the sanitized origin is cloned
+                into a directory that holds nothing of the attempt that
+                was cut off."""
+                if one_root.exists():
+                    shutil.rmtree(one_root)
+                one_root.mkdir(parents=True, exist_ok=True)
+                try:
+                    return _replay_one(
+                        item, root, one_root, replay_config,
+                        session_runner=session_runner,
+                        command_runner=command_runner, repeat=repeat,
+                        stamp=stamp, evidence_root=evidence_root)
+                except Exception as exc:  # noqa: BLE001 — recorded
+                    return {
+                        "repeat": repeat, "clean": False,
+                        "hidden_pass": False,
+                        "hidden_results": [],
+                        "hidden_note": f"replay error: {str(exc)[:300]}",
+                        "factory_outcome":
+                            f"error:{type(exc).__name__}: {str(exc)[:300]}",
+                        "escalation_note": None,
+                        "head": None, "rounds": 0, "turns": 0,
+                        "turns_by_seat": {}, "input_tokens": 0,
+                        "output_tokens": 0, "cost_usd": None,
+                        "attempts": 0, "wall_sec": 0.0, "models": [],
+                        "by_role": {},
+                    }
+
             for item in run_items:
                 for repeat in range(1, repeats + 1):
-                    if any(r.get("repeat") == repeat
-                           for r in records.get(item.slot, [])):
+                    held = [r for r in records.get(item.slot, [])
+                            if r.get("repeat") == repeat]
+                    recorded = held[0] if held else None
+                    # F-132 AC-4: a failed cheap attempt with no stack
+                    # pass yet is recorded AND still owed one.
+                    owed = _owes_fallback(recorded) if recorded else False
+                    if recorded is not None and not owed:
                         continue  # already recorded — never re-run
-                    one_root = (run_root if (len(run_items) == 1
-                                             and repeats == 1
-                                             and not records)
-                                else run_root / f"{item.slot}-r{repeat}")
-                    one_root.mkdir(parents=True, exist_ok=True)
-                    # A9: one failing replay never aborts the run — the
-                    # paid replays already done must survive. The error
-                    # is recorded (never clean, hidden_pass False, the
-                    # reason on the outcome) and the run goes on; the
-                    # report is always written.
-                    try:
-                        record = _replay_one(
-                            item, root, one_root, run_config,
-                            session_runner=session_runner,
-                            command_runner=command_runner, repeat=repeat,
-                            stamp=stamp, evidence_root=evidence_root)
-                    except Exception as exc:  # noqa: BLE001 — recorded
-                        record = {
-                            "repeat": repeat, "clean": False,
-                            "hidden_pass": False,
-                            "hidden_results": [],
-                            "hidden_note":
-                                f"replay error: {str(exc)[:300]}",
-                            "factory_outcome":
-                                f"error:{type(exc).__name__}: "
-                                f"{str(exc)[:300]}",
-                            "escalation_note": None,
-                            "head": None, "rounds": 0, "turns": 0,
-                            "turns_by_seat": {}, "input_tokens": 0,
-                            "output_tokens": 0, "cost_usd": None,
-                            "attempts": 0, "wall_sec": 0.0, "models": [],
-                            "by_role": {},
-                        }
-                    records.setdefault(item.slot, []).append(record)
-                    records[item.slot].sort(key=lambda r: r.get("repeat")
-                                            or 0)
+                    base_root = (run_root if (len(run_items) == 1
+                                              and repeats == 1
+                                              and not records)
+                                 else run_root / f"{item.slot}-r{repeat}")
+                    def _keep(record: dict, replacing: "dict | None") -> None:
+                        if replacing is None:
+                            records.setdefault(item.slot, []).append(record)
+                        else:
+                            records[item.slot] = [
+                                record if old is replacing else old
+                                for old in records[item.slot]]
+                        records[item.slot].sort(key=lambda r: r.get("repeat")
+                                                or 0)
+
+                    if cheap_config is None:
+                        _keep(_one_pass(item, base_root, run_config, repeat,
+                                        evidence_root), None)
+                    elif not owed:
+                        # The cheap pass: the named model's attempt.
+                        assert cheap_target is not None  # set with cheap_config
+                        cheap_record = _merge_passes(
+                            _one_pass(item, base_root / "cheap",
+                                      cheap_config, repeat,
+                                      evidence_root / "cheap"),
+                            None, target=cheap_target)
+                        _keep(cheap_record, None)
+                        if _owes_fallback(cheap_record):
+                            # The failed cheap attempt is on disk BEFORE
+                            # its stack pass starts: an interrupt then
+                            # leaves the report owing that pass, and the
+                            # cheap attempt is never paid for twice.
+                            _write_report_files(report_path, rendered_path,
+                                                _assemble())
+                            # Only a failure re-runs, on the stack's own
+                            # implementer, from the base again.
+                            _keep(_merge_passes(
+                                cheap_record,
+                                _one_pass(item, base_root / "stack",
+                                          run_config, repeat,
+                                          evidence_root / "stack"),
+                                target=cheap_target), cheap_record)
+                    else:
+                        # A resume: the stack pass a recorded failed
+                        # cheap attempt still owes.
+                        assert cheap_target is not None  # set with cheap_config
+                        assert recorded is not None  # owed implies recorded
+                        _keep(_merge_passes(
+                            recorded,
+                            _one_pass(item, base_root / "stack",
+                                      run_config, repeat,
+                                      evidence_root / "stack"),
+                            target=cheap_target), recorded)
                     # AC-6: incremental, atomic — every finished replay
                     # is on disk before the next one starts.
                     _write_report_files(report_path, rendered_path,
@@ -3014,6 +3438,81 @@ def _fmt_cost(value) -> str:
     return f"${value:.2f}"
 
 
+def _fmt_rate(clean: Any, judged: Any) -> str:
+    return f"{clean or 0}/{judged or 0}"
+
+
+def _cheap_first_lines(cheap: "Mapping[str, Any]") -> list[str]:
+    """The report's cheap-first section (F-132 AC-4): each replay's
+    passes, the pass rate and the cost — every attempt counted once,
+    the failed cheap attempts included — against the plain run on the
+    shared tasks when one was given, and saying so when none was."""
+    totals = cheap.get("totals") or {}
+    stack = next((row["fallback"].get("model")
+                  for row in cheap.get("passes") or []
+                  if row.get("fallback")), None)
+    lines = [
+        "",
+        "## Cheap-first (F-132)",
+        "",
+        f"- first implementer attempt on `{cheap.get('alias')}` "
+        f"({cheap.get('model')}); only failures re-run on the stack's own "
+        "implementer" + (f" ({stack})" if stack else ""),
+    ]
+    for row in cheap.get("passes") or []:
+        first, fallback = row.get("cheap") or {}, row.get("fallback")
+        text = (f"- {row.get('slot')} r{row.get('repeat')}: cheap pass "
+                + ("clean" if first.get("clean") else "FAILED")
+                + f" ({_fmt_cost(first.get('cost_usd'))})")
+        if fallback is not None:
+            text += ("; stack pass "
+                     + ("clean" if fallback.get("clean") else "FAILED")
+                     + f" ({_fmt_cost(fallback.get('cost_usd'))}) — "
+                     f"{_fmt_cost(row.get('cost_usd'))} for the task")
+        elif row.get("owed"):
+            text += "; its stack pass is still owed (resume the report)"
+        if first.get("hidden_note"):
+            text += f" — cheap: {first['hidden_note']}"
+        if fallback and fallback.get("hidden_note"):
+            text += f" — stack: {fallback['hidden_note']}"
+        lines.append(text)
+    lines.append(
+        f"- pass rate: {_fmt_rate(totals.get('clean'), totals.get('judged'))} "
+        f"judged replays clean "
+        f"({_fmt_rate(totals.get('first_pass_clean'), totals.get('judged'))} "
+        "on the cheap model alone); "
+        f"{totals.get('fallbacks', 0)} re-run on the stack's implementer")
+    if totals.get("fallbacks_owed"):
+        lines.append(
+            f"- {totals['fallbacks_owed']} stack pass(es) still owed — "
+            "resume the report; a failed cheap attempt is never re-run")
+    lines.append(
+        f"- cost: {_fmt_cost(totals.get('cost_usd'))} over "
+        f"{totals.get('replays', 0)} replay(s) (cheap passes "
+        f"{_fmt_cost(totals.get('cheap_cost_usd'))}, stack passes "
+        f"{_fmt_cost(totals.get('fallback_cost_usd'))}) — every attempt "
+        "counted once, the failed cheap attempts included")
+    if totals.get("no_cost_replays"):
+        lines.append(
+            f"- {totals['no_cost_replays']} replay(s) hold a pass that "
+            "reported no cost: their sum is a lower bound")
+    against = cheap.get("against")
+    if not against:
+        lines.append(
+            "- no plain run given to compare against (--against <plain "
+            "report>): the pass rate and cost above stand alone")
+        return lines
+    plain, mine = against.get("plain") or {}, against.get("cheap_first") or {}
+    lines.append(
+        f"- against the plain run {against.get('path')} on "
+        f"{len(against.get('compared') or [])} shared task(s): plain "
+        f"{_fmt_rate(plain.get('clean'), plain.get('judged'))} at "
+        f"{_fmt_cost(plain.get('cost_usd'))}; cheap-first "
+        f"{_fmt_rate(mine.get('clean'), mine.get('judged'))} at "
+        f"{_fmt_cost(mine.get('cost_usd'))}")
+    return lines
+
+
 def render_report(report: dict) -> str:
     """The owner-facing bench report: per item k/N clean merges with
     each repeat's outcome (k/N judged, E errored — F-110 AC-4), the
@@ -3085,6 +3584,8 @@ def render_report(report: dict) -> str:
         lines += ["", "## Models that ran, per role", ""]
         for role in sorted(roles):
             lines.append(f"- {role}: {', '.join(sorted(roles[role]))}")
+    if report.get("cheap_first"):
+        lines += _cheap_first_lines(report["cheap_first"])
     against = report.get("against")
     if against:
         lines += ["", f"## Against {against.get('path')}", ""]

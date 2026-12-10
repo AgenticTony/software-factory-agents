@@ -26,6 +26,26 @@ Assembly rules (VALIDATOR-SPEC L2):
   it votes reviewer findings in or out, and judging whether a finding is
   "style-only" or cites a real documented standard needs the same texts.
 
+Layout for caching (F-132 AC-3): every assembled seat prompt is its
+SHARED seat text first and its per-project content last (``## This
+project``, ``## Project standards``), and nothing run-specific (a time,
+a run id, an attempt number) is in a system prompt: the assemblers read
+a profile and nothing else, so a seat's system prompt is byte-identical
+across every task and run of one project — a prompt-cache prefix. What
+varies by task reaches a seat in its user prompt.
+
+ONE seat is the named exception, by the reviewer's ruling of
+2026-12-09 (an owner decision; an amendment of the wording is with the
+owner): the defect-hunt lens FOLLOWS the project standards, so a hunt
+seat's prompt is the conformance seat's WHOLE prompt plus the lens — a
+strict extension, and the longest prefix two reviewer seats can share.
+Moving the lens ahead of the standards would cut that shared prefix to
+the file and the rubric, which is the cache cost the rule exists to
+avoid. The exception holds only while the hunt prompt is exactly that
+extension (:func:`reviewer_seat_prompts`; ``tests/test_f132.py::
+test_ac_3`` pins it). :func:`assembled_seat_prompts` is every assembled
+prompt of one profile, the list the layout test walks.
+
 Prompts are read orchestrator-side only: inside the sandbox the repo
 (including ``prompts/``) is unreadable by design (F-06), so the orchestrator
 assembles, hashes and hands the text to the session via its options — never
@@ -36,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.resources
+import tempfile
 from pathlib import Path
 
 # F-51 (I-1): the seat prompts ship inside the package
@@ -53,6 +74,13 @@ VERIFIER_FILE = "verifier.md"
 # (no standards, no rubric: it rates nothing and reads no code), pinned
 # by hash in tests/test_f09.py like every seat prompt.
 GRADER_FILE = "grader.md"
+
+# F-132: every seat prompt file, once each — the files the audit covers
+# (AC-1), the hashes an eval report names (AC-2) and the files the CI
+# check demands a non-regression record for. A seat prompt that is a
+# file joins here and nowhere else.
+SEAT_PROMPT_FILES = (IMPLEMENTER_FILE, REVIEWER_FILE, VERIFIER_FILE,
+                     GRADER_FILE)
 
 
 # F-103: the severity rubric — ONE shared block, defined here and
@@ -119,6 +147,142 @@ def load_prompt(name: str) -> str:
         return path.read_text()
     except OSError as exc:
         raise PromptError(f"seat prompt {path} cannot be read: {exc}") from exc
+
+
+#: F-132 AC-2: the standards files of the canary profile
+#: :func:`seat_prompt_texts` assembles over — two, so the join between a
+#: project's standards sections is certified too. Their content stands
+#: for what varies by project and is no part of any certified hash; the
+#: text the assembly puts AROUND it is.
+CANARY_STANDARDS = ("canary-a.md", "canary-b.md")
+_CANARY_STANDARD_TEXT = (
+    "A canary standard: the project's own standards text stands here. "
+    "It varies by project, so its content is no part of the certified "
+    "hash — the text the assembly puts around it is.\n")
+#: The canary profile's mechanics: every line the implementer's
+#: ``## This project`` section can carry.
+CANARY_MECHANICS = {
+    "commands": {"test": "canary test command",
+                 "test_ref": "canary one-test command"},
+    "paths": {"protected": ["canary/protected/**", "canary/other/*.md"]},
+}
+#: Joins a seat's distinct canary texts before :func:`seat_prompt_hashes`
+#: hashes them.
+CANARY_JOIN = "\n\n<< canary >>\n\n"
+
+
+def _seat_file(seat: str) -> str:
+    """The seat prompt FILE a seat's text is certified under: every
+    reviewer seat, whichever its lens, under ``reviewer.md``."""
+    if seat == "implementer":
+        return IMPLEMENTER_FILE
+    if seat == "verifier":
+        return VERIFIER_FILE
+    if seat == "grader":
+        return GRADER_FILE
+    return REVIEWER_FILE
+
+
+def _canary_profiles(root: Path) -> "list[dict]":
+    """The profiles the certified hash is assembled over, each exercising
+    one branch of the assembly: nothing per-project at all; and the
+    project's mechanics with two standards files under ``root``."""
+    return [
+        {},
+        {**CANARY_MECHANICS, "repo": {"path": str(root)},
+         "standards": list(CANARY_STANDARDS)},
+    ]
+
+
+def seat_prompt_texts() -> dict[str, list[str]]:
+    """Every distinct text a seat reads, per seat prompt file (F-132
+    AC-2): the seat's prompt as the REAL assemblers build it for each
+    canary profile (:func:`_canary_profiles`), first occurrence first.
+
+    This is what :func:`seat_prompt_hashes` certifies. Nothing here is
+    typed beside the canaries' own values, so a constant added to the
+    assembly — a heading, a bullet's wording, a block like
+    :data:`SEVERITY_RUBRIC` — is in these texts with no list to keep;
+    ``tests/test_f132.py`` holds that (every string literal in the
+    assembly code is in them).
+
+    Returns:
+        ``{file name: [text, …]}``, one entry per seat prompt file, in
+        :data:`SEAT_PROMPT_FILES` order.
+
+    Raises:
+        PromptError: If a prompt file is missing or unreadable, or the
+            canary standards cannot be written.
+    """
+    texts: "dict[str, list[str]]" = {name: [] for name in SEAT_PROMPT_FILES}
+    try:
+        with tempfile.TemporaryDirectory(prefix="factory-canary-") as tmp:
+            root = Path(tmp)
+            for name in CANARY_STANDARDS:
+                (root / name).write_text(_CANARY_STANDARD_TEXT,
+                                         encoding="utf-8")
+            for profile in _canary_profiles(root):
+                seats = assembled_seat_prompts(profile, reviewers=2)
+                for seat, text in seats.items():
+                    seen = texts[_seat_file(seat)]
+                    if text not in seen:
+                        seen.append(text)
+    except OSError as exc:
+        raise PromptError(
+            f"the canary standards cannot be written for the certified "
+            f"seat prompt hashes: {exc}") from exc
+    return texts
+
+
+def seat_prompt_hashes() -> dict[str, str]:
+    """The hash every seat prompt is CERTIFIED at (F-132 AC-2): the
+    sha256 of the seat's SHARED system-prompt text — everything a seat
+    reads that does not vary by project or task — per seat prompt file
+    (:data:`SEAT_PROMPT_FILES`, in order).
+
+    An eval report records these for the prompts it ran with, and the CI
+    check matches a non-regression record against them. So the hash
+    covers what the assembly adds, not only the file: the severity
+    rubric every reviewer seat and the verifier read
+    (:data:`SEVERITY_RUBRIC`), the defect-hunt lens the hunt seat reads
+    (:data:`DEFECT_HUNT_LENS`), the statement a project without
+    standards gets, and the template each per-project section is written
+    in (``## This project``, ``## Project standards`` and its sections).
+    An edit to any of them changes a seat's system prompt, so it must
+    move the hash and demand its own compare. Each figure is the sha256
+    of the seat's distinct prompts as the real assemblers build them for
+    the canary profiles (:func:`seat_prompt_texts`) — so a constant added
+    to the assembly moves the hash with no list to keep:
+
+    * ``implementer.md``: the file, alone and with the mechanics section;
+    * ``reviewer.md``: the conformance seat's prompt and the hunt
+      seat's — the first plus the lens — each without standards and
+      with two standards files;
+    * ``verifier.md``: the file, the rubric, without standards and with
+      two standards files;
+    * ``grader.md``: the file.
+
+    A project's standards texts and mechanics are not part of it: they
+    vary by project, and the project's own approval judges them. The
+    hash of the file BYTES is a different figure — the one
+    ``tests/test_f09.py`` pins and the audit (AC-1) is recorded at.
+
+    The canaries and :data:`CANARY_JOIN` are part of the definition: a
+    change to either moves every certified hash — and these figures are
+    the root of every seat prompt's chain and the frozen prompt's shipped
+    hash, both literals of ``tests/test_f132.py`` — so it is made only
+    in a reviewed change that moves those literals too.
+
+    Returns:
+        ``{file name: sha256 hex}``, one entry per seat prompt file.
+
+    Raises:
+        PromptError: If a prompt file is missing or unreadable, or the
+            canary standards cannot be written.
+    """
+    texts = seat_prompt_texts()
+    return {name: prompt_hash(CANARY_JOIN.join(seen))
+            for name, seen in texts.items()}
 
 
 def _repo_root(profile: dict) -> Path:
@@ -388,6 +552,38 @@ def assemble_grader_prompt(profile: dict | None = None) -> str:
         PromptError: If the file is missing or unreadable.
     """
     return load_prompt(GRADER_FILE)
+
+
+def assembled_seat_prompts(profile: dict | None = None, *,
+                           reviewers: int = 2) -> dict[str, str]:
+    """Every assembled seat prompt of one profile, by seat: the
+    implementer, each reviewer seat (``reviewer-1`` .. ``reviewer-N``,
+    each its own lens — F-94), the verifier and the grader (F-132 AC-3:
+    the list the layout test walks, over real profiles).
+
+    Every entry is a function of ``profile`` and the seat alone. The
+    assemblers take no task, run or time, so two calls give the same
+    text and nothing run-specific can be in any of them.
+
+    Args:
+        profile: The loaded ``project.yaml`` mapping (optional in tests).
+        reviewers: How many reviewer sessions the fan-out runs (below 1
+            is treated as 1, as :func:`reviewer_seat_prompts` does).
+
+    Returns:
+        ``{"implementer": …, "reviewer-1": …, "verifier": …,
+        "grader": …}`` — the assembled system prompt of each seat.
+
+    Raises:
+        PromptError: As the assemblers it calls.
+    """
+    return {
+        "implementer": assemble_implementer_prompt(profile),
+        **{f"reviewer-{number}": text for number, text in enumerate(
+            reviewer_seat_prompts(profile, reviewers), start=1)},
+        "verifier": assemble_verifier_prompt(profile),
+        "grader": assemble_grader_prompt(profile),
+    }
 
 
 def prompt_versions(profile: dict | None = None, *, reviewers: int = 2) -> dict[str, str]:

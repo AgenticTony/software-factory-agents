@@ -636,6 +636,18 @@ paths:
     # record before enforce mode runs.
     - "tests/test_f128.py"
     - "tests/_support/f128.py"
+    # F-132: the prompt-eval tests judge what lets a seat prompt change —
+    # the audit's cited lines against the file at its hash, the verdict
+    # rule over a compare's numbers (recall and dollars, each against its
+    # spread; one repeat accepts nothing), a record's report ids and
+    # content hashes, the cache layout of every assembled seat prompt,
+    # and the cheap-first bench's accounting (every attempt counted
+    # once, the failed cheap attempt included). The support module builds
+    # the scripted reports, the metered seats and the three-item bench
+    # world those verdicts rest on. Same precedent, protected from the
+    # day they exist.
+    - "tests/test_f132.py"
+    - "tests/_support/f132.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 
