@@ -1366,7 +1366,7 @@ def test_ac_4(tmp_path: Path, monkeypatch):
         #     for that session never reuses it ------------------------------
         victim = gateway_for("same")
         victim.start()
-        stale_inode = victim.socket.stat().st_ino
+        stale_file = _file_of(victim.socket)
         old_placeholder = victim.placeholder
         os.kill(victim.pid, signal.SIGKILL)
         _until(lambda: victim.dead(), 20.0, "the killed gateway's exit")
@@ -1379,7 +1379,7 @@ def test_ac_4(tmp_path: Path, monkeypatch):
         successor = gateway_for("same")
         try:
             successor.start()           # never reused: cleared, bound fresh
-            assert successor.socket.stat().st_ino != stale_inode
+            assert _file_of(successor.socket) != stale_file
             assert successor.placeholder != old_placeholder
             _refused(_posted(successor,
                              authorization=f"Bearer {old_placeholder}"),
@@ -2099,6 +2099,112 @@ def test_fanout_refuses_bedrock_at_its_own_seam(tmp_path: Path, monkeypatch):
     assert "bedrock" in str(refused.value)
     assert launched == []                      # nothing reached a launch
     assert not list(kw["factory_root"].glob("sandbox/*-gateway/state.json"))
+
+
+def _file_of(path: Path) -> "tuple[int, int, int]":
+    """A socket file's identity, counted here and not by the gateway:
+    device, inode number and the inode's change time in nanoseconds."""
+    status = path.stat()
+    return (status.st_dev, status.st_ino, status.st_ctime_ns)
+
+
+def test_closing_a_dead_gateway_never_removes_a_file_it_did_not_bind(
+        tmp_path: Path, monkeypatch):
+    """A gateway that was hard-killed leaves its socket file; its close()
+    removes that file and nothing else. "Ours" was decided by the inode
+    number alone. On ext4 a freed inode number goes to the very next
+    file: in the one sequence that matters — a gateway hard-killed, its
+    file cleared, a successor binding on the same path — the successor's
+    LIVE socket carried the dead one's old number, and closing the dead
+    one unlinked it (CI on #240; macOS never reuses a number that fast,
+    so no gate here showed it).
+
+    One rule: a path something accepts connections on is never unlinked,
+    whatever the numbers say. The other: with nothing listening, a file
+    is ours only when its whole identity — device, inode number, change
+    time — is the one recorded at our start. The collisions are forced
+    below, each so that only ONE of the two rules can pass.
+
+    One session key, a chain: each gateway here was replaced on the same
+    path by the next, so each dead one has one close to spend against
+    the path of the gateway that replaced it."""
+    import factory.gateway as gateway_module
+
+    origin = f133.start_origin(tmp_path, monkeypatch)
+
+    def start(name: str):
+        return gateway_module.CredentialGateway(
+            kind="zai", base_url=f133.BASE_URL, credential=REAL,
+            settings_path=tmp_path / "factory" / "sandbox" / f"{name}.json",
+            factory_root=tmp_path / "factory", seat="implementer",
+            timeout_sec=120.0).start()
+
+    def kill(gateway) -> None:
+        os.kill(gateway.pid, signal.SIGKILL)
+        _until(lambda: gateway.dead(), 20.0, "the killed gateway's exit")
+        assert gateway.socket.exists()        # the stale file a hard kill leaves
+
+    def intact(successor, note: str) -> None:
+        assert successor.socket.exists(), note
+        assert not successor.dead(), note
+        assert _posted(successor, target=COUNT).status == 200, note
+
+    try:
+        # --- the control: our own file is removed, though we served ------
+        mine = start("mine")
+        assert _posted(mine, target=COUNT).status == 200
+        recorded = mine._identity
+        kill(mine)
+        # nothing touched the file's metadata after the record: serving
+        # tunnels does not move it
+        assert _file_of(mine.socket) == recorded
+        assert mine.close()["exit"] == "died" and not mine.socket.exists()
+
+        # --- the chain on one key: three dead, then the live successor --
+        first, second, third = start("same"), None, None
+        first_own = first._identity
+        kill(first)
+        second = start("same")              # cleared the first one's file
+        kill(second)
+        third = start("same")               # cleared the second one's file
+        third_own = third._identity
+        kill(third)
+        successor = start("same")           # cleared the third one's file
+        intact(successor, "the successor is up")
+        theirs = _file_of(successor.socket)
+        path = successor.socket
+
+        # 1. The collision ext4 makes by itself, forced: the first dead
+        #    gateway's recorded NUMBER made the successor's real one, its
+        #    other fields its own. The change time tells the files apart,
+        #    and a live listener owns the path besides.
+        first._identity = (first_own[0], theirs[1], first_own[2])
+        assert first.close()["exit"] == "died"
+        intact(successor, "rule: a live listener's path is never unlinked")
+
+        # 2. A clock too coarse to tell two files of one tick apart: the
+        #    second dead gateway's recorded identity equals the
+        #    successor's file's WHOLE identity. Nothing in the numbers
+        #    says "not ours"; only the listener does.
+        second._identity = theirs
+        assert second.close()["exit"] == "died"
+        intact(successor, "rule: a live listener's path is never unlinked")
+
+        # 3. The successor hard-killed too: its file is stale, nothing
+        #    listens, and (forced again) it carries the number the third
+        #    dead gateway recorded. It is not that gateway's file — its
+        #    change time is the successor's — so the third one leaves it
+        #    to the successor's own close, which removes it.
+        kill(successor)
+        assert path.exists()                 # the successor's stale file
+        third._identity = (third_own[0], theirs[1], third_own[2])
+        assert third.close()["exit"] == "died"
+        assert path.exists(), (
+            "rule: with nothing listening, only our whole identity is ours")
+        assert successor.close()["exit"] == "died"
+        assert not path.exists()             # removed by its own close
+    finally:
+        origin.stop()
 
 
 def test_a_defect_inside_the_relay_fails_closed_and_is_recorded(

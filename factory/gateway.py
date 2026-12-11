@@ -264,6 +264,25 @@ def ping(path: Path, nonce: str | None = None, *,
     return answered if nonce in (None, answered) else None
 
 
+def _file_identity(path: Path) -> "tuple[int, int, int]":
+    """What tells a file from another one that reuses its inode number:
+    its device, its inode number, and the inode's change time in
+    nanoseconds. ext4 hands a freed number to the very next file; the
+    new inode's change time is its own. Sound while the filesystem's
+    clock separates the two files (ext4, tmpfs, overlayfs and APFS all
+    do); where it would not, a live listener is what protects the path.
+
+    The change time moves whenever the inode's metadata does (its mode,
+    its links, a rename onto it). Nothing may touch the socket file
+    after a gateway's start records this: the one chmod is the gateway
+    process's, right after its bind and before that record. A later
+    touch would only make the gateway leave its own stale file behind,
+    which the next start clears.
+    """
+    status = path.stat()
+    return (status.st_dev, status.st_ino, status.st_ctime_ns)
+
+
 def _accepts_connections(path: Path) -> bool:
     """Something is LISTENING on ``path``: a connect succeeds. Asked
     before a gateway may bind — whatever the listener would answer. (A
@@ -538,7 +557,8 @@ class CredentialGateway:
         self._summary: "dict[str, Any] | None" = None
         self._orphaned: "list[dict[str, Any]]" = []
         self._why_exit = ""
-        self._inode: "int | None" = None     # the socket file this one bound
+        # the socket file this one bound: device, inode number, change time
+        self._identity: "tuple[int, int, int] | None" = None
 
     @property
     def ca_cert(self) -> Path:
@@ -624,7 +644,7 @@ class CredentialGateway:
         answered = ping(self.socket, self.nonce)
         if answered is not None:
             with contextlib.suppress(OSError):
-                self._inode = self.socket.stat().st_ino
+                self._identity = _file_identity(self.socket)
         if answered is None:
             reason = (f"exit {self._proc.poll()}" if self._proc is not None
                       else "?")
@@ -722,14 +742,30 @@ class CredentialGateway:
 
     def _drop_own_socket(self) -> None:
         """A gateway that died left its socket file on disk (only a clean
-        exit removes it). The file at this path is ours — and so stale —
-        exactly when it is the one THIS gateway bound (same inode); a
-        successor on the same session key binds a new file and must keep
-        it."""
-        if self._inode is None or self._proc is None or not self.dead():
+        exit removes it); its close removes that file and nothing else.
+        A successor on the same session key binds a new file on the same
+        path and must keep it. Two rules, each covering what the other
+        cannot. (Found on CI, Ubuntu's ext4: a freed inode number goes to
+        the very next file, so closing a hard-killed gateway unlinked the
+        successor's live socket — its number was the dead one's.)
+
+        - A path something accepts connections on belongs to whoever is
+          listening there. This gateway's process is dead, so that is not
+          us, whatever the numbers say: the rule the sweep and the bind
+          already follow.
+        - With nothing listening, the file is ours exactly when its whole
+          identity equals the one recorded at our start: device, inode
+          number and the inode's change time. A reused number brings a
+          new change time with it. Numbers can still agree on a
+          filesystem whose clock is too coarse to tell two files made in
+          the same tick apart, which is what the first rule is for.
+        """
+        if self._identity is None or self._proc is None or not self.dead():
             return
         with contextlib.suppress(OSError):
-            if self.socket.stat().st_ino == self._inode:
+            if _accepts_connections(self.socket):
+                return
+            if _file_identity(self.socket) == self._identity:
                 self.socket.unlink()
 
 
