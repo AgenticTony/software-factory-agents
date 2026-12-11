@@ -672,11 +672,13 @@ def test_a_refused_request_can_finish_sending(stack):
     context = ssl.create_default_context(cafile=str(gateway.ca_cert))
     context.set_alpn_protocols(["http/1.1"])
 
-    async def refused(declared: int, send: "int | float") -> "tuple[bytes, float, str]":
+    async def refused(declared: int, send: "int | float", *,
+                      after_answer: bool = False) -> "tuple[bytes, float, str]":
         """A request the policy refuses, with ``declared`` body bytes:
         sent whole at once, or one byte every ``send`` seconds, for ever.
-        Returns what was read, the seconds until the gateway closed, and
-        how the write ended."""
+        With ``after_answer`` the body starts only once the refusal has
+        been read. Returns what was read, the seconds until the gateway
+        closed, and how the write ended."""
         loop = asyncio.get_running_loop()
         reader, kept = await asyncio.open_unix_connection(str(gateway.socket))
         kept.write(f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n".encode())
@@ -695,17 +697,30 @@ def test_a_refused_request_can_finish_sending(stack):
         await writer.drain()
         started = time.monotonic()
 
+        answered = asyncio.Event()
+
         async def read_all() -> bytes:
             data = b""
             try:
                 while chunk := await tls_reader.read(65536):
                     data += chunk
+                    answered.set()
             except (ConnectionError, ssl.SSLError, OSError):
                 pass
             return data
 
         async def send_body() -> str:
             try:
+                if after_answer:
+                    # This write is MEANT to break, and in asyncio the
+                    # reader and the writer share one transport: a failed
+                    # write sets the reader's exception too, and a reader
+                    # that has not yet taken what it received raises
+                    # instead of returning it. (At a machine load near 190
+                    # this test once read NOTHING, though the refusal was
+                    # on the wire.) So a body whose write must fail starts
+                    # only once the refusal has been read.
+                    await asyncio.wait_for(answered.wait(), 20)
                 if isinstance(send, int):
                     writer.write(b"x" * send)
                     await writer.drain()
@@ -732,15 +747,20 @@ def test_a_refused_request_can_finish_sending(stack):
     data, seconds, how = asyncio.run(refused(100_000, 1_000))
     assert how == "sent" and data.startswith(b"HTTP/1.1 403"), (how, data[:60])
     assert seconds < gateway_module._REFUSE_DRAIN_SECONDS, seconds
-    # ... and one that trickles for ever, no longer than the whole bound
-    data, seconds, how = asyncio.run(refused(3_000_000, 0.04))
+    # ... and one that trickles for ever, no longer than the whole bound.
+    # It trickles every 2 ms: fifty times inside the quiet bound, so a
+    # loaded machine's scheduling cannot be mistaken for the sender going
+    # quiet (the upper bound only says "it ended"; the lower bound is the
+    # one that says the gateway held out for the whole bound).
+    data, seconds, how = asyncio.run(refused(3_000_000, 0.002, after_answer=True))
     assert how != "sent" and data.startswith(b"HTTP/1.1 403"), (how, data[:60])
     assert gateway_module._REFUSE_DRAIN_SECONDS <= seconds < (
-        gateway_module._REFUSE_DRAIN_SECONDS + 3.0), seconds
+        gateway_module._REFUSE_DRAIN_SECONDS + 15.0), seconds
     # ... and more than the byte bound is not waited for at all
-    data, seconds, how = asyncio.run(refused(gateway_module._REFUSE_DRAIN_LIMIT + 1, 0.01))
+    data, seconds, how = asyncio.run(
+        refused(gateway_module._REFUSE_DRAIN_LIMIT + 1, 0.002, after_answer=True))
     assert how != "sent" and data.startswith(b"HTTP/1.1 403"), (how, data[:60])
-    assert seconds < gateway_module._REFUSE_DRAIN_QUIET * 20, seconds
+    assert seconds < gateway_module._REFUSE_DRAIN_SECONDS, seconds
     assert gateway.refusals() == {"other placeholder": 4}
 
 
@@ -780,6 +800,97 @@ def test_the_gateway_record_is_bounded_in_events(stack):
     assert summary["exit"] == "died", summary["exit"]
     assert summary["record_full"] is True
     assert summary["refusals"] == {"not a CONNECT": limit - 1}    # one line was "ready"
+
+
+def test_nothing_may_precede_the_tls_handshake(stack):
+    """Between a CONNECT head and the TLS handshake there is nothing: a
+    client waits for the 200 before it speaks TLS. Bytes that arrive WITH
+    the CONNECT are the peer's, before TLS — not a request (a request is
+    what arrives inside TLS) and not the handshake's. Handed on, a
+    plaintext request pipelined behind the CONNECT was relayed as though
+    it had come inside TLS, and a ClientHello sent with it was lost, so
+    the handshake hung until its timeout (review round 1, N1). Both are
+    refused at the 200, on record, with nothing tunnelled — and the
+    gateway relays normally afterwards."""
+    import factory.gateway as gateway_module  # noqa: F401  (the error types)
+
+    origin, make = stack
+    gateway = make()
+    connect = f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n".encode()
+    # a plaintext request, with everything the policy asks for, riding behind it
+    pipelined = (f"POST {MESSAGES}?beta=true HTTP/1.1\r\nhost: {HOST}\r\n"
+                 f"authorization: Bearer {gateway.placeholder}\r\n"
+                 "content-type: application/json\r\n"
+                 "content-length: 2\r\n\r\n{}").encode()
+    # a ClientHello behind it, not waiting for the 200
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = ssl.create_default_context().wrap_bio(incoming, outgoing,
+                                                   server_hostname=HOST)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()            # the ClientHello is in ``outgoing``
+    started = time.monotonic()
+    for label, payload in (("a plaintext request", connect + pipelined),
+                           ("a ClientHello", connect + outgoing.read())):
+        answered = _plain(gateway, payload)
+        assert answered.startswith(b"HTTP/1.1 403 Refused\r\n"), (label, answered[:80])
+        assert "before TLS" in answered.decode("latin1"), label
+    assert time.monotonic() - started < 5.0, "not refused at once"
+    assert origin.requests == []
+    assert gateway.refusals() == {"before TLS": 2}
+    assert _posted(gateway).status == 200           # and it still relays
+    assert len(origin.requests) == 1
+    assert gateway.refusals() == {"before TLS": 2}
+
+
+def test_a_connect_with_no_header_lines_is_answered_at_once(stack):
+    """A request may have no header lines at all: the request line and the
+    blank line. That blank line IS the whole header block and is taken as
+    one, at once. (The line reader consumes the request line's CRLF with
+    it, so a reader waiting for a CRLFCRLF after it could only wait: the
+    peer was held for the whole CONNECT timeout and then refused as
+    unreadable — and to another authority it never reached the check that
+    names the reason. Review round 1, N2.) The authority still decides."""
+    import asyncio
+
+    origin, make = stack
+    gateway = make()
+    context = ssl.create_default_context(cafile=str(gateway.ca_cert))
+    context.set_alpn_protocols(["http/1.1"])
+
+    async def tunnel_then_request() -> "tuple[bytes, bytes, float]":
+        loop = asyncio.get_running_loop()
+        reader, kept = await asyncio.open_unix_connection(str(gateway.socket))
+        started = time.monotonic()
+        kept.write(f"CONNECT {HOST}:443 HTTP/1.1\r\n\r\n".encode())   # no header line
+        await kept.drain()
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        answered = time.monotonic() - started
+        assert head.startswith(b"HTTP/1.1 200 "), head
+        tls_reader = asyncio.StreamReader()
+        protocol = asyncio.StreamReaderProtocol(tls_reader)
+        transport = await loop.start_tls(kept.transport, protocol, context,
+                                         server_hostname=HOST)
+        writer = asyncio.StreamWriter(transport, protocol, tls_reader, loop)
+        writer.write(f133.request_bytes(
+            "POST", MESSAGES, HOST, authorization=f"Bearer {gateway.placeholder}",
+            body=b"{}"))
+        await writer.drain()
+        data = b""
+        while chunk := await tls_reader.read(65536):
+            data += chunk
+        writer.close()
+        return head, data, answered
+
+    head, data, seconds = asyncio.run(tunnel_then_request())
+    assert seconds < 2.0, seconds            # at once: not after the CONNECT timeout
+    assert data.startswith(b"HTTP/1.1 200"), data[:80]
+    assert origin.requests[-1]["authorization"] == f"Bearer {REAL}"
+    # to another authority the same blank line arrives at once, and the
+    # authority check names the reason
+    other = _plain(gateway, "CONNECT other.invalid:443 HTTP/1.1\r\n\r\n".encode())
+    assert other.startswith(b"HTTP/1.1 403 Refused\r\n"), other[:80]
+    assert "another host" in other.decode("latin1"), other[:200]
+    assert gateway.refusals() == {"another host": 1}
 
 
 def test_gateway_records_are_host_side_and_bounded(stack):

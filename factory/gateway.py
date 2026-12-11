@@ -104,6 +104,7 @@ ANOTHER_HOST_SNI = "another host (SNI)"
 ANOTHER_PATH = "another path"
 UNSUPPORTED_REQUEST = "unsupported request"
 NOT_A_CONNECT = "not a CONNECT"
+BEFORE_TLS = "before TLS"
 PEER_REFUSED = "peer refused"
 TOO_MANY_TUNNELS = "too many tunnels"
 
@@ -1554,13 +1555,52 @@ def _read_what_came(writer: asyncio.StreamWriter) -> None:
         return                            # nothing pending, or gone
 
 
+async def _connect_headers(conn: _Conn) -> "list[bytes]":
+    """The header lines of a CONNECT whose request line the line reader
+    has already taken, up to the blank line that ends them.
+
+    A blank line at once is an EMPTY header block — legal, and it must
+    not wait: the line reader consumed the request line's CRLF with the
+    line, so after ``CONNECT h:443 HTTP/1.1\r\n\r\n`` the blank line is
+    all there is. A reader waiting for a CRLFCRLF here could only wait
+    out the CONNECT timeout, and then refuse the request as unreadable
+    (review round 1, N2).
+
+    Raises:
+        _BadHead: EOF, a timeout, or more than one head's worth of lines.
+    """
+    lines: "list[bytes]" = []
+    size = 0
+    while True:
+        line = await conn.take_line(_CONNECT_TIMEOUT)
+        size += len(line)
+        if size > _HEAD_LIMIT:
+            raise _BadHead("too large")
+        if line in (b"\r\n", b"\n"):
+            return lines
+        lines.append(line)
+
+
+def _connect_head(lines: "list[bytes]") -> bytes:
+    """A CONNECT's header block (:func:`_connect_headers`) in the shape
+    :func:`_parse_head` reads: the same rules for header lines as inside
+    TLS, applied to the block alone. A placeholder stands in for the
+    request line — the real one is the authority check's to judge, and
+    is judged by nothing here (a stray byte in it must reach that check,
+    which names the reason). The last CRLF pair goes; a header line that
+    ended in a bare LF keeps it, and is refused with it."""
+    head = b"CONNECT\r\n" + b"".join(lines)
+    return head[:-2] if head.endswith(b"\r\n") else head
+
+
 async def _requests(gateway: _Gateway, reader: asyncio.StreamReader,
-                    writer: asyncio.StreamWriter, first: bytes) -> None:
+                    writer: asyncio.StreamWriter) -> None:
     """The HTTP/1.1 requests inside one TLS connection, one at a time.
-    Nothing after a refusal is parsed; its body is read and thrown away
-    (:func:`_drain_request`) so the session reads the refusal."""
+    Nothing precedes them: the first byte of this stream is TLS, so
+    nothing is handed in (:func:`_handle`). Nothing after a refusal is
+    parsed; its body is read and thrown away (:func:`_drain_request`) so
+    the session reads the refusal."""
     conn = _Conn(reader)
-    conn.buf += first
     leg: "dict[str, Any]" = {}
     while True:
         try:
@@ -1619,10 +1659,11 @@ async def _handle(gateway: _Gateway, reader: asyncio.StreamReader,
             await writer.drain()
             return
         try:
-            # its headers: read to the blank line, and refused unread when
-            # they are not lines (recorded: a closed connection alone
-            # would leave no trace of why)
-            _, _ = _parse_head(await conn.head(_CONNECT_TIMEOUT))
+            # its header lines, to the blank line: refused unread when they
+            # are not lines (recorded: a closed connection alone would
+            # leave no trace of why). The request line itself is not
+            # theirs to judge: the authority check below is.
+            _, _ = _parse_head(_connect_head(await _connect_headers(conn)))
         except _BadHead as exc:
             gateway.refuse(UNSUPPORTED_REQUEST, f"unreadable CONNECT ({exc})")
             return
@@ -1633,6 +1674,20 @@ async def _handle(gateway: _Gateway, reader: asyncio.StreamReader,
             await writer.drain()
             return          # before any TLS: no certificate is served for it
         gateway.recorder.connect(gateway.host)
+        if conn.buf:
+            # Nothing may precede the TLS handshake: a client waits for the
+            # 200 before it speaks TLS. Bytes that came with the CONNECT are
+            # the peer's, BEFORE TLS — not a request (a request is what
+            # arrives inside TLS) and not the handshake's. Handed on, a
+            # plaintext request pipelined behind the CONNECT was relayed as
+            # though it had come inside TLS, and a ClientHello sent with it
+            # was lost, so the handshake hung to its timeout (review round
+            # 1, N1). Refused here, on record, with nothing tunnelled.
+            came = f"{len(conn.buf)} byte(s) came with the CONNECT head"
+            gateway.refuse(BEFORE_TLS, came)
+            writer.write(_refusal(BEFORE_TLS, came))
+            await writer.drain()
+            return
         writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         await writer.drain()
         loop = asyncio.get_running_loop()
@@ -1647,7 +1702,7 @@ async def _handle(gateway: _Gateway, reader: asyncio.StreamReader,
             return
         tls_writer = asyncio.StreamWriter(transport, tls_protocol,
                                           tls_reader, loop)
-        await _requests(gateway, tls_reader, tls_writer, bytes(conn.buf))
+        await _requests(gateway, tls_reader, tls_writer)
     except (ConnectionError, asyncio.IncompleteReadError, ssl.SSLError,
             OSError, _BadHead, ValueError, IndexError):
         pass            # the peer went away, or the handshake it failed
