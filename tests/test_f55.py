@@ -1752,17 +1752,53 @@ def test_the_package_stays_below_the_orchestrator():
     assert found == [binds("", "CAP")], found
 
 
+#: The import check's own line, pinned (2026-12-11). At the base ``N`` and
+#: ``CAP`` lived in orchestrator.py; both live in a pipeline module now, and
+#: the orchestrator still imports them for the readers it kept. The planted
+#: test file takes each from the orchestrator — the function under another
+#: name — and the function from its home, which is no violation.
+PLANTED_IMPORT_WORLD = {
+    "factory.pipeline_planted": "def N():\n    return 1\n\nCAP = 3\n",
+    "factory.planted_holder": "from factory.pipeline_planted import N, CAP\n",
+}
+PLANTED_IMPORT_TESTS = {
+    "tests/_planted_imports_test.py":
+        "from factory.planted_holder import N as _N\n"
+        "from factory.planted_holder import CAP\n"
+        "from factory.pipeline_planted import N\n",
+}
+PLANTED_IMPORT_LINES = [
+    "tests/_planted_imports_test.py:1: imports `N` as `_N` from factory.planted_holder; "
+    "it is defined in factory.pipeline_planted",
+    "tests/_planted_imports_test.py:2: imports `CAP` from factory.planted_holder; "
+    "it is defined in factory.pipeline_planted",
+]
+
+
 def test_moved_names_are_imported_from_their_new_home():
     """AC-6, the part that is green from the first move on: no import under
-    ``factory/`` or ``tests/`` binds a name that has moved from a module
-    other than the one that defines it now. (The base's own twenty such
-    imports are ``test_ac_6``'s to clear, slice by slice.)"""
-    moved_names = set(f55.moved())
-    assert moved_names, "no function has moved yet: nothing to judge"
+    ``factory/`` or ``tests/`` binds a MOVED NAME from a module other than
+    the one that defines it now — a function, a class or a constant
+    (:func:`moved_bindings`), under the name it moved as or under one the
+    import gave it. (The base's own twenty such imports are ``test_ac_6``'s
+    to clear, slice by slice.)
+
+    Corrected 2026-12-11, building the registry move: the test kept
+    functions only, matched by the name the import BOUND, so a moved
+    constant imported from its old home, or a moved function imported
+    under an alias, passed it while the check itself named both. The
+    check's line is pinned here too, on a planted world: it is what the
+    first half matches on, and a line that named the BOUND name again
+    would reopen both without turning this test."""
+    moved_names = set(f55.moved_bindings())
+    assert moved_names, "nothing has moved yet: nothing to judge"
+    imported = re.compile(r"imports `([^`]+)`(?: as `[^`]+`)? from")
     offenders = [line for line in f55.import_violations()
-                 if re.search(r"imports `([^`]+)` from", line)
-                 and re.search(r"imports `([^`]+)` from", line).group(1) in moved_names]
+                 if (name := imported.search(line)) and name.group(1) in moved_names]
     assert not offenders, "\n".join(offenders)
+    # The line itself, exactly: the name as defined, the name the import gave
+    # it when it gave it another, the module read through, the one defining it.
+    assert f55.import_violations(PLANTED_IMPORT_TESTS, PLANTED_IMPORT_WORLD) == PLANTED_IMPORT_LINES
 
 
 #: Review, round 1 (A1). At the base ``N`` lived in orchestrator.py; it

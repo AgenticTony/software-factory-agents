@@ -2053,39 +2053,64 @@ def _walk_imports(tree: ast.AST):
                 yield node.lineno, alias.asname or alias.name, origin, alias.name
 
 
-def defining_module(name: str) -> str | None:
+def _defining_module(name: str, world: _World) -> str | None:
     """The factory module that DEFINES ``name`` (a def, a class or an
-    assignment of its own — not an import of it), when exactly one does."""
+    assignment of its own — not an import of it) in ``world``, when
+    exactly one does."""
     homes = set()
-    world = _shared_world()
-    for dotted in sorted(world.factory_modules()):
+    for dotted in sorted(set(world.factory_modules()) | set(world._planted_modules)):
         surface = world.surface(dotted)
         if name in surface.bound and name not in surface.imports:
             homes.add(dotted)
     return homes.pop() if len(homes) == 1 else None
 
 
-def import_violations() -> list:
+def defining_module(name: str) -> str | None:
+    """The factory module that DEFINES ``name`` (a def, a class or an
+    assignment of its own — not an import of it), when exactly one does."""
+    return _defining_module(name, _shared_world())
+
+
+def import_violations(planted_tests: dict | None = None,
+                      planted_modules: dict | None = None) -> list:
     """Every import under ``factory/`` and ``tests/`` that binds a name
     from a module other than the one defining it (module-level and
     function-local alike). A name defined in no single module (a
-    submodule, or a name two modules each define) is not judged here."""
+    submodule, or a name two modules each define) is not judged here.
+    Each line names the name as it is defined — under the name the import
+    gave it, when it gave it another (``from x import N as _N``: "imports
+    `N` as `_N`") — so a reader can match on the name itself.
+
+    ``planted_tests`` (repo-relative path -> source) and ``planted_modules``
+    (dotted name -> source) add files that do not exist, so a test can pin
+    what the check says of one import without putting it on disk. A
+    planted world judges what it planted: the files on disk are the same
+    in every world, and are the unplanted run's to judge."""
     problems = []
-    sources = [(path.relative_to(REPO).as_posix(), path.read_text(encoding="utf-8"))
-               for root in ("factory", "tests") for path in sorted((REPO / root).rglob("*.py"))]
+    planted = bool(planted_tests or planted_modules)
+    world = _World(planted_tests, planted_modules) if planted else _shared_world()
+    modules = set(world.factory_modules()) | set(world._planted_modules)
+    if planted:
+        sources = sorted((planted_tests or {}).items())
+        sources += [(_module_path(world, dotted), source)
+                    for dotted, source in sorted((planted_modules or {}).items())]
+    else:
+        sources = [(path.relative_to(REPO).as_posix(), path.read_text(encoding="utf-8"))
+                   for root in ("factory", "tests") for path in sorted((REPO / root).rglob("*.py"))]
     definers: dict = {}
     for rel, source in sources:
         for line, bound, origin, imported in _walk_imports(ast.parse(source)):
             if origin is None or origin.split(".")[0] != FACTORY:
                 continue
-            if origin in _shared_world().factory_modules():
+            if origin in modules:
                 continue  # the submodule itself
             holder, _, name = origin.rpartition(".")
             if name not in definers:
-                definers[name] = defining_module(name)
+                definers[name] = _defining_module(name, world)
             home = definers[name]
             if home is not None and home != holder:
-                problems.append(f"{rel}:{line}: imports `{bound}` from {holder}; "
+                renamed = f" as `{bound}`" if bound != name else ""
+                problems.append(f"{rel}:{line}: imports `{name}`{renamed} from {holder}; "
                                 f"it is defined in {home}")
     return sorted(set(problems))
 
