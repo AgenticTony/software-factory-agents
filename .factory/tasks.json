@@ -9438,7 +9438,7 @@
         },
         {
           "id": "AC-2",
-          "text": "A host-side gateway, outside every session's sandbox, is the only way to the provider, and it is narrow. srt routes the session's spec egress host(s) through the gateway's unix socket (srt `network.mitmProxy`); no loopback port is opened to sessions (`allowLocalBinding` stays off, asserted from the generated settings). The gateway swaps in the real credential (read from the keychain as today) only for a live session's own placeholder, to that session's own endpoint host, on the provider API paths the pinned CLI uses; it refuses and records, forwarding nothing, a missing or other placeholder, an ended session's placeholder, a placeholder replayed from another session, another host and another path. The real credential never appears in a response the session sees, a record, a trace or a log.",
+          "text": "A host-side gateway, outside every session's sandbox, is the only way to an authenticated provider request, and it is narrow. srt routes the session's spec egress host(s) through the gateway's unix socket (srt `network.mitmProxy`); no loopback port is opened to sessions (`allowLocalBinding` stays off, asserted from the generated settings). The gateway swaps in the real credential (read from the keychain as today) only for a live session's own placeholder, to that session's own endpoint host, on the provider API paths the pinned CLI uses; it refuses and records, forwarding nothing, a missing or other placeholder, an ended session's placeholder, a placeholder replayed from another session, another host and another path. The real credential never appears in a response the session sees, a record, a trace or a log. An unauthenticated connection a session opens to its own provider host through srt's SOCKS5 proxy, which does not honour `mitmProxy` and cannot be turned off in the pinned srt, carries no credential; it is recorded as a residual in the BOOTSTRAP entry, not refused.",
           "check": {
             "type": "test",
             "ref": "tests/test_f133.py::test_ac_2"
@@ -9484,11 +9484,15 @@
           "factory/sandbox.py",
           "factory/provider.py",
           "factory/importer.py",
+          "pyproject.toml",
           "factory/data/schema/project.schema.json",
           "tests/test_f133.py",
           "tests/_support/f133.py",
           "tests/test_f05.py",
           "tests/test_f59.py",
+          "tests/test_f31.py",
+          "tests/test_f67.py",
+          "tests/conftest.py",
           ".factory/tasks.json",
           ".factory/project.yaml",
           ".factory/BOOTSTRAP.md",
