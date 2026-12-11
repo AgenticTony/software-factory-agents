@@ -24,6 +24,7 @@ import signal
 import ssl
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -1561,6 +1562,87 @@ def test_choke_point_refuses_a_real_credential(tmp_path: Path, monkeypatch):
     # a value the resolver never returned is not the guard's business
     env = sandbox_module.sandbox_env(run_dir, extra={"LANG": "C"})
     assert env["LANG"] == "C"
+
+
+
+def test_the_credential_registry_is_emptied_before_every_test(tmp_path: Path):
+    """What one test resolved must not refuse another test's sandbox env.
+
+    The resolver remembers every credential it returns, by digest (so the
+    registry holds no secret), and the sandbox's env boundary refuses that
+    value wherever a caller puts it under a session name. The registry
+    lives as long as the process: right for one factory run, and wrong for
+    a test worker, where every test in it shares one process. A token one
+    test resolved would refuse the same characters in a later test, by
+    order alone. Found on this work order's own suite: a real
+    ``sandbox_env`` call in ``tests/test_f06.py`` carrying "t" is refused
+    once the resolver call in ``tests/test_f84.py`` has run before it in
+    the same worker (it does not fail today only because xdist hands tests
+    out in collection order and the two sort the safe way). So the suite's
+    own conftest empties the registry before every test.
+
+    This runs the REAL harness to prove that, not a copy of the rule: a
+    child pytest, xdist off so its two tests run in that order in one
+    process, on a two-test file written here. The first feeds the resolver
+    a value minted for this run; the second builds a real sandbox env
+    carrying it. Nothing stands between them but the harness.
+
+    The child loads the repo's own ``tests/conftest.py`` as a plugin, with
+    ``PYTHONPATH=<repo>/tests:<repo>`` and ``-p conftest`` — not
+    ``--rootdir`` or ``--confcutdir``: pytest takes a conftest only from
+    the test file's own ancestor directories, and a file in a tmp dir has
+    none of the repo's. The child prints the conftest pytest resolved, and that is
+    pinned to the repo's file here: a load that quietly found nothing
+    could not read as a pass."""
+    import secrets
+
+    value = "f133-order-" + secrets.token_hex(12)
+    pair = tmp_path / "test_pair.py"
+    pair.write_text(textwrap.dedent(f'''
+        from pathlib import Path
+
+        import factory.provider as provider
+        from factory.sandbox import sandbox_env
+
+        VALUE = {value!r}
+
+
+        def test_a_feed(monkeypatch):
+            monkeypatch.setattr(provider, "_keychain_token",
+                                lambda service: VALUE
+                                if service == "factory-zai" else None)
+            assert provider.provider_token("zai") == VALUE
+
+
+        def test_b_put(tmp_path: Path, request):
+            plugin = request.config.pluginmanager.get_plugin("conftest")
+            assert plugin is not None, "the repo's conftest is not loaded"
+            print("CONFTEST", Path(plugin.__file__).resolve())
+            child = sandbox_env(tmp_path, extra={{
+                "PYTHONPATH": "/evil", "ANTHROPIC_AUTH_TOKEN": VALUE}})
+            assert child["ANTHROPIC_AUTH_TOKEN"] == VALUE
+    '''))
+    # the plain console script beside this interpreter, never
+    # `python -m pytest` (which puts the cwd on the import path)
+    pytest_binary = Path(sys.executable).parent / "pytest"
+    assert pytest_binary.exists(), pytest_binary
+    kept = {name: setting for name, setting in os.environ.items()
+            if not name.startswith(("ANTHROPIC_", "PYTEST_"))
+            and name != "API_TIMEOUT_MS"}
+    # the repo stands on the child's path too: its ``factory`` is then the
+    # repo under test whatever editable install the child inherits (the
+    # conftest's own remedy — it refuses another checkout's at startup)
+    kept["PYTHONPATH"] = os.pathsep.join((str(REPO / "tests"), str(REPO)))
+    child = subprocess.run(
+        [str(pytest_binary), "-p", "conftest", "-p", "no:xdist",
+         "-p", "no:cacheprovider", "-q", "-s", str(pair)],
+        cwd=tmp_path, env=kept, capture_output=True, text=True, timeout=180)
+    output = child.stdout + child.stderr
+    assert re.search(r"^2 passed in [\d.]+s", output, re.M), output[-900:]
+    # with `-q -s` a progress dot and the print share one line
+    printed = re.findall(r"CONFTEST (\S+)", output)
+    assert printed, output[-600:]
+    assert Path(printed[-1]) == (REPO / "tests" / "conftest.py").resolve(), printed
 
 
 def test_site_level_a_seat_env_with_the_credential_cannot_reach_the_sandbox(
