@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-09T07:20:15Z",
+  "updated_at": "2026-12-11T07:47:34Z",
   "tasks": [
     {
       "id": "F-00",
@@ -9412,7 +9412,7 @@
       "source": "BUILD-ORDER.md#f-133--the-sandbox-never-holds-a-real-provider-credential",
       "kind": "build",
       "priority": "P2",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-05",
         "F-59",
@@ -9501,7 +9501,10 @@
           "DESIGN-LOCAL-FACTORY.md",
           "README.md"
         ]
-      }
+      },
+      "acceptance_hash": "19740ec248d58e0b1590ac5d24983caba8c78fdbbde6cd3626d1da646e9a1aee",
+      "approved_at": "2026-12-11T07:47:34Z",
+      "approved_by": "Anthony"
     }
   ]
 }
