@@ -40,8 +40,10 @@ import time
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Sequence, cast
+from typing import Any, Callable, Sequence, cast
 from urllib.parse import urlsplit
+
+from factory.provider import is_real_credential
 
 SRT_PIN = "0.0.79"
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -61,7 +63,9 @@ _FORBIDDEN_ENV_PREFIXES = ("GH_", "GITHUB_")
 #   session by inheritance (a real Anthropic key reaching a Z.ai seat,
 #   exec-capable git config arriving unasked).
 # * SESSION_* — allowed ONLY from the caller's explicit ``env=``: the model
-#   seat (base URL, the one secret the sandbox holds, API timeout) and the
+#   seat (base URL, the API timeout, and — since F-133 — a per-session
+#   PLACEHOLDER under the credential's name: no real provider credential
+#   is allowed in any sandbox, see _refuse_real_credential) and the
 #   git identity (the sandbox can't read ~/.gitconfig).
 #   GIT_CONFIG_* is not on any list — env-injected git config is
 #   exec-capable; `git -c` on the command line is the controlled route.
@@ -95,6 +99,11 @@ SESSION_ENV_ALLOWLIST = frozenset(
         "CLAUDE_CODE_USE_BEDROCK",
         "AWS_BEARER_TOKEN_BEDROCK",
         "AWS_REGION",
+        # F-133: the path of the session's OWN credential-gateway
+        # certificate (public key material only) — how the pinned CLI
+        # trusts the gateway that terminates its TLS to the provider.
+        # A path, never a credential.
+        "NODE_EXTRA_CA_CERTS",
     }
 )
 SESSION_ENV_PREFIXES = ("LC_",)
@@ -534,14 +543,43 @@ def _verified_srt(binary: str, fingerprint: tuple[int, int]) -> str:
     return version
 
 
+def _refuse_real_credential(name: str, value: str) -> None:
+    """F-133: a real provider credential never enters a sandbox env.
+
+    The ONE boundary every sandboxed process crosses (sessions, the
+    gates, the probe): :func:`sandbox_env`. Since F-133 the credential
+    gateway holds the real value — outside every sandbox — and a
+    session's env carries a per-session placeholder, so a value the
+    resolver (:func:`factory.provider.provider_token`) returned has no
+    business on this side. A caller that builds a seat env with it is
+    bypassing the gateway, and that fails here, loudly, before anything
+    is spawned.
+
+    Raises:
+        SandboxError: ``value`` is a credential this process's resolver
+            returned. Judged by digest: the registry holds no secret.
+    """
+    if is_real_credential(value):
+        raise SandboxError(
+            f"refusing to put a real provider credential into a sandbox "
+            f"environment ({name}): since F-133 the credential gateway "
+            "holds it (factory.gateway) and a session's environment "
+            "carries only its per-session placeholder. A caller that "
+            "builds a seat environment with provider_token()'s value "
+            "bypasses the gateway; sessions start through "
+            "factory.session.run_session_sandboxed."
+        )
+
+
 def scrub_env(env: dict[str, str], forbidden: tuple[str, ...] = ()) -> dict[str, str]:
     """Drop GitHub credentials and caller-named secrets from ``env``.
 
     Removes the structural GitHub token names, every ``GH_*``/``GITHUB_*``
     variable, and the names in ``forbidden`` (keychain-derived variables —
-    the orchestrator knows which those are; the sandbox doesn't). The Z.ai
-    model token is not on any of those lists: it is the one secret the
-    sandbox is allowed to hold (DESIGN D3, rule of two).
+    the orchestrator knows which those are; the sandbox doesn't). A real
+    provider credential is on none of those lists either — F-133 keeps it
+    out by construction: :func:`sandbox_env` refuses one outright, and a
+    session's env carries only its placeholder (DESIGN D3).
     """
     forbidden_upper = {name.upper() for name in forbidden}
     scrubbed: dict[str, str] = {}
@@ -665,6 +703,7 @@ def sandbox_env(
     if extra:
         for key, value in extra.items():
             if key in SESSION_ENV_ALLOWLIST or key.startswith(SESSION_ENV_PREFIXES):
+                _refuse_real_credential(key, value)
                 env[key] = value
     if venv is not None:
         env["PATH"] = f"{Path(venv) / 'bin'}:{env.get('PATH', '')}"
@@ -1124,6 +1163,7 @@ def build_settings(
     local_binding: bool = False,
     deny_read: "Sequence[Path]" = (),
     drop_network_allowlist: bool = False,
+    mitm_socket: "Path | None" = None,
 ) -> dict:
     """Build the srt settings dict for one run from the project profile.
 
@@ -1209,6 +1249,15 @@ def build_settings(
             The gate runner's settings (L0/L1, setup, the re-validation
             clone) and the F-73 setup NEVER drop it: their installs ARE
             the lock. Default False keeps every existing caller's shape.
+        mitm_socket: F-133 — session seats only: the credential gateway's
+            unix socket. Given, ``network.mitmProxy`` routes EXACTLY the
+            resolver's inference hosts (``model_endpoint`` — the same
+            list ``allowedDomains`` begins with, computed once, so the
+            two cannot drift) to it and nothing else. It must be exact:
+            srt's ``mitmProxy`` fails OPEN, dialling a host that matches
+            none of its patterns direct. Session seats also keep
+            ``local_binding`` off: the gateway is reached through srt's
+            proxy, never through a loopback port.
 
     Returns:
         A settings dict accepted by ``srt --settings``.
@@ -1329,6 +1378,11 @@ def build_settings(
         key=str,
     )
     network: dict = {"allowedDomains": allowed_domains, "deniedDomains": []}
+    if mitm_socket is not None:
+        network["mitmProxy"] = {
+            "socketPath": str(mitm_socket),
+            "domains": list(allowed_domains[:len(endpoints)]),
+        }
     if local_binding and (profile.get("sandbox") or {}).get("allow_local_binding"):
         # Two hands on one switch (review decision on #76): the profile
         # opts in AND the caller explicitly asks — only the gate runner's
@@ -1569,6 +1623,8 @@ def run_sandboxed(
     scratch: "tuple[Path, Path] | None" = None,
     toolchain: "Sequence[Path] | None" = None,
     on_stdout_line=None,
+    pre_launch: "Callable[[], Any] | None" = None,
+    abort_when: "Callable[[], bool] | None" = None,
 ) -> subprocess.CompletedProcess:
     """Run ``cmd`` under srt confined to ``run_dir``.
 
@@ -1608,10 +1664,14 @@ def run_sandboxed(
             survive (killing by pid namespace is srt's side, via bwrap's
             ``--die-with-parent``): the orchestrator stops waiting for it,
             and it loses *network* because srt's filtering proxy died — but
-            it keeps the model token in its memory and environment for as
-            long as it lives; deleting the run dir revokes nothing. Treat
-            escaped processes as a prompt for the owner to rotate the seat
-            token if abuse is suspected. F-47: the force-close is reported
+            it keeps its environment for as long as it lives; deleting the
+            run dir revokes nothing. Since F-133 a session's environment
+            holds only that session's placeholder, which died with its
+            credential gateway: an escaped SESSION keeps nothing live.
+            A caller that ran a real credential in ``env=`` on purpose
+            (none in this package does — :func:`sandbox_env` refuses it)
+            would still treat an escapee as a prompt to rotate it. F-47:
+            the force-close is reported
             as ``force_closed_pipes`` (the names of the pipes still open
             at the drain deadline; empty when none) on the returned
             CompletedProcess AND on a raised TimeoutExpired; callers that
@@ -1624,6 +1684,18 @@ def run_sandboxed(
             — before the child exits (F-30's live event transport; the
             captured output is unchanged). Exceptions from the callback are
             suppressed: transport observes, it never steers.
+        pre_launch: F-133 — called with no arguments once the trust and
+            pin checks passed and immediately before srt is spawned:
+            something that must be RUNNING before the confined command
+            starts (the session's credential gateway). What it raises
+            propagates, and nothing is launched. It runs inside this
+            trusted launch path on purpose: a test or a caller that
+            replaces the sandboxed run never starts one, and a session
+            that skipped it has no way to its provider.
+        abort_when: F-133 — polled while the leader runs; the moment it
+            returns true the whole group is SIGKILLed exactly as at the
+            wall clock, and :class:`SandboxAborted` is raised. The
+            session runner passes its credential gateway's "has died".
 
     Returns:
         The completed process (text mode, output captured).
@@ -1631,6 +1703,8 @@ def run_sandboxed(
     Raises:
         SandboxError: srt is missing or not at the pinned version — checked
             before the child is spawned.
+        SandboxAborted: ``abort_when`` turned true; the process group is
+            dead by the time it propagates.
         subprocess.TimeoutExpired: the wall clock ran out; the process group
             is dead (or force-detached) by the time it propagates.
     """
@@ -1670,8 +1744,10 @@ def run_sandboxed(
     # ``PATH=<venv>/bin:$PATH VIRTUAL_ENV=<venv>`` — the venv reaches
     # the command, never the launcher. HOME/CLAUDE_CODE_TMPDIR/
     # GIT_TEMPLATE_DIR (run-dir scratch paths the command needs) and
-    # the seat token stay in the env: env is not an exec-resolution
-    # vector, and the token must NEVER move to argv (visible in ps).
+    # the seat's placeholder stay in the env: env is not an
+    # exec-resolution vector, and a secret must NEVER move to argv
+    # (visible in ps). (F-133: the real credential never enters this
+    # env — it travels to the gateway on a pipe.)
     # On macOS srt resolves its own helpers (``bash`` via ``which``,
     # ``env``, the log monitor) through this PATH — stripped of run-dir
     # entries, a planted ``.venv/bin/bash`` cannot stand in for them;
@@ -1690,6 +1766,8 @@ def run_sandboxed(
             f"PATH={shlex.quote(str(Path(venv) / 'bin'))}:$PATH"
         )
         prefix.append(f"VIRTUAL_ENV={shlex.quote(str(venv))}")
+    if pre_launch is not None:
+        pre_launch()
     command = " ".join(prefix) + " " + shlex.join(cmd)
     # srt runs the command through a shell itself; `-c` takes one command
     # string verbatim ("no escaping applied"), so shlex.join carries our
@@ -1717,6 +1795,7 @@ def run_sandboxed(
     for fd in streams.values():
         os.set_blocking(fd, False)
     timed_out = False
+    aborted = False
     deadline = None if timeout is None else time.monotonic() + timeout
     # F-30: complete stdout lines are handed to the caller as they arrive.
     # A partial line waits for its newline; a UTF-8 character split across
@@ -1728,6 +1807,9 @@ def run_sandboxed(
     # that exits while a background child still holds the pipes is noticed
     # within 0.5s and the stragglers are killed instead of stalling us.
     while proc.poll() is None:
+        if abort_when is not None and abort_when():
+            aborted = True
+            break
         if deadline is not None and time.monotonic() >= deadline:
             timed_out = True
             break
@@ -1780,6 +1862,11 @@ def run_sandboxed(
         )
         exc.force_closed_pipes = force_closed
         raise exc
+    if aborted:
+        raise SandboxAborted(
+            "the sandboxed command was aborted by its caller: the whole "
+            "process group was killed and nothing of its result is usable",
+            output=out, stderr=err, force_closed_pipes=force_closed)
     completed = _ForcedCloseCompletedProcess(proc.args, proc.returncode, out, err)
     completed.force_closed_pipes = force_closed
     return completed
@@ -1800,6 +1887,30 @@ def escapee_event(label: str, force_closed: "Sequence[str]", *,
         "streams": list(force_closed),
         "timed_out": bool(timed_out),
     }
+
+
+class SandboxAborted(SandboxError):
+    """The caller ended the run early: ``abort_when`` turned true, the
+    whole process group was SIGKILLed (as at the wall clock) and nothing
+    of the command's result is usable.
+
+    F-133: a session whose credential gateway died mid-session ends here.
+    The output read so far rides along — it is the session's, scrubbed
+    by the caller like any other stream.
+
+    Attributes:
+        output: stdout read before the kill.
+        stderr: stderr read before the kill.
+        force_closed_pipes: The pipes still open at the drain deadline
+            (:func:`escapee_event`'s fact), as on a timeout.
+    """
+
+    def __init__(self, message: str, *, output: str = "", stderr: str = "",
+                 force_closed_pipes: "Sequence[str]" = ()) -> None:
+        super().__init__(message)
+        self.output = output
+        self.stderr = stderr
+        self.force_closed_pipes = tuple(force_closed_pipes)
 
 
 class _ForcedCloseTimeoutExpired(subprocess.TimeoutExpired):

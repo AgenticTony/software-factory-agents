@@ -44,6 +44,7 @@ checklist.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from dataclasses import dataclass
@@ -59,7 +60,9 @@ __all__ = [
     "anthropic_family_env",
     "bedrock_env",
     "bedrock_runtime_host",
+    "gateway_refusal",
     "is_model_host",
+    "is_real_credential",
     "keychain_service",
     "model_host_owner",
     "provider_token",
@@ -262,7 +265,13 @@ class ProviderSpec:
 
     def env(self, credential: str, timeout_ms: int) -> dict[str, str]:
         """The literal session env for this provider (exactly the names
-        in ``env_keys``; asserts the builder agrees)."""
+        in ``env_keys``; asserts the builder agrees).
+
+        F-133: for a sandboxed seat ``credential`` is the session's
+        PLACEHOLDER, never the real one — the host-side credential
+        gateway (:mod:`factory.gateway`) holds the real value and swaps
+        it in on the way to the provider. The env keeps today's names;
+        only the value under ``credential_key`` is the placeholder."""
         if self.kind == "bedrock":
             built = bedrock_env(credential, self.region or "", timeout_ms)
         else:
@@ -538,12 +547,18 @@ def provider_token(kind: str, *, base_url: str | None = None) -> str | None:
 
     On the Linux CI runner neither exists and this returns None, which
     callers must treat as "no session can authenticate here".
+
+    F-133: every value returned here is remembered BY DIGEST
+    (:func:`is_real_credential`), so the sandbox's env boundary can
+    refuse to carry it into any sandbox. The digests live as long as
+    this process — one CLI invocation, one run — and are never the
+    values; the run's scrub list already holds those.
     """
     keychain = _keychain_token(keychain_service(kind))
     if keychain is not None:
-        return keychain
+        return _remembered(keychain)
     if kind == "bedrock":
-        return os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or None
+        return _remembered(os.environ.get("AWS_BEARER_TOKEN_BEDROCK"))
     if kind not in ("zai", "anthropic", "anthropic_compatible"):
         return None
     expected = {
@@ -556,7 +571,55 @@ def provider_token(kind: str, *, base_url: str | None = None) -> str | None:
         ambient_url = ANTHROPIC_BASE_URL_DEFAULT  # no URL = first-party
     if ambient_url != expected.rstrip("/"):
         return None
-    return os.environ.get("ANTHROPIC_AUTH_TOKEN") or None
+    return _remembered(os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+
+
+def gateway_refusal(kind: str) -> "str | None":
+    """Why a seat of this provider kind cannot run under the credential
+    gateway (F-133), or None when it can. The ONE message, for the
+    session seam and for the importer's pre-check (which runs before the
+    repo is cloned).
+
+    ``bedrock`` waits for F-120 (the Bedrock client-path proof): that
+    path is built and reviewed there, and until then the real token is
+    never put back into a session's env instead.
+    """
+    if kind == "bedrock":
+        return (
+            "a bedrock seat cannot run under the credential gateway yet "
+            "(F-133): the gateway does not carry Bedrock's bearer token, "
+            "and the real token is never put into a session's environment "
+            "instead. Bedrock waits for F-120, the Bedrock client-path "
+            "proof, which builds and reviews the gateway's Bedrock path "
+            "(BUILD-ORDER section F-133)."
+        )
+    return None
+
+
+#: sha256 digests — never the values — of every credential
+#: :func:`provider_token` has returned in this process.
+_REAL_CREDENTIAL_DIGESTS: "set[str]" = set()
+
+
+def _remembered(token: "str | None") -> "str | None":
+    """``token``, entered in the digest registry when it exists."""
+    if token:
+        _REAL_CREDENTIAL_DIGESTS.add(
+            hashlib.sha256(token.encode()).hexdigest())
+    return token
+
+
+def is_real_credential(value: object) -> bool:
+    """Whether ``value`` is a credential this process's resolver returned.
+
+    The sandbox's env boundary asks this before letting a caller's
+    ``extra`` into a child env (F-133): a real provider credential
+    belongs to the credential gateway, never in a sandbox. Compared by
+    digest, so the registry holds no secret to leak.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    return hashlib.sha256(value.encode()).hexdigest() in _REAL_CREDENTIAL_DIGESTS
 
 
 def run_secrets(profile: Mapping[str, Any], config) -> tuple[str, ...]:
