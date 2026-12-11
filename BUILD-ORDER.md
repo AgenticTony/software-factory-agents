@@ -1328,6 +1328,8 @@ Defence in depth for provider credentials: the factory's existing layers (egress
 
 Amended 2026-12-10 (owner), after the Stage 1 design checkpoint: the gateway terminates TLS itself with an ephemeral per-session certificate authority held in memory, so `cryptography` joins the pinned dependencies and `pyproject.toml` joins the scope. srt's SOCKS5 proxy dials direct and ignores `mitmProxy`, with no setting to turn it off, so AC-2 says the gateway is the only way to an authenticated provider request; the unauthenticated reach is a recorded residual.
 
+Amended again 2026-12-10 (owner), after the build: two protected tests outside the first path list change as direct results of those decisions, so they join the scope. `tests/test_f31.py` pins the dependency list that gains `cryptography`. `tests/test_f67.py` ran an import on a Bedrock profile, which is now refused until F-120.
+
 Acceptance: see `.factory/tasks.json` F-133 (AC-1 no real credential inside the sandbox; AC-2 the gateway is the only way out, and narrow; AC-3 fail closed before spend, Bedrock refused until F-120; AC-4 lifecycle and records; AC-5 docs and approval).
 
 ### F-13 — Onboard JobFinderOS (pilot)
