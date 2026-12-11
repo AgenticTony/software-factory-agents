@@ -99,7 +99,6 @@ from factory.config import CONFIG_FILE, FactoryConfig, in_peak_window, load_conf
 from factory.contract import contract_hash, load_profile
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
 from factory.gates import (
-    BUILTIN_REPORT_KEYS,
     CommandResult,
     GateError,
     diff_file_changes,
@@ -154,7 +153,9 @@ from factory.pipeline.accounting import (
     _turns_by_seat,
     is_quota,
 )
+from factory.pipeline.gatelayers import GATE_LAYERS, GateLayer, gate_layer_names
 from factory.pipeline.progress import _progress_best_effort
+from factory.pipeline.report import _judged_tree, _store
 from factory.prbody import PRBodyError, build_pr_body, check_pr_body, fence
 from factory.progress import ProgressLog
 from factory.prompts import (
@@ -845,7 +846,7 @@ def _decider_layer(reports: dict) -> "str | None":
     backwards, so a registered layer outranks the built-ins under it
     as the round's decider — its finding is the reason the owner
     reads. Never an earlier layer's noise."""
-    for layer in reversed(gate_layer_names()):
+    for layer in reversed(gate_layer_names(BUILTIN_LAYER_RUNS)):
         block = reports.get(layer)
         if isinstance(block, dict) and block.get("verdict") == "fail":
             return layer
@@ -1070,7 +1071,7 @@ def _numbered_findings(reports: dict, extra: list[str],
     # come from the registered sequence, in run order — a registered
     # layer's findings reach the record and the fix prompt through this
     # same loop — with "L2-delta" last as today.
-    for layer in (*gate_layer_names(), "verify", "L2-delta"):
+    for layer in (*gate_layer_names(BUILTIN_LAYER_RUNS), "verify", "L2-delta"):
         report = reports.get(layer) or {}
         for finding in report.get("findings") or []:
             where = ""
@@ -3018,7 +3019,7 @@ def _escalation_pr_body(task: dict, escalation: str, note: str, *,
     # report from a run with extra layers never reads as empty.
     content = [(n, p, d) for n, p, d in stored
                if any(d.get(layer) is not None
-                      for layer in gate_layer_names())]
+                      for layer in gate_layer_names(BUILTIN_LAYER_RUNS))]
     empty = [(n, p, d) for n, p, d in stored
              if n not in {c[0] for c in content}]
     for attempt_no, path, data in empty:
@@ -5153,7 +5154,7 @@ class _RunState:
     # F-54: the registered sequence's keys, all None — the same empties
     # the entry refusals record against (F-118), whatever is registered.
     reports: dict = field(default_factory=lambda: {
-        name: None for name in gate_layer_names()})
+        name: None for name in gate_layer_names(BUILTIN_LAYER_RUNS)})
     extra_findings: list = field(default_factory=list)
     l0: "Any" = None
     l1: "Any" = None
@@ -5787,7 +5788,7 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
     with contextlib.suppress(Exception):
         quota_stopped = None
         if all(st.reports.get(_layer) is None
-               for _layer in gate_layer_names()):
+               for _layer in gate_layer_names(BUILTIN_LAYER_RUNS)):
             quota_stopped = _stopped_entry(
                 seat=getattr(quota_record, "seat", None),
                 status=getattr(quota_record, "status", None),
@@ -5797,7 +5798,7 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
         quota_path = _store(
             st.reports_dir, st.work.run_id, st.attempt_no, st.reports, would_refuse=st.would_refuse,
             judged_tree=_judged_tree(st.work.root, st.head_sha),
-            stopped=quota_stopped)
+            stopped=quota_stopped, builtin_runs=BUILTIN_LAYER_RUNS)
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "aborted", st.records,
         quota_path,
@@ -6596,7 +6597,7 @@ def _round_reset(st: _RunState) -> None:
     # F-54: seeded from the registered sequence — same all-None shape
     # for the built-ins, and a registered layer's key starts the round
     # null exactly like L0's does.
-    st.reports = {name: None for name in gate_layer_names()}
+    st.reports = {name: None for name in gate_layer_names(BUILTIN_LAYER_RUNS)}
     st.extra_findings = []
     st.l0 = st.l1 = st.l2 = None
     st.head_sha = None
@@ -6671,7 +6672,7 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             with contextlib.suppress(Exception):
                 impl_path = _store(
                     st.reports_dir, st.work.run_id, st.attempt_no,
-                    st.reports,
+                    st.reports, builtin_runs=BUILTIN_LAYER_RUNS,
                     judged_tree=_judged_tree(st.work.root,
                                              st.head_sha),
                     stopped=_stopped_entry(
@@ -6731,7 +6732,7 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                     status=impl.status,
                     reason="requested a wider scope before any "
                            "gate ran",
-                    secrets=(*st.egress_secrets,)))
+                    secrets=(*st.egress_secrets,)), builtin_runs=BUILTIN_LAYER_RUNS)
             url, escalation, note = _keep_work(
                 ctx, st, "scope_change_needed", note)
             attempt = attempt_record(
@@ -6963,7 +6964,7 @@ def _gates_l0_escalation(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     st.path = _store(st.reports_dir, st.work.run_id,
                      st.attempt_no, st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(
-                         st.work.root, st.head_sha))
+                         st.work.root, st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
     if escalation in _GUARDED_RETRIES:
         # R2-F1 part 1: the guarded classes
         # keep no work on GitHub — the note
@@ -7057,7 +7058,7 @@ def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
         st.path = _store(st.reports_dir, st.work.run_id,
                          st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(
-                             st.work.root, st.head_sha))
+                             st.work.root, st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
         url, escalation, note = _keep_work(
             ctx, st, "budget_exhausted",
             f"wall-clock budget spent "
@@ -7109,7 +7110,7 @@ def _park_review_too_large(ctx: _Ctx, st: _RunState,
     st.path = _store(st.reports_dir, st.work.run_id,
                      st.attempt_no, st.reports, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(st.work.root,
-                                              st.head_sha))
+                                              st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
     url, escalation, note = _keep_work(
         ctx, st, REVIEW_TOO_LARGE_ESCALATION, note)
     attempt = attempt_record(
@@ -7270,7 +7271,7 @@ def _review_round_stops(ctx: _Ctx, st: _RunState,
         st.path = _store(st.reports_dir, st.work.run_id,
                          st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(st.work.root,
-                                                  st.head_sha))
+                                                  st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
         # F-79: a fix round's validated change
         # is KEPT (round_wip), and the task
         # returns to in_review — never ready
@@ -7299,7 +7300,7 @@ def _review_round_stops(ctx: _Ctx, st: _RunState,
         st.path = _store(st.reports_dir, st.work.run_id,
                          st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(st.work.root,
-                                                  st.head_sha))
+                                                  st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
         url, escalation, note = _keep_work(
             ctx, st, "budget_exhausted",
             "wall-clock budget spent before the L2 review")
@@ -7502,7 +7503,7 @@ def _review_final_stops(ctx: _Ctx, st: _RunState,
         st.path = _store(st.reports_dir, st.work.run_id,
                          st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(
-                             st.work.root, st.head_sha))
+                             st.work.root, st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
         fate = (
             "kept for the next fix round on this PR"
             if st.round_wip is not None
@@ -7534,7 +7535,7 @@ def _review_final_stops(ctx: _Ctx, st: _RunState,
         st.path = _store(st.reports_dir, st.work.run_id,
                          st.attempt_no, st.reports, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(
-                             st.work.root, st.head_sha))
+                             st.work.root, st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
         url, escalation, note = _keep_work(
             ctx, st, "budget_exhausted",
             "wall-clock budget spent before the "
@@ -7653,28 +7654,6 @@ def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     return None
 
 
-@dataclass(frozen=True)
-class GateLayer:
-    """One validator layer in the round's gate sequence (F-54).
-
-    A layer is a name and a callable over ``(ctx, st)`` — registered by
-    appending to :data:`GATE_LAYERS`, never by editing the loop or its
-    readers. The callable keeps its own preconditions and returns a
-    ``RunResult`` ONLY to end the round (an escalation); ``None`` means
-    the sequence goes on.
-
-    A layer reports by writing ``st.reports[name]``: a dict with at
-    least ``verdict`` (``pass``/``fail``) and ``findings`` (the finding
-    shape the layer reports already carry). That one write is what
-    every reader keys off — the round's verdict, the numbered findings,
-    the next round's fix prompt, the stored report, the attempt record
-    and the PR body. A layer that wrote no report blocks a pass exactly
-    the way a missing L2 report does; a layer that raises ends the
-    round through the driver's error path like any gate crash.
-    """
-
-    name: str
-    run: "Callable[[_Ctx, _RunState], 'RunResult | None']"
 
 
 def _layer_l0(ctx: _Ctx, st: _RunState) -> "RunResult | None":
@@ -7747,53 +7726,20 @@ def _layer_l2(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     return None
 
 
-# The round's validator sequence, in run order (F-54). Module-level and
-# read at call time: a test (or F-14/F-15) registers a layer by editing
-# this list, and the loop, the verdict and every reader follow.
-GATE_LAYERS: "list[GateLayer]" = [
+# The built-in layers' callables, in sequence order: what the registry's
+# validator exempts, by identity, and what every reader of the registry and
+# every store is handed (F-54). One value, so no call site names another three.
+BUILTIN_LAYER_RUNS = (_layer_l0, _layer_l1, _layer_l2)
+# This module binds the registry's list (factory/pipeline/gatelayers.py) for its
+# own reads — the gate loop and the unrun-layer refusal — and changes it only in
+# place, here, where its three built-in entries go in once their callables exist.
+# Never rebind it, here or there: the two bindings are one list, which is what
+# lets a test swap the registry through both at once.
+GATE_LAYERS[:] = [
     GateLayer("L0", _layer_l0),
     GateLayer("L1", _layer_l1),
     GateLayer("L2", _layer_l2),
 ]
-
-
-def _validated_gate_layers() -> "list[GateLayer]":
-    """F-54 round 2 (nit 2): :data:`GATE_LAYERS` validated before any
-    reader uses it — a duplicate name would silently overwrite another
-    layer's report (one ``st.reports[name]`` write clobbering the
-    other's), and a reserved report key (the shared
-    ``BUILTIN_REPORT_KEYS`` — "L2-delta" beside the built-ins' own
-    names) would be filtered out of the PR body and the lifecycle
-    reads while still deciding the round. The built-ins' own entries
-    are exempt: their names ARE the built-in report keys. Fail-closed
-    at the first read — a bad registration refuses the round, never
-    renders half-read."""
-    problems: list[str] = []
-    seen: set[str] = set()
-    builtin_runs = (_layer_l0, _layer_l1, _layer_l2)
-    for layer in GATE_LAYERS:
-        if layer.run not in builtin_runs \
-                and layer.name in BUILTIN_REPORT_KEYS:
-            problems.append(
-                f"{layer.name!r} collides with a built-in report key")
-        if layer.name in seen:
-            problems.append(f"{layer.name!r} registered twice")
-        seen.add(layer.name)
-    if problems:
-        raise ValueError(
-            "GATE_LAYERS is invalid: " + "; ".join(problems)
-            + " — one layer's report write would silently overwrite "
-            "another's")
-    return list(GATE_LAYERS)
-
-
-def gate_layer_names() -> "list[str]":
-    """The registered gate layers' names, in sequence order (F-54) —
-    the order the round runs them in and every reader reads them in.
-    Read at call time, off :data:`GATE_LAYERS` (validated: unique
-    names, no reserved report keys), so a registered layer is what the
-    readers see without any code change."""
-    return [layer.name for layer in _validated_gate_layers()]
 
 
 def _unrun_layer_refusal(path_name: str) -> "str | None":
@@ -7973,7 +7919,7 @@ def _arbiter_error_park(ctx: _Ctx, st: _RunState, arb_error: str) -> RunResult:
             f"could not settle it — {arb_error}."
             f"{rulings_note}")
     st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports, would_refuse=st.would_refuse,
+                     st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(
                          st.work.root, st.head_sha))
     url, escalation, note = _keep_work(
@@ -8014,7 +7960,7 @@ def _arbiter_contract_park(ctx: _Ctx, st: _RunState,
             f"{reason} — the contract, not the code, "
             "needs the owner")
     st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports, would_refuse=st.would_refuse,
+                     st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(
                          st.work.root, st.head_sha))
     url, escalation, note = _keep_work(
@@ -8052,7 +7998,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
     # audit's silent {"L0": null, "L1": null, "L2": null}.
     round_stopped = None
     if all(st.reports.get(_layer) is None
-           for _layer in gate_layer_names()):
+           for _layer in gate_layer_names(BUILTIN_LAYER_RUNS)):
         decider = _session_decider_record(st.records)
         if decider is not None:
             round_stopped = _stopped_entry(
@@ -8071,7 +8017,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
                             "result")),
                 secrets=(*st.egress_secrets,))
     st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports, would_refuse=st.would_refuse,
+                     st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(st.work.root, st.head_sha),
                      stopped=round_stopped)
     st.findings = _numbered_findings(st.reports, st.extra_findings,
@@ -8082,7 +8028,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
     # exactly the way a missing L2 report does today.
     st.passed = all(
         (st.reports.get(_layer) or {}).get("verdict") == "pass"
-        for _layer in gate_layer_names())
+        for _layer in gate_layer_names(BUILTIN_LAYER_RUNS))
 
 
 def _publish_body(ctx: _Ctx, st: _RunState) -> "tuple[str, str, list, bool]":
@@ -8729,13 +8675,13 @@ def _phase_round_error(ctx: _Ctx, st: _RunState, exc: Exception
         # the store itself).
         error_stopped = None
         if all(st.reports.get(_layer) is None
-               for _layer in gate_layer_names()):
+               for _layer in gate_layer_names(BUILTIN_LAYER_RUNS)):
             error_stopped = _stopped_entry(
                 step="orchestrator error",
                 reason=f"{type(exc).__name__}: {exc}",
                 secrets=(*st.egress_secrets,))
         st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                         st.reports, would_refuse=st.would_refuse,
+                         st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
                          judged_tree=_judged_tree(st.work.root,
                                                   st.head_sha),
                          stopped=error_stopped)
@@ -8880,75 +8826,6 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
         raise
     finally:
         cleanup_run(st.work)
-
-
-
-
-
-
-def _judged_tree(repo: Path, head_sha: "str | None") -> "str | None":
-    """The tree the gates judged (F-117 AC-3): ``head_sha``'s tree, the
-    object L0/L1 checked out and the review diffed — None when no head
-    was committed (the round never reached the gates) or git cannot
-    answer (the label then says it cannot be known)."""
-    if not head_sha:
-        return None
-    try:
-        return _git_out(repo, "rev-parse", "--verify", f"{head_sha}^{{tree}}")
-    except Exception:  # noqa: BLE001 — a missing object is "unknown", never a crash
-        return None
-
-
-def _store(reports_dir: Path, run_id: str, attempt_no: int, reports: dict,
-           *, judged_tree: "str | None" = None,
-           stopped: "dict | None" = None,
-           would_refuse: "Sequence[dict] | None" = None) -> Path:
-    """Store a round's gate reports, with the tree they judged.
-
-    F-117 AC-3: ``judged_tree`` records which tree the report speaks
-    for, so the escalation PR body can say whether a report judged the
-    tree being pushed (the push squashes — commits differ, trees are
-    the comparison). A sibling key beside L0/L1/L2; readers of the
-    layers are unaffected.
-
-    F-118 AC-3: a report whose layers are ALL null is refused unless it
-    carries a ``stopped`` entry (:func:`_stopped_entry`) — which seat or
-    step ended the round, its status and reason, and that no gate ran.
-    The audit's five ``{"L0": null, "L1": null, "L2": null}`` files
-    said nothing and were linked as if they did; an empty report now
-    either explains itself or does not exist. A report with gate
-    content needs no ``stopped`` and drops the key (a gateless claim
-    beside gate results would be a lie).
-
-    F-126: ``would_refuse`` — what the registry's OBSERVING rules would
-    have refused — is stored under its own key beside the layers, and
-    only when there is anything to store. It is never among ``reports``:
-    a sibling like ``judged_tree``, so every reader of the layers (the
-    PR body's JSON, the numbered findings, the fix list, the lifecycle)
-    is untouched by it.
-
-    Raises:
-        ValueError: Every layer is null and no ``stopped`` entry was
-            given.
-    """
-    if all(reports.get(layer) is None
-           for layer in gate_layer_names()):
-        if not isinstance(stopped, dict):
-            raise ValueError(
-                "_store refuses an all-empty report (L0, L1 and L2 all "
-                "null) without a `stopped` entry saying which seat or "
-                "step ended the round — store `_stopped_entry(...)` or "
-                "nothing")
-    elif stopped is not None:
-        stopped = None
-    path = reports_dir / f"{run_id}-a{attempt_no}.json"
-    payload = {**reports, "judged_tree": judged_tree}
-    if stopped is not None:
-        payload["stopped"] = stopped
-    if would_refuse:
-        payload["would_refuse"] = list(would_refuse)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
-    return path
 
 
 # ----------------------------------------------- F-72 AC-4: recover --accept --
@@ -9159,13 +9036,13 @@ def _recover_accept_leased(
             reports_dir.mkdir(parents=True, exist_ok=True)
             stopped = None
             if all(accept_reports.get(_layer) is None
-                   for _layer in gate_layer_names()):
+                   for _layer in gate_layer_names(BUILTIN_LAYER_RUNS)):
                 stopped = _stopped_entry(
                     step="accept round", reason=message,
                     secrets=run_secrets(profile, config=config))
             report_path = _store(reports_dir, work.run_id, 0, accept_reports,
-                                judged_tree=_judged_tree(work.root, sha),
-                                stopped=stopped, would_refuse=observed)
+                builtin_runs=BUILTIN_LAYER_RUNS, judged_tree=_judged_tree(work.root, sha),
+                stopped=stopped, would_refuse=observed)
             return RunError(
                 f"{message}; the task stays needs_human and the PR stays "
                 f"draft — accept round report: {report_path}")

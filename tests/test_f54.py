@@ -33,6 +33,7 @@ from _support.f23 import Env, Scripted, _finding, _verdict
 
 import factory.eval as eval_module
 import factory.orchestrator as orch
+import factory.pipeline.gatelayers as gatelayers
 
 # The public names AC-2 gives the five privates eval reached for.
 PUBLIC_NAMES = ("review_prompt", "is_quota", "verifier_parallel",
@@ -41,22 +42,35 @@ PUBLIC_NAMES = ("review_prompt", "is_quota", "verifier_parallel",
 
 # ------------------------------------------------------------- AC-1 --------
 
+def _swap_layers(monkeypatch, layers):
+    """Put ``layers`` in as the registry, through BOTH bindings of the list:
+    the orchestrator's, which its gate loop and unrun-layer refusal read, and
+    the registry module's own (``factory.pipeline.gatelayers``), which its
+    validator and every reader read. F-55 moved the list there and left the
+    orchestrator binding it for its own reads; product code only ever changes
+    the list in place, so the two are one list. Always both, always together:
+    a seam on one alone reaches only that module's readers, and F-55's seam
+    guard (``tests/test_f55.py::test_ac_4``) refuses it as partial."""
+    monkeypatch.setattr(orch, "GATE_LAYERS", layers)
+    monkeypatch.setattr(gatelayers, "GATE_LAYERS", layers)
+
+
 def _register(monkeypatch, name, callable_, before="L2"):
     """Register one layer WITHOUT editing orchestrator.py: the module's
-    gate-sequence list, swapped through the one seam (the module global
-    read at call time). ``before`` names the built-in the new layer
-    precedes; append semantics ("after L2") use before=None."""
+    gate-sequence list, swapped through its two bindings by
+    ``_swap_layers`` (each read at call time). ``before`` names the built-in
+    the new layer precedes; append semantics ("after L2") use before=None."""
     # replace-by-name: a second registration of the same name swaps the
     # entry (the validator refuses true duplicates, and test_ac_1's
     # fail phase re-registers X3 over its pass phase)
-    layers = [layer for layer in orch.GATE_LAYERS if layer.name != name]
+    layers = [layer for layer in gatelayers.GATE_LAYERS if layer.name != name]
     if before is None:
-        layers.append(orch.GateLayer(name, callable_))
+        layers.append(gatelayers.GateLayer(name, callable_))
     else:
         names = [layer.name for layer in layers]
         layers.insert(names.index(before),
-                      orch.GateLayer(name, callable_))
-    monkeypatch.setattr(orch, "GATE_LAYERS", layers)
+                      gatelayers.GateLayer(name, callable_))
+    _swap_layers(monkeypatch, layers)
 
 
 def test_ac_1(tmp_path, monkeypatch):
@@ -550,20 +564,22 @@ def test_store_counts_a_registered_layer_as_content(tmp_path,
     report whose built-ins are null but whose registered layer reported
     is content — no ``stopped`` entry demanded — while the built-in-only
     all-null shape still refuses exactly as before (F-118's grammar)."""
-    from factory.orchestrator import _store
+    from factory.pipeline.report import _store
 
     _register(monkeypatch, "X3", lambda ctx, st: None, before=None)
 
     reports = {"L0": None, "L1": None, "L2": None,
                "X3": {"verdict": "pass", "findings": []}}
-    path = _store(tmp_path, "20261204T000000Z-abcdef", 1, reports)
+    path = _store(tmp_path, "20261204T000000Z-abcdef", 1, reports,
+                  builtin_runs=orch.BUILTIN_LAYER_RUNS)
     stored = json.loads(path.read_text())
     assert stored["X3"] == {"verdict": "pass", "findings": []}
     assert "stopped" not in stored
     # the pre-F-54 shape still refuses without a stopped entry
     with_minimal = {"L0": None, "L1": None, "L2": None}
     try:
-        _store(tmp_path, "20261204T000000Z-abcdef", 2, with_minimal)
+        _store(tmp_path, "20261204T000000Z-abcdef", 2, with_minimal,
+               builtin_runs=orch.BUILTIN_LAYER_RUNS)
     except ValueError as exc:
         assert "all-empty report" in str(exc)
     else:  # pragma: no cover — the refusal is the contract
@@ -647,21 +663,21 @@ def test_gate_layer_registration_validates(monkeypatch):
     still deciding the round. The built-ins' own names are theirs."""
     import pytest
 
-    assert orch.gate_layer_names() == ["L0", "L1", "L2"]
+    assert gatelayers.gate_layer_names(orch.BUILTIN_LAYER_RUNS) == ["L0", "L1", "L2"]
 
     def _noop(ctx, st):
         return None
 
     _register(monkeypatch, "X3", _noop, before=None)
     # a true duplicate (register-by-name replaces; this appends)
-    monkeypatch.setattr(orch, "GATE_LAYERS",
-                        [*orch.GATE_LAYERS, orch.GateLayer("X3", _noop)])
+    _swap_layers(monkeypatch,
+                 [*gatelayers.GATE_LAYERS, gatelayers.GateLayer("X3", _noop)])
     with pytest.raises(ValueError, match="registered twice"):
-        orch.gate_layer_names()
+        gatelayers.gate_layer_names(orch.BUILTIN_LAYER_RUNS)
 
-    monkeypatch.setattr(orch, "GATE_LAYERS", [
-        *list(orch.GATE_LAYERS)[:-1],
-        orch.GateLayer("L2-delta", _noop),
+    _swap_layers(monkeypatch, [
+        *list(gatelayers.GATE_LAYERS)[:-1],
+        gatelayers.GateLayer("L2-delta", _noop),
     ])
     with pytest.raises(ValueError, match="built-in report key"):
-        orch.gate_layer_names()
+        gatelayers.gate_layer_names(orch.BUILTIN_LAYER_RUNS)

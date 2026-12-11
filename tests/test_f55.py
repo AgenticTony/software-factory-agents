@@ -1091,6 +1091,9 @@ def test_ac_5():
     # below, where a mutant can be told apart from this test's red).
     assert not f55.move_violations(), "\n".join(f55.move_violations())
     assert not f55.pin_list_violations(), "\n".join(f55.pin_list_violations())
+    # The registry and the stored-report helpers AC-5 names are moved
+    # bindings (their own check, so its red names them and nothing else).
+    assert not f55.named_move_violations(), "\n".join(f55.named_move_violations())
 
 
 def test_ac_5_nothing_moved_outside_the_package():
@@ -1157,6 +1160,104 @@ def test_ac_5_pin_list():
         assert any("factory/cli.py:build_parser is 631 lines (cap 150)" in line
                    for line in f55.shape_violations()), \
             "the cap must hold what a pin no longer does"
+
+
+def test_the_named_registry_and_store_are_moved_bindings():
+    """AC-5 names six bindings as moving into ``factory/pipeline/``: the
+    F-54 gate-layer registry and the two stored-report helpers. On the tree
+    each is a moved binding, read off it by :func:`moved_bindings` — never
+    kept by hand — and named by :func:`named_move_violations` when it is
+    not. Held by its own green test, as AC-5's other parts are, so a
+    mutant dies here and can be told apart from ``test_ac_5``'s by-design
+    red; and the check is judged on planted homes, so its own mistakes die
+    here too."""
+    assert not f55.named_move_violations(), "\n".join(f55.named_move_violations())
+    homes = f55.moved_bindings()
+    assert set(f55.NAMED_MOVES) <= set(homes), sorted(set(f55.NAMED_MOVES) - set(homes))
+    # A name the six count on, gone from the moved bindings: still made by
+    # the orchestrator, or made nowhere.
+    assert f55.named_move_violations({k: v for k, v in homes.items() if k != "_store"}) == [
+        "AC-5 names `_store` as moving into factory/pipeline/, but it is not a moved binding: "
+        "the orchestrator still makes it, or nothing does"]
+    # A name made outside the package: an existing module, not one of its own.
+    assert f55.named_move_violations({**homes, "GateLayer": "factory/runs.py"}) == [
+        "AC-5 names `GateLayer` as moving into factory/pipeline/, "
+        "but it is made in factory/runs.py"]
+
+
+def test_the_built_in_layers_are_known_by_their_callables():
+    """AC-5, the registry moved (2026-12-11): its validator knows the
+    built-in layers by the IDENTITY of their callables, which the
+    orchestrator owns and passes in. Pinned as it stood before the move:
+    an entry with a foreign name that carries a built-in callable under a
+    reserved report key is ACCEPTED — its report write is that built-in's
+    own — and an entry with a foreign callable under that key is refused.
+    A validator that knew the built-ins by name would refuse the first:
+    a verdict the base never gave (AC-5: no refusal differs)."""
+    import factory.orchestrator as orch
+    import factory.pipeline.gatelayers as gate_layers
+
+    def _foreign(ctx, st):
+        return None
+
+    # Added IN PLACE and taken back out, not swapped in: a test that patches the
+    # list must patch both of its bindings together (tests/test_f54.py::_swap_layers),
+    # and this one needs no patch at all.
+    registry = gate_layers.GATE_LAYERS
+    before = list(registry)
+    registry.append(gate_layers.GateLayer("L2-delta", orch._layer_l0))
+    try:
+        assert gate_layers.gate_layer_names(orch.BUILTIN_LAYER_RUNS) == [
+            "L0", "L1", "L2", "L2-delta"], \
+            "a built-in callable under a reserved key is the built-in's own write"
+    finally:
+        registry.pop()
+    registry.append(gate_layers.GateLayer("L2-delta", _foreign))
+    try:
+        with pytest.raises(ValueError, match="built-in report key"):
+            gate_layers.gate_layer_names(orch.BUILTIN_LAYER_RUNS)
+    finally:
+        registry.pop()
+    # Undone, the registry is the built-ins alone, read off the list itself.
+    assert registry == before
+    assert gate_layers.gate_layer_names(orch.BUILTIN_LAYER_RUNS) == ["L0", "L1", "L2"]
+
+
+def test_the_registry_is_one_list_under_both_bindings():
+    """AC-5, the registry moved (2026-12-11): the orchestrator binds the
+    registry's list for its OWN reads — the gate loop and the unrun-layer
+    refusal — beside the binding the registry module makes. Product code
+    only ever changes the list in place, so the two are one list, which is
+    what lets a test swap the registry through both at once.
+
+    Checked through what that means rather than by
+    ``orchestrator.GATE_LAYERS is gatelayers.GATE_LAYERS``: a test's read of
+    a moved name through the orchestrator is a second-hand read, and AC-6's
+    guard refuses it — as it should everywhere else. The orchestrator puts
+    its three built-ins in through ITS binding, so the registry's own list
+    showing exactly those three says the two were one object at import; and
+    an entry added to the registry's list must be seen at once by the
+    orchestrator's reader, where a second list would show nothing. This
+    outlives the move's scaffolding: when the last slice retires the reach
+    check, it is what stays (AC-4(d))."""
+    import factory.orchestrator as orch
+    import factory.pipeline.gatelayers as gate_layers
+
+    def _noop(ctx, st):
+        return None
+
+    registry = gate_layers.GATE_LAYERS
+    assert [layer.name for layer in registry] == ["L0", "L1", "L2"], \
+        "the built-ins went in through the orchestrator's binding: a second list would be empty"
+    assert orch._unrun_layer_refusal("probe path") is None
+    registry.append(gate_layers.GateLayer("X-probe", _noop))
+    try:
+        refusal = orch._unrun_layer_refusal("probe path")
+    finally:
+        registry.pop()
+    assert refusal == ("registered gate layer X-probe is not run on the probe path"
+                       " — run the task through a normal round"), refusal
+    assert [layer.name for layer in registry] == ["L0", "L1", "L2"]
 
 
 def test_ac_6():

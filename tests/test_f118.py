@@ -497,23 +497,28 @@ def test_ac_2(tmp_path: Path, monkeypatch, capsys):
 def test_ac_3(tmp_path: Path, monkeypatch):
     """AC-3 — no stored report is empty; every session-bearing attempt
     links one."""
-    from factory.orchestrator import _escalation_pr_body, _store
+    import factory.orchestrator as orch
+    from factory.orchestrator import _escalation_pr_body
+    from factory.pipeline.report import _store
 
     empty = {"L0": None, "L1": None, "L2": None}
     # (1) the refusal.
     with pytest.raises(Exception, match="stopped"):
-        _store(tmp_path, "20260101T000000Z-f11800", 1, empty)
+        _store(tmp_path, "20260101T000000Z-f11800", 1, empty,
+               builtin_runs=orch.BUILTIN_LAYER_RUNS)
     # (2) a stopped entry makes the empty report honest.
     stopped = {"seat": "implementer", "status": "aborted",
                "reason": "quota", "gates": "none ran"}
     path = _store(tmp_path, "20260101T000000Z-f11800", 2, empty,
+                  builtin_runs=orch.BUILTIN_LAYER_RUNS,
                   stopped=stopped)
     stored = json.loads(path.read_text())
     assert stored["stopped"]["seat"] == "implementer"
     # (3) a report with gate content needs no stopped entry.
     layered = {"L0": {"verdict": "fail", "findings": []}, "L1": None,
                "L2": None}
-    _store(tmp_path, "20260101T000000Z-f11800", 3, layered)
+    _store(tmp_path, "20260101T000000Z-f11800", 3, layered,
+           builtin_runs=orch.BUILTIN_LAYER_RUNS)
 
     # (4) a quota abort mid-run links its report: the implementer-quota
     # arm (all-null layers, a stopped entry) …
@@ -567,7 +572,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # content, and its line quotes stopped.
     reports_dir = tmp_path / "reports"
     reports_dir.mkdir()
-    _store(reports_dir, "20260101T000000Z-f11800", 1, empty, stopped=stopped)
+    _store(reports_dir, "20260101T000000Z-f11800", 1, empty,
+           stopped=stopped, builtin_runs=orch.BUILTIN_LAYER_RUNS)
     task = {"id": "T-1", "title": "t"}
     body = _escalation_pr_body(
         task, "budget_exhausted", "note", reports_dir=reports_dir,

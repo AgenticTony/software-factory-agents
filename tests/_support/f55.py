@@ -2245,6 +2245,37 @@ def moved_bindings() -> dict:
     return homes
 
 
+#: AC-5 names what moves: the F-54 gate-layer registry — the list, its entry
+#: type, the reader every reader reads, and the validation that reader stands
+#: on — and the two stored-report helpers. They moved in S2a's second part,
+#: and :func:`named_move_violations` holds them where they moved to.
+NAMED_MOVES = ("GATE_LAYERS", "GateLayer", "gate_layer_names",
+               "_validated_gate_layers", "_store", "_judged_tree")
+
+
+def named_move_violations(homes: dict | None = None) -> list:
+    """AC-5 names six bindings as moving into ``factory/pipeline/``: each
+    must be a moved binding — made now by a module under the package and
+    by nothing else. ``homes`` is what :func:`moved_bindings` reads off the
+    tree, or a mapping a test plants.
+
+    A name that is no moved binding — the orchestrator still makes it, or
+    nothing does — and one made outside the package are each named with
+    what became of them; which module under the package holds a name is
+    the tree's to say, not this check's."""
+    homes = moved_bindings() if homes is None else homes
+    problems = []
+    for name in NAMED_MOVES:
+        home = homes.get(name)
+        if home is None:
+            problems.append(f"AC-5 names `{name}` as moving into factory/pipeline/, but it is "
+                            "not a moved binding: the orchestrator still makes it, or nothing does")
+        elif not home.startswith("factory/pipeline/"):
+            problems.append(f"AC-5 names `{name}` as moving into factory/pipeline/, but it is "
+                            f"made in {home}")
+    return problems
+
+
 def _module_path(world: _World, dotted: str) -> str:
     """A factory module's file as the tree shows it: its real one, or the
     one a planted module would have."""
@@ -2736,6 +2767,7 @@ class Mutant:
 #: home and carry a mutant that still dies there. Filled at the base.
 SOURCE_READERS: dict = {
     "tests/_support/f55.py::<module>": Reader(),  # the path constant
+    "tests/_support/f55.py::named_move_violations": Reader(),  # the package's path, as a prefix
     "tests/test_f28.py::<module>": Reader(),  # JUDGE_MODULES: a protected-path list
     "tests/test_f55.py::test_ac_4": Reader(),  # the fence check's planted paths
     # test_ac_5_nothing_moved_outside_the_package: the planted definition maps' keys
