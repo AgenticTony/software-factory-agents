@@ -3,12 +3,12 @@
 # against its own platform's section; a platform with no section is held
 # against every id recorded here.
 #
-# Source: main 9f09a68db7e403157bd9f42f0557dfa74e415a03, the commit this branch last merged (the owner's
+# Source: main 74d94e92bd52ba3ca533610d277efb49bdf544da, the commit this branch last merged (the owner's
 # amendment of 2026-12-10, #236): a clean clone at that commit, nothing of
-# this branch in it. Re-recorded 2026-12-10; the record before it was
-# ca4350c's and held the same six ids.
+# this branch in it. Re-recorded 2026-12-11; the records at 9f09a68 and
+# at ca4350c held the same six ids.
 #
-# [darwin]: the untouched tree at 9f09a68, a full run with -n auto — 1854
+# [darwin]: the untouched tree at 74d94e9, a full run with -n auto — 1854
 # passed, 2 skipped. The two are the F-06 live halves, which skip unless
 # FACTORY_LIVE_TESTS=1 is set explicitly (selected alone at the base: 2
 # skipped).

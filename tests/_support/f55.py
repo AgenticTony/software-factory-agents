@@ -80,8 +80,8 @@ REPO = Path(__file__).resolve().parents[2]
 #: Owner's amendment of 2026-12-10 (#236): each merge of main moves it, and
 #: the pin list and every recorded baseline are re-derived from that commit
 #: in the same merge. It was ca4350c, main after the F-128 reconcile, until
-#: 9f09a68 was merged.
-BASE_COMMIT = "9f09a68db7e403157bd9f42f0557dfa74e415a03"
+#: 9f09a68 was merged, and 9f09a68 until 74d94e9 was.
+BASE_COMMIT = "74d94e92bd52ba3ca533610d277efb49bdf544da"
 
 ORCHESTRATOR = "factory/orchestrator.py"
 PIPELINE_DIR = "factory/pipeline"
@@ -3094,7 +3094,7 @@ def _base_test_tree(tmp: Path) -> Path:
 #: What REAL runs at the base left not run — skipped or marked xfail — as
 #: opaque ids under ``[platform]`` sections, under a header that names the
 #: commit and the method. The base run on darwin (the untouched tree at
-#: 9f09a68: 1854 passed, 2 skipped) skipped exactly the two F-06
+#: 74d94e9: 1854 passed, 2 skipped) skipped exactly the two F-06
 #: live halves, which skip unless ``FACTORY_LIVE_TESTS=1`` is set
 #: explicitly. Runs differ by platform: a macOS-only seatbelt test and a
 #: Flutter test skip on a Linux runner by their own declared conditions, so
