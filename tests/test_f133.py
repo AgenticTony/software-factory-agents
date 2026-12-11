@@ -78,6 +78,12 @@ def _exited(pid: int) -> bool:
     return _gone(pid)
 
 
+def _record(gateway) -> "list[dict]":
+    """The gateway's host-side record, one event per line, as objects."""
+    return [json.loads(line) for line in
+            gateway.record_path.read_text().splitlines()]
+
+
 def _refused(reply: f133.Reply, reason: str) -> str:
     """The reply is the gateway's 403 for ``reason``, and names it in
     words that can never read as a quota condition."""
@@ -891,6 +897,67 @@ def test_a_connect_with_no_header_lines_is_answered_at_once(stack):
     assert other.startswith(b"HTTP/1.1 403 Refused\r\n"), other[:80]
     assert "another host" in other.decode("latin1"), other[:200]
     assert gateway.refusals() == {"another host": 1}
+
+
+def test_a_connect_head_is_bounded_however_many_short_lines(stack):
+    """A CONNECT's head is bounded AS A WHOLE, not only line by line:
+    short header lines add up. Past one head's worth the connection is
+    ended at once — no tunnel, no wait — and the refusal is on record by
+    name. (The line reader bound each line and nothing bounded their sum:
+    a peer could feed short lines for ever, each resetting the timeout,
+    and the list growing from inside the sandbox.)"""
+    import factory.gateway as gateway_module
+
+    origin, make = stack
+    gateway = make()
+    line = b"a: b\r\n"
+    count = gateway_module._HEAD_LIMIT // len(line) + 40      # over one head's worth
+    head = (f"CONNECT {HOST}:443 HTTP/1.1\r\n".encode()
+            + line * count + b"\r\n")
+    assert len(head) > gateway_module._HEAD_LIMIT
+    started = time.monotonic()
+    answered = _plain(gateway, head)
+    seconds = time.monotonic() - started
+    assert seconds < 10.0, seconds              # at once: not the CONNECT timeout
+    assert answered == b"", answered[:80]       # no tunnel, nothing echoed
+    assert origin.requests == []
+    assert gateway.refusals() == {"unsupported request": 1}
+    events = _record(gateway)
+    refusals = [event for event in events if event["kind"] == "refusal"]
+    assert refusals[-1]["detail"] == "unreadable CONNECT (too large)", refusals[-1]
+    assert _posted(gateway).status == 200       # and it still relays
+    assert len(origin.requests) == 1
+
+
+@pytest.mark.parametrize("after", [
+    b"Host: probe.invalid:443\r\n\n",       # the blank line itself ends in a bare LF
+    b"\n",                                    # no header lines, and the blank line is bare
+    b"Host: probe.invalid:443\n",             # a header line ends in a bare LF
+])
+def test_a_connect_line_that_does_not_end_in_crlf_is_refused_at_once(
+        stack, after: bytes):
+    """Every line of a CONNECT's head ends in CRLF — the rule the request
+    reader applies inside TLS. A line that ends in a bare LF is refused AT
+    ONCE and on record. Not appended and waited on: a bare-LF blank line is
+    how the peer ends its head, so nothing more would come, and that wait is
+    the hang again. (A bare-LF blank line once ended the header block and
+    opened the tunnel; nothing pinned it.)"""
+    import factory.gateway as gateway_module  # noqa: F401  (the error types)
+
+    origin, make = stack
+    gateway = make()
+    head = f"CONNECT {HOST}:443 HTTP/1.1\r\n".encode() + after
+    started = time.monotonic()
+    answered = _plain(gateway, head)
+    seconds = time.monotonic() - started
+    assert seconds < 10.0, seconds              # at once: not the CONNECT timeout
+    assert answered == b"", answered[:80]       # no tunnel, nothing echoed
+    assert origin.requests == []
+    assert gateway.refusals() == {"unsupported request": 1}
+    refusals = [event for event in _record(gateway)
+                if event["kind"] == "refusal"]
+    assert refusals[-1]["detail"] == (
+        "unreadable CONNECT (control character in the head)"), refusals[-1]
 
 
 def test_gateway_records_are_host_side_and_bounded(stack):

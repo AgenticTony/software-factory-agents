@@ -1559,15 +1559,28 @@ async def _connect_headers(conn: _Conn) -> "list[bytes]":
     """The header lines of a CONNECT whose request line the line reader
     has already taken, up to the blank line that ends them.
 
-    A blank line at once is an EMPTY header block — legal, and it must
-    not wait: the line reader consumed the request line's CRLF with the
+    A CRLF at once is an EMPTY header block — legal, and it must not
+    wait: the line reader consumed the request line's CRLF with the
     line, so after ``CONNECT h:443 HTTP/1.1\r\n\r\n`` the blank line is
     all there is. A reader waiting for a CRLFCRLF here could only wait
     out the CONNECT timeout, and then refuse the request as unreadable
     (review round 1, N2).
 
+    Three bounds, each with a test that reaches it:
+    - the whole head: the lines' SUM is capped at one head's worth. The
+      reader bounds each line on its own; without the sum, short lines
+      could come for ever, each resetting the timeout, and the list
+      with them.
+    - the line ending: a line that does not end in CRLF (the reader
+      always returns one that ends in LF, so: a bare LF) is refused AT
+      ONCE, the rule the request reader applies inside TLS. Appended and
+      waited on it would hang: a bare-LF blank line is how the peer ends
+      its head.
+    - time and EOF: the reader's.
+
     Raises:
-        _BadHead: EOF, a timeout, or more than one head's worth of lines.
+        _BadHead: EOF, a timeout, a bare LF, or more than one head's
+            worth of lines.
     """
     lines: "list[bytes]" = []
     size = 0
@@ -1576,8 +1589,10 @@ async def _connect_headers(conn: _Conn) -> "list[bytes]":
         size += len(line)
         if size > _HEAD_LIMIT:
             raise _BadHead("too large")
-        if line in (b"\r\n", b"\n"):
+        if line == b"\r\n":
             return lines
+        if not line.endswith(b"\r\n"):
+            raise _BadHead("control character in the head")
         lines.append(line)
 
 
@@ -1587,10 +1602,9 @@ def _connect_head(lines: "list[bytes]") -> bytes:
     TLS, applied to the block alone. A placeholder stands in for the
     request line — the real one is the authority check's to judge, and
     is judged by nothing here (a stray byte in it must reach that check,
-    which names the reason). The last CRLF pair goes; a header line that
-    ended in a bare LF keeps it, and is refused with it."""
-    head = b"CONNECT\r\n" + b"".join(lines)
-    return head[:-2] if head.endswith(b"\r\n") else head
+    which names the reason). Every line ends in CRLF (the reader saw to
+    it), so the last pair goes."""
+    return (b"CONNECT\r\n" + b"".join(lines))[:-2]
 
 
 async def _requests(gateway: _Gateway, reader: asyncio.StreamReader,
