@@ -2053,30 +2053,33 @@ def _walk_imports(tree: ast.AST):
                 yield node.lineno, alias.asname or alias.name, origin, alias.name
 
 
-def _defining_module(name: str, world: _World) -> str | None:
-    """The factory module that DEFINES ``name`` (a def, a class or an
-    assignment of its own — not an import of it) in ``world``, when
-    exactly one does."""
+def _defining_modules(name: str, world: _World) -> frozenset:
+    """Every factory module that DEFINES ``name`` (a def, a class or an
+    assignment of its own — not an import of it) in ``world``."""
     homes = set()
     for dotted in sorted(set(world.factory_modules()) | set(world._planted_modules)):
         surface = world.surface(dotted)
         if name in surface.bound and name not in surface.imports:
             homes.add(dotted)
-    return homes.pop() if len(homes) == 1 else None
+    return frozenset(homes)
 
 
 def defining_module(name: str) -> str | None:
     """The factory module that DEFINES ``name`` (a def, a class or an
     assignment of its own — not an import of it), when exactly one does."""
-    return _defining_module(name, _shared_world())
+    homes = _defining_modules(name, _shared_world())
+    return next(iter(homes)) if len(homes) == 1 else None
 
 
 def import_violations(planted_tests: dict | None = None,
                       planted_modules: dict | None = None) -> list:
     """Every import under ``factory/`` and ``tests/`` that binds a name
-    from a module other than the one defining it (module-level and
-    function-local alike). A name defined in no single module (a
-    submodule, or a name two modules each define) is not judged here.
+    from a module that does not define it (module-level and
+    function-local alike): the rule is "import a name from a module that
+    defines it", and it holds for a name several modules each define as
+    well — the import is a violation when the module it comes from is not
+    one of them, and the line then names each. A name no module defines by
+    its own statement (a submodule) is not judged here.
     Each line names the name as it is defined — under the name the import
     gave it, when it gave it another (``from x import N as _N``: "imports
     `N` as `_N`") — so a reader can match on the name itself.
@@ -2106,12 +2109,12 @@ def import_violations(planted_tests: dict | None = None,
                 continue  # the submodule itself
             holder, _, name = origin.rpartition(".")
             if name not in definers:
-                definers[name] = _defining_module(name, world)
-            home = definers[name]
-            if home is not None and home != holder:
+                definers[name] = _defining_modules(name, world)
+            homes = definers[name]
+            if homes and holder not in homes:
                 renamed = f" as `{bound}`" if bound != name else ""
                 problems.append(f"{rel}:{line}: imports `{name}`{renamed} from {holder}; "
-                                f"it is defined in {home}")
+                                f"it is defined in {', '.join(sorted(homes))}")
     return sorted(set(problems))
 
 

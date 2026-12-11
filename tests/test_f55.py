@@ -1789,7 +1789,8 @@ def test_moved_names_are_imported_from_their_new_home():
     under an alias, passed it while the check itself named both. The
     check's line is pinned here too, on a planted world: it is what the
     first half matches on, and a line that named the BOUND name again
-    would reopen both without turning this test."""
+    would reopen both without turning this test. A name several modules
+    each define is judged by the same rule, and its line is pinned too."""
     moved_names = set(f55.moved_bindings())
     assert moved_names, "nothing has moved yet: nothing to judge"
     imported = re.compile(r"imports `([^`]+)`(?: as `[^`]+`)? from")
@@ -1799,6 +1800,16 @@ def test_moved_names_are_imported_from_their_new_home():
     # The line itself, exactly: the name as defined, the name the import gave
     # it when it gave it another, the module read through, the one defining it.
     assert f55.import_violations(PLANTED_IMPORT_TESTS, PLANTED_IMPORT_WORLD) == PLANTED_IMPORT_LINES
+    # A name several modules each define, by the same rule: the import is a
+    # violation when the module it comes from defines it by no statement of its
+    # own. REASON_CAP is defined in three modules as the tree stands; the
+    # orchestrator, which only imports it, is none of them, factory.eval is.
+    assert f55.import_violations({
+        "tests/_planted_shared_test.py":
+            "from factory.orchestrator import REASON_CAP\n"
+            "from factory.eval import REASON_CAP as _cap\n"}) == [
+        "tests/_planted_shared_test.py:1: imports `REASON_CAP` from factory.orchestrator; "
+        "it is defined in factory.eval, factory.pipeline.accounting, factory.scoperequest"]
 
 
 #: Review, round 1 (A1). At the base ``N`` lived in orchestrator.py; it
