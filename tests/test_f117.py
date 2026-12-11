@@ -57,6 +57,7 @@ from _support.f117 import (
 import factory.orchestrator as orch
 from factory.approve import ApprovalError, recover_task
 from factory.config import FactoryConfig
+from factory.pipeline.accounting import KEEP_WORK_REPLACED
 from factory.publish import PublishError
 from factory.session import SessionRecord
 from factory.state import ACCEPT_RECOVERY_ESCALATIONS, TaskQueue
@@ -382,7 +383,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     enum = json.loads(SCHEMA.read_text())["$defs"]["escalation"]["enum"]
     body_classes = [c for c in enum
                     if c not in orch._ESCALATION_PR_NEVER
-                    and c not in orch.KEEP_WORK_REPLACED]
+                    and c not in KEEP_WORK_REPLACED]
     assert {"scope_change_needed", "attempts_exhausted", "budget_exhausted",
             "new_dependency", "risk_path_touched"} <= set(body_classes)
     empty_dir = tmp_path / "empty-reports"

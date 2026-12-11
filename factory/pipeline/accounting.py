@@ -6,23 +6,33 @@ Moved whole from ``factory/orchestrator.py`` (F-55), except that
 :func:`_followup_findings` — the same statements, in order, behind a call —
 so that no function here is over 150 lines. This module imports only from
 the modules below it, never from the orchestrator.
+
+The attempt's record itself, the reason builder and the decider behind it
+(:func:`attempt_record`, :func:`_attempt_reason`, :func:`_decider_layer`)
+moved later in the same slice. They read the registry's validated layer
+names, so they take the built-in layers' callables as ``builtin_runs`` — a
+required keyword-only argument, as the stored report does — and the
+round's context and run state stand unannotated: they are the
+orchestrator's, and cannot be named from here.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, NamedTuple, Sequence, cast
+from typing import Any, Callable, NamedTuple, Sequence, cast
 
 from factory.contract import ContractError, budget_floor
 from factory.egress import escape_approval_text, scrub_session_text
 from factory.gates import GateError
 from factory.l2 import L2Finding
+from factory.pipeline.gatelayers import gate_layer_names
 from factory.pipeline.progress import _progress_best_effort
+from factory.pipeline.report import _numbered_findings
 from factory.progress import ProgressLog
 from factory.session import SessionRecord
 from factory.siblings import followup_scope_refusal, normalise_path, tracked_paths
-from factory.state import ConcurrentWriteError, StateError, TaskQueue, TransitionError
+from factory.state import ConcurrentWriteError, StateError, TaskQueue, TransitionError, now_iso
 
 # F-122: the provider HTTP statuses that end a run as QUOTA, as data.
 # A failed session whose ``api_status`` is one of these is quota whatever
@@ -62,6 +72,12 @@ _QUOTA = re.compile(
 # The reviewer seat's fixed parent-granted turn cap (F-64): sized and
 # discussed with the other caps, which stay in factory/orchestrator.py.
 REVIEWER_TURN_CAP = 40
+
+# F-92 AC-2: the classes _keep_work writes IN PLACE of the class the run
+# escalated on (the fence or gh refused the escalation PR). Their attempt
+# carries ``original_escalation``; every recovery reads the park class
+# through factory.state.park_class (original first).
+KEEP_WORK_REPLACED = frozenset({"pr_create_failed", "publish_refused"})
 
 def _followup_findings(l2, carried_siblings: "list[dict] | None", outside_diff,
                        repo: Path, base_ref: str, profile: dict, egress_secrets,
@@ -595,3 +611,235 @@ def _retry_budget(budget: dict, session_seconds: float) -> RetryFit:
     if remaining_wall <= 0:
         return RetryFit(None, None, "wall-clock budget")
     return RetryFit(REVIEWER_TURN_CAP, remaining_wall)
+
+
+def _decider_layer(reports: dict, *, builtin_runs: "Sequence[Callable]") -> "str | None":
+    """The gate that DECIDED a failed round: the failing layer of the
+    chain, deepest first. Among the built-ins at most one holds
+    ``fail`` (a failing L0 stops the chain before L1; a failing L2
+    means L0 and L1 passed, warnings or not) — but a REGISTERED layer
+    may fail beside a failing built-in (its precondition is its own;
+    a failing layer after a failed L2 does not un-run the L2), and the
+    registered one is named: F-54 reads the registered sequence
+    backwards, so a registered layer outranks the built-ins under it
+    as the round's decider — its finding is the reason the owner
+    reads. Never an earlier layer's noise.
+
+    Args:
+        builtin_runs: the built-in layers' callables, handed by the
+            caller that owns them (the orchestrator) to the registry's
+            validation (:func:`gate_layer_names`).
+    """
+    for layer in reversed(gate_layer_names(builtin_runs)):
+        block = reports.get(layer)
+        if isinstance(block, dict) and block.get("verdict") == "fail":
+            return layer
+    return None
+
+
+def _attempt_reason(outcome, escalation, note, records, reports, extra,
+                    secrets: "Sequence[str]" = (), *,
+                    builtin_runs: "Sequence[Callable]") -> "str | None":
+    """F-118 AC-1: the one-line reason a non-pass attempt carries —
+    built from the record that DECIDED the outcome, because a wrong
+    reason misleads where a missing one only costs a look in the log.
+
+    ``fail``: the failing gate's first finding, as the SAME
+    :func:`_numbered_findings` line the progress log holds (one
+    formatter, no second wording), with ``+N more in the progress
+    log`` counting every other line the round's entry carries. No gate
+    ran or the gate recorded no finding: the session that ended
+    decides (``implementer session aborted: wall_clock after 3.3
+    min``), else an honest unknown.
+
+    ``escalated`` / ``aborted``: the class and the first line of the
+    note — for a park, the class IS the decision and the note its
+    evidence, never the round's findings.
+
+    One line, capped whole at :data:`REASON_CAP`, scrubbed and
+    control-escaped — the queue reloads clean (F-109).
+
+    Args:
+        builtin_runs: the built-in layers' callables, handed by the
+            caller that owns them (the orchestrator) to the registry's
+            validation (:func:`gate_layer_names`).
+    """
+    if outcome == "pass":
+        return None
+    # An ESCALATION class decided the attempt — whatever the outcome
+    # label (the setup failure records ``fail`` with a class; the quota
+    # abort records ``aborted`` with one): the class and its note are
+    # the decision, never a gate's findings (which, on the pre-round
+    # sites, would be the PREVIOUS round's — a wrong reason).
+    if escalation:
+        first = next(
+            (line for line in str(note or "").splitlines() if line.strip()),
+            "")
+        if first:
+            return _reason_flat(f"{escalation}: {first}", secrets)
+        line = _session_decider_line(records)
+        if line:
+            return _reason_flat(f"{escalation}: {line}", secrets)
+        return _reason_flat(f"{escalation}: reason not recorded", secrets)
+    if outcome != "fail":
+        label = outcome
+        if note:
+            first = next(
+                (line for line in str(note).splitlines() if line.strip()),
+                "")
+            return _reason_flat(f"{label}: {first}", secrets)
+        line = _session_decider_line(records)
+        if line:
+            return _reason_flat(f"{label}: {line}", secrets)
+        return _reason_flat(f"{label}: reason not recorded", secrets)
+    layer = _decider_layer(reports, builtin_runs=builtin_runs)
+    if layer is not None:
+        decider_lines = _numbered_findings(
+            {layer: reports.get(layer)}, [], secrets=secrets,
+            builtin_runs=builtin_runs)
+        if decider_lines:
+            total = len(_numbered_findings(reports, extra,
+                                           secrets=secrets,
+                                           builtin_runs=builtin_runs))
+            more = max(0, total - 1)
+            suffix = (f" (+{more} more in the progress log)"
+                      if more else "")
+            room = REASON_CAP - len(suffix)
+            # The line drops its ``N. `` list number: a reason is one
+            # line, not a list item.
+            line = re.sub(r"^\d+\. ", "", decider_lines[0])
+            return _reason_flat(line, secrets, room) + suffix
+        line = _session_decider_line(records)
+        if line:
+            return _reason_flat(f"failed at {layer}; {line}", secrets)
+        return _reason_flat(
+            f"failed at {layer} with no recorded finding", secrets)
+    line = _session_decider_line(records)
+    if line:
+        return _reason_flat(line, secrets)
+    if extra:
+        return _reason_flat(extra[0], secrets)
+    return _reason_flat("failed with no recorded reason", secrets)
+
+
+def attempt_record(ctx, st, attempt_no, started, outcome,
+                   records, report_path, *, builtin_runs: "Sequence[Callable]", **extra):
+    """The attempt's record off the round's session records and the run
+    state. Whatever ``extra`` carries is merged onto it, None values
+    left out — which is why ``builtin_runs`` is a parameter of its own
+    and never travels in ``extra``: it goes to the reason builder, not
+    onto the record. ``ctx`` and ``st`` are the orchestrator's context
+    and run state.
+
+    Args:
+        builtin_runs: the built-in layers' callables, handed by the
+            caller that owns them (the orchestrator) to the registry's
+            validation (:func:`gate_layer_names`).
+    """
+    # F-83 AC-1: per-seat turns, and ``turns`` is the
+    # IMPLEMENTER's count — the number budget.max_turns bounds.
+    # The wo21 140cfb pass recorded 92 (60 implementer + 29
+    # reviewers + 3 verifier) against an 80-turn implementer
+    # budget and looked nearly spent; per-seat sums end that.
+    turns_by_seat = _turns_by_seat(records)
+    record = {
+        "run_id": st.work.run_id,
+        "slice_id": st.slice_id,
+        "started": started,
+        "ended": now_iso(),
+        "outcome": outcome,
+        "rounds": attempt_no,
+        # F-64 AC-1: session-REPORTED telemetry, validated the
+        # importer's way (_session_turns: a forged non-int,
+        # negative or bool count renders as nothing, never raw) —
+        # never budget arithmetic; caps are the parent's.
+        # F-83 AC-1: the implementer's alone (see turns_by_seat).
+        "turns": turns_by_seat.get("implementer", 0),
+        "turns_by_seat": turns_by_seat,
+        "input_tokens": sum(_tokens(r, "input_tokens") for r in records),
+        "output_tokens": sum(_tokens(r, "output_tokens") for r in records),
+        "prompt_versions": dict(st.versions),
+        # F-22 AC-8: what the round's sessions actually loaded,
+        # name@content-hash, off the session records themselves.
+        "skills": sorted({
+            skill
+            for record in records if record is not None
+            for skill in (record.skills or [])
+        }),
+        # F-42 AC-5: Bash calls this round's sessions made with
+        # dangerouslyDisableSandbox, denied by the PreToolUse hook
+        # — summed off the session records so repeated bypass
+        # attempts count on the attempt, not only in the trace.
+        "sandbox_bypass_denials": sum(
+            getattr(r, "sandbox_bypass_denials", 0) or 0
+            for r in records if r is not None
+        ),
+        # F-84 AC-3: WebSearch calls and undeclared install
+        # commands this round's sessions had refused by the
+        # egress hooks — the same accounting as the bypass
+        # denials, so a refused install is a visible fact, not a
+        # mysterious network error.
+        "egress_denials": sum(
+            getattr(r, "egress_denials", 0) or 0
+            for r in records if r is not None
+        ),
+        # F-59 AC-4: the attempt's provider record — from the
+        # PARENT's resolver, never a session's claim — and the
+        # summed session-reported usage (validated; unknown
+        # counts stay unknown). Never a credential.
+        "provider": st.provider_record,
+    }
+    usage = _attempt_usage(records)
+    if usage is not None:
+        record["token_usage"] = usage
+    # R1-5: the per-(kind, model) breakdown — a reviewer on
+    # another provider or model is never priced under the
+    # implementer's kind+model.
+    record["provider_usage"] = _attempt_provider_usage(
+        records, st.provider_record)
+    # F-83 AC-2/F-118 AC-4: the sessions' cost total — unknown
+    # (absent) when any session reported none and nothing
+    # estimateable took its place, whatever the outcome; a
+    # session-less attempt (records=[]) records no cost at all.
+    # An estimated part (a wall-clock abort's observed usage,
+    # priced from the registry's table) marks the attempt.
+    if records:
+        cost, estimated = _attempt_cost_estimated(
+            records, st.provider_record, ctx.config.prices)
+        record["cost_usd"] = cost
+        if estimated:
+            record["cost_estimated"] = True
+    models = [f"{r.seat}={r.model}" for r in records if r and r.model]
+    if models:
+        record["model"] = " ".join(models)
+    if report_path:
+        record["validator_report"] = str(report_path)
+    if st.round_lint_repair is not None:
+        # F-86 AC-3: the round's one mechanical-gate repair —
+        # which commands triggered it, the turns it spent
+        # (counted in turns/turns_by_seat above like any
+        # implementer session) and whether the second full L0
+        # passed.
+        record["lint_repair"] = st.round_lint_repair
+    record.update({k: v for k, v in extra.items() if v is not None})
+    # F-118 AC-1: every non-pass attempt carries its reason —
+    # one line from the record that decided the outcome (the
+    # failing gate's finding, the session that ended, or the
+    # escalation's class and note), built by the ONE reason
+    # builder off the SAME numbered-finding lines the progress
+    # log's entry holds.
+    if outcome != "pass":
+        record["reason"] = _attempt_reason(
+            outcome, record.get("escalation"), record.get("note"),
+            records, st.reports, st.extra_findings, st.egress_secrets,
+            builtin_runs=builtin_runs)
+    # F-92 AC-2: the class the run escalated on, when keeping its
+    # work replaced it. Parent state only — _keep_work set it on
+    # THIS call's replacement; it is consumed here, once, and only
+    # onto the replaced class's attempt (never a session field:
+    # nothing a session writes reaches ``kept_original``).
+    original = st.kept_original.pop("escalation", None)
+    if (original and record.get("escalation") in KEEP_WORK_REPLACED
+            and original != record.get("escalation")):
+        record["original_escalation"] = original
+    return record

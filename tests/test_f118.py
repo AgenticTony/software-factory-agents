@@ -167,7 +167,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # exception in the note — the reason says the class, not the
     # round's (passing) findings.
     import factory.orchestrator as orch
-    from factory.orchestrator import _attempt_reason
+    from factory.pipeline.accounting import _attempt_reason
     from factory.publish import PushRefused
 
     env3c = _quota_env(tmp_path / "fence")
@@ -184,16 +184,18 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     blank_reports = {"L0": None, "L1": None, "L2": None}
     assert _attempt_reason(
         "escalated", "orchestrator_error", "ValueError: boom", [],
-        blank_reports, [], ()).startswith("orchestrator_error: ValueError")
+        blank_reports, [], (),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS).startswith("orchestrator_error: ValueError")
     assert _attempt_reason(
         "escalated", "pr_create_failed", "gh refused", [],
-        blank_reports, [], ()).startswith("pr_create_failed: gh refused")
+        blank_reports, [], (),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS).startswith("pr_create_failed: gh refused")
 
     # (4) the decider is the FAILING gate, not the first finding: L0
     # passed with its own findings on the record and L2 failed — the
     # reason names L2. (Driven on the builder with the exact report
     # shape the gates store.)
-    from factory.orchestrator import _numbered_findings
+    from factory.pipeline.report import _numbered_findings
 
     reports = {
         "L0": {"verdict": "pass", "findings": [
@@ -202,19 +204,22 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         "L2": {"verdict": "fail", "findings": [
             {"id": "R-9", "text": "the await dropped from the fetch"}]},
     }
-    built = _attempt_reason("fail", None, None, [], reports, [], ())
+    built = _attempt_reason("fail", None, None, [], reports, [], (),
+                            builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert built.startswith("[L2 R-9]"), built
     # L0 failed and nothing else ran: L0's finding decides.
     reports_l0 = {"L0": {"verdict": "fail", "findings": [
                       {"id": "cmd-1", "text": "lint: exited 1"}]},
                   "L1": None, "L2": None}
     built_l0 = _attempt_reason("fail", None, None, [], reports_l0,
-                               ["[session completed] noise"], ())
+                               ["[session completed] noise"], (),
+                               builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert built_l0.startswith("[L0 cmd-1]"), built_l0
     # The SAME scrubbed lines the progress log gets: the decider line is
     # one of _numbered_findings' own lines for that layer (minus its
     # list number — a reason is one line, not a list item).
-    raw = _numbered_findings({"L2": reports["L2"]}, [], secrets=())[0]
+    raw = _numbered_findings({"L2": reports["L2"]}, [], secrets=(),
+                            builtin_runs=orch.BUILTIN_LAYER_RUNS)[0]
     assert built.startswith(raw[len("1. "):]), (built, raw)
     # The F-86 shape: lint repair fixed L0 (pass), then L1 failed —
     # L1's finding decides, not L0's record.
@@ -223,13 +228,15 @@ def test_ac_1(tmp_path: Path, monkeypatch):
                   "L1": {"verdict": "fail", "findings": [
                       {"id": "t-1", "text": "the contract test stayed red"}]},
                   "L2": None}
-    built_l1 = _attempt_reason("fail", None, None, [], reports_l1, [], ())
+    built_l1 = _attempt_reason("fail", None, None, [], reports_l1, [], (),
+                              builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert built_l1.startswith("[L1 t-1]"), built_l1
     # An escalation says the class, not the round's finding.
     escalated = _attempt_reason(
         "escalated", "budget_exhausted",
         "wall-clock budget spent before the L2 review\nsecond line",
-        [], reports, [], ())
+        [], reports, [], (),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert escalated == ("budget_exhausted: wall-clock budget spent "
                          "before the L2 review"), escalated
 
@@ -281,7 +288,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
 
     # (6) an attempt with no decider at all still says something.
     assert _attempt_reason("fail", None, None, [], {"L0": None, "L1": None,
-                                                    "L2": None}, [], ()
+                                                    "L2": None}, [], (),
+                                                    builtin_runs=orch.BUILTIN_LAYER_RUNS
                            ) is not None
 
     # (7) the hand-built escalation attempts — the pre-run refusals and

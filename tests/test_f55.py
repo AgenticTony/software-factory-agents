@@ -1260,6 +1260,56 @@ def test_the_registry_is_one_list_under_both_bindings():
     assert [layer.name for layer in registry] == ["L0", "L1", "L2"]
 
 
+def test_the_decider_is_the_deepest_failing_layer():
+    """F-54 (VALIDATOR-SPEC, "How a layer registers"): a registered layer
+    outranks the built-ins as a failed round's decider — the reason names
+    the deepest FAILING layer of the sequence, and a registered layer
+    appended after L2 is deeper than L2, so its finding is the reason even
+    when L2 also failed.
+
+    Found untested by the move of the decider (S2a, 2026-12-11). Read
+    forwards, the sequence still named the registered layer in every test
+    there was — in F-54's own, only the registered layer fails — and the
+    whole of ``tests/test_f54.py`` passed. This pins what the code did
+    before the move and does after it: which layer decides, and the text
+    of the reason.
+    """
+    import factory.orchestrator as orch
+    import factory.pipeline.accounting as accounting
+    import factory.pipeline.gatelayers as gate_layers
+
+    # Registered in place and taken back out: a test that swaps the registry
+    # patches both of its bindings together (tests/test_f54.py::_swap_layers).
+    registry = gate_layers.GATE_LAYERS
+    registry.append(gate_layers.GateLayer("X3", lambda ctx, st: None))
+    try:
+        reports = {
+            "L0": {"verdict": "pass", "findings": []},
+            "L1": {"verdict": "pass", "findings": []},
+            "L2": {"verdict": "fail", "findings": [
+                {"id": "R-1", "text": "the await dropped from the fetch"}]},
+            "X3": {"verdict": "fail", "findings": [
+                {"id": "X-1", "text": "the dummy layer rejects this"}]},
+        }
+        runs = orch.BUILTIN_LAYER_RUNS
+        assert accounting._decider_layer(reports, builtin_runs=runs) == "X3"
+        reason = accounting._attempt_reason(
+            "fail", None, None, [], reports, [], (), builtin_runs=runs)
+        # The reason is the registered layer's own finding — its numbered
+        # line without the list number — and counts L2's, never quotes it.
+        assert reason == ("[X3 X-1] the dummy layer rejects this "
+                          "(+1 more in the progress log)"), reason
+        # Without the registered layer the deepest failing built-in decides.
+        without = {name: block for name, block in reports.items() if name != "X3"}
+        assert accounting._decider_layer(without, builtin_runs=runs) == "L2"
+        assert accounting._attempt_reason(
+            "fail", None, None, [], without, [], (),
+            builtin_runs=runs) == "[L2 R-1] the await dropped from the fetch"
+    finally:
+        registry.pop()
+    assert [layer.name for layer in registry] == ["L0", "L1", "L2"]
+
+
 def test_ac_6():
     """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and
     function-local) imports a name from the module that defines it, and no

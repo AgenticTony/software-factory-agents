@@ -136,26 +136,22 @@ from factory.models import (
     reviewer_seat_role,
 )
 from factory.pipeline.accounting import (
-    REASON_CAP,
     REVIEWER_TURN_CAP,
-    _attempt_cost_estimated,
-    _attempt_provider_usage,
-    _attempt_usage,
+    _attempt_reason,
     _quota_reason,
-    _reason_flat,
     _record_publish_followup,
     _retry_budget,
     _session_decider_line,
     _session_decider_record,
     _session_turns,
     _stopped_entry,
-    _tokens,
     _turns_by_seat,
+    attempt_record,
     is_quota,
 )
 from factory.pipeline.gatelayers import GATE_LAYERS, GateLayer, gate_layer_names
 from factory.pipeline.progress import _progress_best_effort
-from factory.pipeline.report import _judged_tree, _store
+from factory.pipeline.report import _judged_tree, _numbered_findings, _store
 from factory.prbody import PRBodyError, build_pr_body, check_pr_body, fence
 from factory.progress import ProgressLog
 from factory.prompts import (
@@ -436,11 +432,6 @@ _ESCALATION_PR_NEVER = frozenset({"credential_added", "quota_exhausted",
 ESCALATION_TITLE_PREFIX = "[escalation]"
 ESCALATION_PR_LABEL = "factory-escalation"
 
-# F-92 AC-2: the classes _keep_work writes IN PLACE of the class the run
-# escalated on (the fence or gh refused the escalation PR). Their attempt
-# carries ``original_escalation``; every recovery reads the park class
-# through factory.state.park_class (original first).
-KEEP_WORK_REPLACED = frozenset({"pr_create_failed", "publish_refused"})
 
 # R2-F1 guard 1: the two GitHub Actions triggers [skip ci] does NOT
 # suppress (both can run with secrets — pull_request_target by design,
@@ -835,99 +826,6 @@ def _log_vents(log: ProgressLog, record: SessionRecord, seat: str,
         )
 
 
-def _decider_layer(reports: dict) -> "str | None":
-    """The gate that DECIDED a failed round: the failing layer of the
-    chain, deepest first. Among the built-ins at most one holds
-    ``fail`` (a failing L0 stops the chain before L1; a failing L2
-    means L0 and L1 passed, warnings or not) — but a REGISTERED layer
-    may fail beside a failing built-in (its precondition is its own;
-    a failing layer after a failed L2 does not un-run the L2), and the
-    registered one is named: F-54 reads the registered sequence
-    backwards, so a registered layer outranks the built-ins under it
-    as the round's decider — its finding is the reason the owner
-    reads. Never an earlier layer's noise."""
-    for layer in reversed(gate_layer_names(BUILTIN_LAYER_RUNS)):
-        block = reports.get(layer)
-        if isinstance(block, dict) and block.get("verdict") == "fail":
-            return layer
-    return None
-
-
-def _attempt_reason(outcome, escalation, note, records, reports, extra,
-                    secrets: "Sequence[str]" = ()) -> "str | None":
-    """F-118 AC-1: the one-line reason a non-pass attempt carries —
-    built from the record that DECIDED the outcome, because a wrong
-    reason misleads where a missing one only costs a look in the log.
-
-    ``fail``: the failing gate's first finding, as the SAME
-    :func:`_numbered_findings` line the progress log holds (one
-    formatter, no second wording), with ``+N more in the progress
-    log`` counting every other line the round's entry carries. No gate
-    ran or the gate recorded no finding: the session that ended
-    decides (``implementer session aborted: wall_clock after 3.3
-    min``), else an honest unknown.
-
-    ``escalated`` / ``aborted``: the class and the first line of the
-    note — for a park, the class IS the decision and the note its
-    evidence, never the round's findings.
-
-    One line, capped whole at :data:`REASON_CAP`, scrubbed and
-    control-escaped — the queue reloads clean (F-109).
-    """
-    if outcome == "pass":
-        return None
-    # An ESCALATION class decided the attempt — whatever the outcome
-    # label (the setup failure records ``fail`` with a class; the quota
-    # abort records ``aborted`` with one): the class and its note are
-    # the decision, never a gate's findings (which, on the pre-round
-    # sites, would be the PREVIOUS round's — a wrong reason).
-    if escalation:
-        first = next(
-            (line for line in str(note or "").splitlines() if line.strip()),
-            "")
-        if first:
-            return _reason_flat(f"{escalation}: {first}", secrets)
-        line = _session_decider_line(records)
-        if line:
-            return _reason_flat(f"{escalation}: {line}", secrets)
-        return _reason_flat(f"{escalation}: reason not recorded", secrets)
-    if outcome != "fail":
-        label = outcome
-        if note:
-            first = next(
-                (line for line in str(note).splitlines() if line.strip()),
-                "")
-            return _reason_flat(f"{label}: {first}", secrets)
-        line = _session_decider_line(records)
-        if line:
-            return _reason_flat(f"{label}: {line}", secrets)
-        return _reason_flat(f"{label}: reason not recorded", secrets)
-    layer = _decider_layer(reports)
-    if layer is not None:
-        decider_lines = _numbered_findings(
-            {layer: reports.get(layer)}, [], secrets=secrets)
-        if decider_lines:
-            total = len(_numbered_findings(reports, extra,
-                                           secrets=secrets))
-            more = max(0, total - 1)
-            suffix = (f" (+{more} more in the progress log)"
-                      if more else "")
-            room = REASON_CAP - len(suffix)
-            # The line drops its ``N. `` list number: a reason is one
-            # line, not a list item.
-            line = re.sub(r"^\d+\. ", "", decider_lines[0])
-            return _reason_flat(line, secrets, room) + suffix
-        line = _session_decider_line(records)
-        if line:
-            return _reason_flat(f"failed at {layer}; {line}", secrets)
-        return _reason_flat(
-            f"failed at {layer} with no recorded finding", secrets)
-    line = _session_decider_line(records)
-    if line:
-        return _reason_flat(line, secrets)
-    if extra:
-        return _reason_flat(extra[0], secrets)
-    return _reason_flat("failed with no recorded reason", secrets)
 
 
 class LintRepairFit(NamedTuple):
@@ -1040,77 +938,6 @@ def _compact(report: dict | None, tail: int) -> dict | None:
     return clone
 
 
-def _numbered_findings(reports: dict, extra: list[str],
-                       include_dropped: bool = True,
-                       secrets: "Sequence[str]" = ()) -> list[str]:
-    """The round's numbered finding lines.
-
-    ``include_dropped=False`` builds the implementer's fix list: dropped
-    findings are out of scope by the orchestrator's own ruling — telling
-    the implementer to "fix the defect class" of one would pull edits
-    into code the round ruled untouchable, and those edits would put the
-    file into the next delta. The same goes for the F-38 verifier's drops:
-    a voted-out finding is noise by the review's own record, not work.
-    The full list (default) is the round's record: log, PR evidence, the
-    human's read.
-
-    F-82's hostile pass found the hole this ``secrets`` parameter closes:
-    these lines are SESSION-derived text (finding texts, verifier and
-    arbiter reasons) landing in the progress log — a durable, owner-read
-    record — so every line passes the egress seam as it is built. The
-    scrub is idempotent, so the fix lists that ride prompts (where the
-    same lines travel again) scrub harmlessly.
-    """
-    def _line(text: str) -> str:
-        return scrub_session_text(text, secrets)
-
-    lines: list[str] = [_line(text) for text in extra]
-    # F-41: a round that ran the final review stores its delta review as
-    # "L2-delta" (empty findings by then — it passed — but its drops are
-    # the record's to keep, exactly like the L2 list). F-54: the layers
-    # come from the registered sequence, in run order — a registered
-    # layer's findings reach the record and the fix prompt through this
-    # same loop — with "L2-delta" last as today.
-    for layer in (*gate_layer_names(BUILTIN_LAYER_RUNS), "verify", "L2-delta"):
-        report = reports.get(layer) or {}
-        for finding in report.get("findings") or []:
-            where = ""
-            if finding.get("file"):
-                where = f" ({finding['file']}:{finding.get('line') or ''})"
-            if finding.get("sibling") is True:
-                # F-94 AC-3: a sibling site (reviewer-flagged, its file
-                # proven outside the diff) is never the implementer's work — fixing it would
-                # edit beyond the contract. The record keeps it, marked;
-                # the publish's follow-up draft carries it.
-                if include_dropped:
-                    lines.append(_line(
-                        f"[{layer} sibling {finding.get('id')}] "
-                        f"{finding.get('text')}{where} — outside the "
-                        "diff, for the follow-up, not to fix"))
-                continue
-            lines.append(_line(
-                f"[{layer} {finding.get('id')}] {finding.get('text')}{where}"))
-        if not include_dropped:
-            continue
-        # Dropped L2 findings ride the record marked, not actionable: the
-        # log (and the human reading it) sees what the reviewer flagged
-        # even though the orchestrator ruled it out of scope.
-        for entry in report.get("dropped") or []:
-            finding = entry.get("finding") or {}
-            lines.append(_line(
-                f"[{layer} dropped {finding.get('id')}] {finding.get('text')} "
-                f"({finding.get('file') or 'no file'}; out of scope, no "
-                "missed_earlier — for the record, not to fix)"
-            ))
-        # F-38: the verifier's drops ride the record the same way — the
-        # reviewer noise the vote removed, with the reason, never as work.
-        for entry in report.get("verifier_dropped") or []:
-            finding = entry.get("finding") or {}
-            lines.append(_line(
-                f"[{layer} voted out {finding.get('id')}] {finding.get('text')} "
-                f"({entry.get('reason')}) — for the record, not to fix)"
-            ))
-    return [f"{i}. {text}" for i, text in enumerate(lines, start=1)]
 
 
 def _review_drops(l2) -> list | None:
@@ -1365,7 +1192,7 @@ def _fix_findings(reports: dict, extra: list[str], l2, reviewed: bool,
     """
     if reviewed:
         return _numbered_findings(reports, extra, include_dropped=False,
-                                  secrets=secrets)
+                                  secrets=secrets, builtin_runs=BUILTIN_LAYER_RUNS)
     if l2 is not None:  # a review ran, but produced no verdict
         extra = [
             "[L2 unreviewed] this round's review produced no verdict — the "
@@ -1374,7 +1201,7 @@ def _fix_findings(reports: dict, extra: list[str], l2, reviewed: bool,
         ]
     fix_reports = {**reports, "L2": last_valid_l2}
     return _numbered_findings(fix_reports, extra, include_dropped=False,
-                              secrets=secrets)
+                              secrets=secrets, builtin_runs=BUILTIN_LAYER_RUNS)
 
 
 # The stop's note comes from the classifier's reason, never re-derived
@@ -3949,15 +3776,15 @@ def _sweep_escalation(
         # F-118 AC-1: the sweep's hand-built escalation carries its
         # reason like every attempt_record site (parent-written note,
         # the class beside it — never rendered as the pre-F-118 gap).
-        "reason": _attempt_reason(
-            "escalated", escalation, note, [],
-            reports or {"L0": None, "L1": None, "L2": None}, [], ()),
+        "reason": _attempt_reason("escalated", escalation, note, [],
+                                  reports or {"L0": None, "L1": None, "L2": None},
+                                  [], (), builtin_runs=BUILTIN_LAYER_RUNS),
     }
     if report_path is not None:
         attempt["validator_report"] = str(report_path)
     findings = _numbered_findings(
         reports if reports is not None else {"L0": None, "L1": None, "L2": None},
-        [f"[{escalation}] {note}"],
+        [f"[{escalation}] {note}"], builtin_runs=BUILTIN_LAYER_RUNS,
     )
     queue.append_attempt(task_id, attempt)
     _progress_best_effort(
@@ -5228,114 +5055,6 @@ def _result(st: _RunState, outcome: str, tid: "str | None" = None,
     return result
 
 
-def attempt_record(ctx: _Ctx, st: _RunState, attempt_no, started, outcome,
-                   records, report_path, **extra):
-    # F-83 AC-1: per-seat turns, and ``turns`` is the
-    # IMPLEMENTER's count — the number budget.max_turns bounds.
-    # The wo21 140cfb pass recorded 92 (60 implementer + 29
-    # reviewers + 3 verifier) against an 80-turn implementer
-    # budget and looked nearly spent; per-seat sums end that.
-    turns_by_seat = _turns_by_seat(records)
-    record = {
-        "run_id": st.work.run_id,
-        "slice_id": st.slice_id,
-        "started": started,
-        "ended": now_iso(),
-        "outcome": outcome,
-        "rounds": attempt_no,
-        # F-64 AC-1: session-REPORTED telemetry, validated the
-        # importer's way (_session_turns: a forged non-int,
-        # negative or bool count renders as nothing, never raw) —
-        # never budget arithmetic; caps are the parent's.
-        # F-83 AC-1: the implementer's alone (see turns_by_seat).
-        "turns": turns_by_seat.get("implementer", 0),
-        "turns_by_seat": turns_by_seat,
-        "input_tokens": sum(_tokens(r, "input_tokens") for r in records),
-        "output_tokens": sum(_tokens(r, "output_tokens") for r in records),
-        "prompt_versions": dict(st.versions),
-        # F-22 AC-8: what the round's sessions actually loaded,
-        # name@content-hash, off the session records themselves.
-        "skills": sorted({
-            skill
-            for record in records if record is not None
-            for skill in (record.skills or [])
-        }),
-        # F-42 AC-5: Bash calls this round's sessions made with
-        # dangerouslyDisableSandbox, denied by the PreToolUse hook
-        # — summed off the session records so repeated bypass
-        # attempts count on the attempt, not only in the trace.
-        "sandbox_bypass_denials": sum(
-            getattr(r, "sandbox_bypass_denials", 0) or 0
-            for r in records if r is not None
-        ),
-        # F-84 AC-3: WebSearch calls and undeclared install
-        # commands this round's sessions had refused by the
-        # egress hooks — the same accounting as the bypass
-        # denials, so a refused install is a visible fact, not a
-        # mysterious network error.
-        "egress_denials": sum(
-            getattr(r, "egress_denials", 0) or 0
-            for r in records if r is not None
-        ),
-        # F-59 AC-4: the attempt's provider record — from the
-        # PARENT's resolver, never a session's claim — and the
-        # summed session-reported usage (validated; unknown
-        # counts stay unknown). Never a credential.
-        "provider": st.provider_record,
-    }
-    usage = _attempt_usage(records)
-    if usage is not None:
-        record["token_usage"] = usage
-    # R1-5: the per-(kind, model) breakdown — a reviewer on
-    # another provider or model is never priced under the
-    # implementer's kind+model.
-    record["provider_usage"] = _attempt_provider_usage(
-        records, st.provider_record)
-    # F-83 AC-2/F-118 AC-4: the sessions' cost total — unknown
-    # (absent) when any session reported none and nothing
-    # estimateable took its place, whatever the outcome; a
-    # session-less attempt (records=[]) records no cost at all.
-    # An estimated part (a wall-clock abort's observed usage,
-    # priced from the registry's table) marks the attempt.
-    if records:
-        cost, estimated = _attempt_cost_estimated(
-            records, st.provider_record, ctx.config.prices)
-        record["cost_usd"] = cost
-        if estimated:
-            record["cost_estimated"] = True
-    models = [f"{r.seat}={r.model}" for r in records if r and r.model]
-    if models:
-        record["model"] = " ".join(models)
-    if report_path:
-        record["validator_report"] = str(report_path)
-    if st.round_lint_repair is not None:
-        # F-86 AC-3: the round's one mechanical-gate repair —
-        # which commands triggered it, the turns it spent
-        # (counted in turns/turns_by_seat above like any
-        # implementer session) and whether the second full L0
-        # passed.
-        record["lint_repair"] = st.round_lint_repair
-    record.update({k: v for k, v in extra.items() if v is not None})
-    # F-118 AC-1: every non-pass attempt carries its reason —
-    # one line from the record that decided the outcome (the
-    # failing gate's finding, the session that ended, or the
-    # escalation's class and note), built by the ONE reason
-    # builder off the SAME numbered-finding lines the progress
-    # log's entry holds.
-    if outcome != "pass":
-        record["reason"] = _attempt_reason(
-            outcome, record.get("escalation"), record.get("note"),
-            records, st.reports, st.extra_findings, st.egress_secrets)
-    # F-92 AC-2: the class the run escalated on, when keeping its
-    # work replaced it. Parent state only — _keep_work set it on
-    # THIS call's replacement; it is consumed here, once, and only
-    # onto the replaced class's attempt (never a session field:
-    # nothing a session writes reaches ``kept_original``).
-    original = st.kept_original.pop("escalation", None)
-    if (original and record.get("escalation") in KEEP_WORK_REPLACED
-            and original != record.get("escalation")):
-        record["original_escalation"] = original
-    return record
 
 
 def _keep_work(ctx: _Ctx, st: _RunState,
@@ -5801,7 +5520,7 @@ def _quota_exhausted(ctx: _Ctx, st: _RunState, quota_record):
             stopped=quota_stopped, builtin_runs=BUILTIN_LAYER_RUNS)
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "aborted", st.records,
-        quota_path,
+        quota_path, builtin_runs=BUILTIN_LAYER_RUNS,
         escalation="quota_exhausted", note=note,
     )
     finish(ctx, st, attempt,
@@ -6130,7 +5849,7 @@ def _refuse_wall_budget(st: _RunState) -> RunResult:
         # the note's first line.
         "reason": _attempt_reason(
             "escalated", "budget_exhausted", note, [],
-            {"L0": None, "L1": None, "L2": None}, [], ()),
+            {"L0": None, "L1": None, "L2": None}, [], (), builtin_runs=BUILTIN_LAYER_RUNS),
     }
     queue.append_attempt(task_id, attempt)
     st.last_reason = attempt.get("reason")
@@ -6176,7 +5895,7 @@ def _refuse_scope_missing(st: _RunState) -> RunResult:
         "note": note,
         "reason": _attempt_reason(
             "escalated", "scope_missing", note, [],
-            {"L0": None, "L1": None, "L2": None}, [], ()),
+            {"L0": None, "L1": None, "L2": None}, [], (), builtin_runs=BUILTIN_LAYER_RUNS),
     }
     queue.append_attempt(task_id, attempt)
     st.last_reason = attempt.get("reason")
@@ -6497,7 +6216,7 @@ def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             ctx, st, st.attempt_no - 1, st.started, "escalated", [], None,
             escalation=escalation,
             note=note,
-            pr=url,
+            pr=url, builtin_runs=BUILTIN_LAYER_RUNS,
         )
         finish(ctx, st, attempt, "needs_human",
                ["1. attempt budget already spent"])
@@ -6525,7 +6244,7 @@ def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             ctx, st, st.attempt_no, st.started, "escalated", [], None,
             escalation=escalation,
             note=note,
-            pr=url,
+            pr=url, builtin_runs=BUILTIN_LAYER_RUNS,
         )
         finish(ctx, st, attempt, "needs_human", [
             "1. wall-clock budget spent: "
@@ -6576,7 +6295,7 @@ def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                        f"({tip[:12]}, base {st.base_sha[:12]}): the "
                        "setup is judging the model's own head")
         attempt = attempt_record(
-            ctx, st, st.attempt_no, st.started, "fail", [], None,
+            ctx, st, st.attempt_no, st.started, "fail", [], None, builtin_runs=BUILTIN_LAYER_RUNS,
             escalation="setup_failed", note=reason)
         finish(ctx, st, attempt,
                _abort_requeue_status(st.queue.get(st.task_id)),
@@ -6682,7 +6401,7 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                         api_status=impl.api_status))
             attempt = attempt_record(
                 ctx, st, st.attempt_no, st.started, "aborted", st.records,
-                impl_path,
+                impl_path, builtin_runs=BUILTIN_LAYER_RUNS,
                 escalation="quota_exhausted", note=note)
             finish(ctx, st, attempt,
                    _abort_requeue_status(st.queue.get(st.task_id)),
@@ -6737,7 +6456,7 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                 ctx, st, "scope_change_needed", note)
             attempt = attempt_record(
                 ctx, st, st.attempt_no, st.started, "escalated",
-                st.records, st.path,
+                st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
                 escalation=escalation, note=note,
                 pr=url,
             )
@@ -6975,7 +6694,7 @@ def _gates_l0_escalation(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         ctx, st, escalation, note)
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "escalated", st.records,
-        st.path,
+        st.path, builtin_runs=BUILTIN_LAYER_RUNS,
         escalation=escalation,
         note=note,
         sentinels=list(l0.sentinel_results),
@@ -6984,7 +6703,7 @@ def _gates_l0_escalation(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     finish(ctx, st, attempt, "needs_human",
            _numbered_findings(
                st.reports,
-               [f"[L0 escalation] {escalation}"],
+               [f"[L0 escalation] {escalation}"], builtin_runs=BUILTIN_LAYER_RUNS,
                secrets=(*st.egress_secrets,)))
     return _result(st, "needs_human", st.task_id,
                    escalation=escalation, pr=url,
@@ -7065,7 +6784,7 @@ def _verifier_fanout(ctx: _Ctx, st: _RunState, diff, union, spend,
             f"{where}")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path, escalation=escalation,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS, escalation=escalation,
             note=note,
             pr=url,
         )
@@ -7115,7 +6834,7 @@ def _park_review_too_large(ctx: _Ctx, st: _RunState,
         ctx, st, REVIEW_TOO_LARGE_ESCALATION, note)
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "escalated",
-        st.records, st.path, escalation=escalation, note=note,
+        st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS, escalation=escalation, note=note,
         sentinels=list(st.l0.sentinel_results)
         if st.l0 is not None else None,
         pr=url)
@@ -7282,7 +7001,7 @@ def _review_round_stops(ctx: _Ctx, st: _RunState,
             else "discarded with the run")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "aborted",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             note=f"peak window before the L2 review; the change "
                  f"(head {st.head_sha[:12]}, passed L0 and L1) was "
                  f"{fate}",
@@ -7306,7 +7025,7 @@ def _review_round_stops(ctx: _Ctx, st: _RunState,
             "wall-clock budget spent before the L2 review")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             escalation=escalation,
             note=note,
             pr=url,
@@ -7510,7 +7229,7 @@ def _review_final_stops(ctx: _Ctx, st: _RunState,
             else "discarded with the run")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "aborted",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             note=(f"peak window before the final review; "
                   f"the change (head {st.head_sha[:12]}, "
                   f"passed L0, L1 and the delta review) "
@@ -7542,7 +7261,7 @@ def _review_final_stops(ctx: _Ctx, st: _RunState,
             "final review")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path, escalation=escalation,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS, escalation=escalation,
             note=note,
             pr=url,
         )
@@ -7926,7 +7645,7 @@ def _arbiter_error_park(ctx: _Ctx, st: _RunState, arb_error: str) -> RunResult:
         ctx, st, "review_not_converging", note)
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "escalated",
-        st.records, st.path,
+        st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
         escalation=escalation, note=note,
         sentinels=list(st.l0.sentinel_results)
         if st.l0 is not None else None,
@@ -7938,7 +7657,7 @@ def _arbiter_error_park(ctx: _Ctx, st: _RunState, arb_error: str) -> RunResult:
     finish(ctx, st, attempt, "needs_human",
            _numbered_findings(
                st.reports, [*st.extra_findings,
-                            f"[L2 arbiter] {arb_error}"],
+                            f"[L2 arbiter] {arb_error}"], builtin_runs=BUILTIN_LAYER_RUNS,
                secrets=(*st.egress_secrets,)),
            finding_keys=st.round_keys)
     return _result(st, "needs_human", st.task_id,
@@ -7967,7 +7686,7 @@ def _arbiter_contract_park(ctx: _Ctx, st: _RunState,
         ctx, st, "review_not_converging", note)
     attempt = attempt_record(
         ctx, st, st.attempt_no, st.started, "escalated",
-        st.records, st.path,
+        st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
         escalation=escalation, note=note,
         sentinels=list(st.l0.sentinel_results)
         if st.l0 is not None else None,
@@ -7980,7 +7699,7 @@ def _arbiter_contract_park(ctx: _Ctx, st: _RunState,
            _numbered_findings(
                st.reports, [*st.extra_findings,
                             f"[L2 arbiter] contract: "
-                            f"{reason}"],
+                            f"{reason}"], builtin_runs=BUILTIN_LAYER_RUNS,
                secrets=(*st.egress_secrets,)),
            finding_keys=st.round_keys)
     return _result(st, "needs_human", st.task_id,
@@ -8020,7 +7739,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
                      st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
                      judged_tree=_judged_tree(st.work.root, st.head_sha),
                      stopped=round_stopped)
-    st.findings = _numbered_findings(st.reports, st.extra_findings,
+    st.findings = _numbered_findings(st.reports, st.extra_findings, builtin_runs=BUILTIN_LAYER_RUNS,
                                      secrets=(*st.egress_secrets,))
     # F-54: the verdict reads the registered sequence's reports — every
     # layer, in registration order. A registered layer's ``fail`` fails
@@ -8247,7 +7966,7 @@ def _publish_record(ctx: _Ctx, st: _RunState, url: str,
             + "); the branch was rebuilt as one "
             "commit on the base, the validated "
             "tree unchanged (F-73)"
-        ) if identity_repaired else None)
+        ) if identity_repaired else None, builtin_runs=BUILTIN_LAYER_RUNS)
     findings = st.findings
     st.queue.append_attempt(st.task_id, attempt)
     st.last_reason = attempt.get("reason")
@@ -8440,7 +8159,7 @@ def _publish_ci_wait(ctx: _Ctx, st: _RunState, url: str
                              "a draft and stays open")
                 attempt = attempt_record(
                     ctx, st, st.attempt_no, st.started, "escalated", [],
-                    ci_store,
+                    ci_store, builtin_runs=BUILTIN_LAYER_RUNS,
                     escalation="ci_failed", note=note,
                     pr=url)
                 finish(ctx, st, attempt, "needs_human", st.findings,
@@ -8503,7 +8222,7 @@ def _round_end_repeated_scope(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             ctx, st, "scope_change_needed", note)
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             escalation=escalation, note=note,
             sentinels=list(st.l0.sentinel_results)
             if st.l0 is not None else None,
@@ -8567,7 +8286,7 @@ def _phase_round_end(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             ctx, st, "review_not_converging", note)
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             escalation=escalation, note=note,
             sentinels=list(st.l0.sentinel_results)
             if st.l0 is not None else None,
@@ -8598,7 +8317,7 @@ def _phase_round_end(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             "published")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             escalation=escalation,
             note=note,
             sentinels=list(st.l0.sentinel_results)
@@ -8621,7 +8340,7 @@ def _phase_round_end(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             "attempt budget spent without a passing round")
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path,
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
             escalation=escalation,
             note=exhaust_note,
             sentinels=list(st.l0.sentinel_results)
@@ -8642,7 +8361,7 @@ def _phase_round_end(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         if st.l0 is not None else None,
         review_drops=_review_drops(st.l2),
         review_rerates=_review_rerates(st.l2),
-        final_review=st.final_field,
+        final_review=st.final_field, builtin_runs=BUILTIN_LAYER_RUNS,
     )
     finish(ctx, st, attempt, None, st.findings,
            finding_keys=st.round_keys)
@@ -8704,9 +8423,9 @@ def _phase_round_error(ctx: _Ctx, st: _RunState, exc: Exception
         # double-spend the budget for one failure.
         attempt = attempt_record(
             ctx, st, st.attempt_no, st.started, "escalated",
-            st.records, st.path, escalation=escalation, note=note)
+            st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS, escalation=escalation, note=note)
         findings = _numbered_findings(
-            st.reports, [f"[{escalation}] {note}"],
+            st.reports, [f"[{escalation}] {note}"], builtin_runs=BUILTIN_LAYER_RUNS,
             secrets=(*st.egress_secrets,))
         st.queue.append_attempt(st.task_id, attempt)
         st.last_reason = attempt.get("reason")

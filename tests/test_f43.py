@@ -1258,6 +1258,11 @@ def test_review9(tmp_path, monkeypatch):
     # reader; the seam above still counts what reads it in the orchestrator.
     import factory.pipeline.accounting as accounting
     monkeypatch.setattr(accounting, "scrub_session_text", orch.scrub_session_text)
+    # F-55: `_numbered_findings` lives in factory.pipeline.report and reads the
+    # scrub through ITS module too, so the same counting wrapper follows that
+    # reader as well.
+    import factory.pipeline.report as report
+    monkeypatch.setattr(report, "scrub_session_text", orch.scrub_session_text)
     huge_review = json.dumps({
         "verdict": "pass",
         "findings": [{
