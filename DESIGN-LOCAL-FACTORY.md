@@ -150,7 +150,7 @@ The inline blueprint diagram from this session shows the same flow.
 ### D2 — Models: GLM via Z.ai's Anthropic-compatible endpoint
 - **Mechanics (verified against Z.ai docs, 2026-10-15).** Each session gets these in its env:
   - `ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic`
-  - `ANTHROPIC_AUTH_TOKEN=<z.ai key from keychain>`
+  - `ANTHROPIC_AUTH_TOKEN=<a per-session random placeholder since F-133 — the real key never enters the sandbox; see D3>`
   - `API_TIMEOUT_MS=3000000`
 
   Because env is set **per session**, each seat can use a different provider. The single-provider limit applies within one session, not to the factory.
@@ -174,7 +174,7 @@ The inline blueprint diagram from this session shows the same flow.
   - network is limited to the model endpoint + `docs_allowlist` + `network_allowlist`
 
   `srt` is a beta research preview, so pin its version.
-- **Secrets split (Rule of Two):** the sandbox holds one secret, the model key. It has **no GitHub token**: the agent commits locally, and the orchestrator pushes and opens the PR. **No prod credentials**: L4 runs outside, with secrets from the macOS keychain. That also enforces JobFinderOS standard 8 (tests never touch the live DB) structurally.
+- **Secrets split (Rule of Two):** since F-133 the sandbox holds **no real secret**. The model key stays with a host-side **credential gateway** — one process per session, outside every sandbox, alive exactly as long as its session — and the session's environment carries only a per-session placeholder under the same name. srt routes the session's provider host to the gateway's unix socket; the gateway terminates the session's TLS with a certificate minted per session (its CA key lives only in the gateway's memory), swaps the placeholder for the real key on the provider API paths the pinned CLI uses, and refuses and records everything else. Nothing a session can read, reach or replay yields the key, and an escaped process keeps only a placeholder that died with its session. A `bedrock` seat is refused until F-120, and so is a provider endpoint that is not a named `https` host (the gateway verifies the provider by its name), or whose URL carries a userinfo, a query or a fragment (a secret would ride into the session's environment). It has **no GitHub token**: the agent commits locally, and the orchestrator pushes and opens the PR. **No prod credentials**: L4 runs outside, with secrets from the macOS keychain. That also enforces JobFinderOS standard 8 (tests never touch the live DB) structurally.
 - **Not Docker in v0.** It's heavier on a Mac and not needed for one serial writer. JobFinderOS's CI already covers Linux and Docker parity. Revisit if sandbox-vs-CI differences start causing false passes.
 
 ### D4 — Budget: caps exist to catch derailing, not to save quota

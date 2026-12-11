@@ -41,6 +41,28 @@ the public internet) are deselected by the main CI job and run in the named
 `live-network` job instead. CI (`.github/workflows/ci.yml`) runs the same
 steps plus the `typecheck` (pyright) and `wheel` install jobs.
 
+**Where provider credentials live (F-133).** Never inside a sandbox. A
+session's environment keeps its provider's names (`ANTHROPIC_BASE_URL`,
+`ANTHROPIC_AUTH_TOKEN`, `API_TIMEOUT_MS`), but the token's value is a
+per-session random *placeholder*. The real key — read from the macOS
+keychain item `factory-<kind>`, as before — is held by a
+**credential gateway**: one process per session, outside every sandbox,
+alive exactly as long as that session. srt routes the session's provider
+host to the gateway over a unix socket (no loopback port opens to a
+session), and the
+gateway swaps the placeholder for the real key only on the provider API
+paths the pinned CLI uses; everything else is a recorded refusal, with
+nothing forwarded. A session that cannot reach its gateway refuses to
+start, and never falls back to putting the key in the environment. A
+`bedrock` seat is refused the same way until **F-120** (the Bedrock
+client-path proof): the gateway does not carry Bedrock's bearer token
+yet. Provider endpoints are named `https` hosts: a base URL that is
+plain `http`, or that names an address instead of a host, is refused
+before the session starts — the gateway speaks TLS to the provider and
+verifies it by name. So is one that carries a userinfo, a query or a
+fragment: a secret in the URL would sit in the session's environment. Details: `DESIGN-LOCAL-FACTORY.md` D3,
+`.factory/BOOTSTRAP.md` §F-133.
+
 ## Operating: the lifecycle dashboard (F-31, F-68)
 
 `factory dashboard [--port N] [--queue PATH] [--factory-root ROOT]`

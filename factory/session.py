@@ -100,9 +100,12 @@ were saved; ``permission_denials`` is bounded at record-build time
 (:data:`DENIAL_LIST_MAX` entries, :data:`DENIAL_TOOL_INPUT_MAX_CHARS`
 per tool_input, the dropped count on the record).
 
-Secrets: the session env is exactly three names — the Z.ai base URL,
-the Z.ai token (the one secret the sandbox holds, DESIGN D2/D3) and the
-API timeout. ``setting_sources=[]`` so no user/project Claude config is
+Secrets: the session env is exactly the provider's three names — the
+base URL, the token name and the API timeout — where the token's VALUE
+is a per-session placeholder (F-133: the real credential never enters a
+sandbox; a host-side credential gateway swaps it in on the way to the
+provider — DESIGN D3), plus the path of the session's own gateway
+certificate. ``setting_sources=[]`` so no user/project Claude config is
 loaded. Nothing else is read from the ambient environment, ever.
 """
 
@@ -141,9 +144,11 @@ from claude_agent_sdk import (
 from claude_agent_sdk import query as sdk_query
 
 from factory.egress import check_secrets, scrub_session_text
+from factory.gateway import GATEWAY_DIED, CredentialGateway, GatewayError
 from factory.provider import (
     ProviderError,
     anthropic_family_env,
+    gateway_refusal,
     keychain_service,
     provider_token,
     resolve_provider,
@@ -156,6 +161,7 @@ from factory.runs import (
     sandbox_settings_path,
 )
 from factory.sandbox import (
+    SandboxAborted,
     build_settings,
     default_toolchain,
     escapee_event,
@@ -680,10 +686,14 @@ def _seat(seat: str) -> SeatConfig:
 # the same class (F-31 run blocker): the CLI builds its per-uid Bash-tool
 # scratch root from it or a hardcoded /tmp — sandbox_env points it into the
 # run, and a window that strips it kills every Bash call again.
+# F-133: NODE_EXTRA_CA_CERTS rides the same way — the path of the
+# session's OWN credential-gateway certificate (public key material, in
+# the seat env the orchestrator built). Without it the window strips it
+# and the pinned CLI refuses the gateway's TLS: every session fails.
 _RUNNER_ENV_KEEP = frozenset(
     {
         "PATH", "LANG", "TZ", "HOME", "TMPDIR", "GIT_TEMPLATE_DIR",
-        "CLAUDE_CODE_TMPDIR",
+        "CLAUDE_CODE_TMPDIR", "NODE_EXTRA_CA_CERTS",
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
     }
 )
@@ -1791,7 +1801,9 @@ def build_options(
     session can't pick up personal config — and ``settings`` is exactly
     :data:`ATTRIBUTION_OFF` (F-42 AC-3): the pinned CLI's own attribution
     default, switched off through its real settings key. ``env`` is
-    exactly the three session names (see :func:`session_env`). Hooks:
+    exactly the three session names (see :func:`session_env`) plus, since
+    F-133, ``NODE_EXTRA_CA_CERTS`` — the session's own gateway certificate
+    (a path). Hooks:
     protected-path + bash-guard + sandbox-bypass PreToolUse callbacks,
     in-process via HookMatcher — the bypass deny on EVERY seat, so the
     fan-out reviewers and the verifier carry it too. ``system_prompt`` is
@@ -2055,6 +2067,12 @@ class SessionRecord:
     # record file, a stub) yields the same shape and the one record
     # validator below has nothing left to refuse on this field.
     api_status: int | None = None
+    # F-133 AC-4: the credential gateway's host-side summary — how it
+    # ended and what it saw (requests, statuses, hosts, paths,
+    # refusals). Stamped by the PARENT when the session ends, like
+    # ``provider``: the record file is session-written and is never
+    # consulted for it. Never a credential: the gateway records none.
+    gateway: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         # F-122: the status is data, never prose. A non-int (a forged
@@ -2511,22 +2529,27 @@ def stdout_trace_sink() -> Callable[[dict[str, Any]], None]:
 
 
 def trace_line_forwarder(
-    sink: Callable[[dict[str, Any]], None], *, secret: str | None = None
+    sink: Callable[[dict[str, Any]], None], *, secret: str | None = None,
+    extra_secrets: "Sequence[str]" = (),
 ) -> Callable[[str], None]:
     """The orchestrator-side half of the transport: prefixed stdout lines
-    back to events. The secret (the seat token) is scrubbed from the raw
-    line before parsing; foreign lines (the record, stray output) and
-    malformed ones are ignored, never raised — transport can only lose
-    events, never crash a run. Only ``tool_call`` crosses: the pipe is
-    the sandbox's stdout, where anything inside can print a prefixed
-    line, so no other event type — no forged terminal marker, no
-    re-stamped phase — is taken on trust."""
+    back to events. The secret (the seat token) and every value in
+    ``extra_secrets`` — F-133: the session's placeholder, which the sandbox
+    holds and can print — are scrubbed from the raw line before parsing;
+    foreign lines (the record, stray output) and malformed ones are
+    ignored, never raised — transport can only lose events, never crash a
+    run. Only ``tool_call`` crosses: the pipe is the sandbox's stdout,
+    where anything inside can print a prefixed line, so no other event
+    type — no forged terminal marker, no re-stamped phase — is taken on
+    trust."""
+    scrub = tuple(dict.fromkeys(
+        value for value in (secret, *extra_secrets) if value))
 
     def forward(line: str) -> None:
         if not line.startswith(STREAM_PREFIX):
             return
-        if secret:
-            line = scrub_literal(line, secret)
+        for value in scrub:
+            line = scrub_literal(line, value)
         try:
             event = json.loads(line[len(STREAM_PREFIX):])
         except json.JSONDecodeError:
@@ -3260,6 +3283,15 @@ def run_session_sandboxed(
             profile, config, role if role is not None else seat_role(seat))
     except ProviderError as exc:
         raise SessionConfigError(str(exc)) from exc
+    # F-133: a kind the credential gateway cannot carry (Bedrock until
+    # F-120) is refused HERE, by name, before this entry's own credential
+    # lookup — so a bedrock seat always meets the one message, whether
+    # or not its keychain item exists, and the real token is never put
+    # in a session's env instead. (The fan-out has its own entry; the
+    # same refusal stands at its seam, in _run_prepared.)
+    refusal = gateway_refusal(spec.kind)
+    if refusal is not None:
+        raise SessionConfigError(refusal)
     credential = provider_token(spec.kind, base_url=spec.base_url)
     if not credential:
         raise SessionConfigError(
@@ -3820,6 +3852,8 @@ def _fanout_sandboxed(
                               ignore_errors=True)  # F-22 sibling
                 shutil.rmtree(settings.with_name(settings.name + "-record"),
                               ignore_errors=True)  # F-56 sibling
+                shutil.rmtree(settings.with_name(settings.name + "-gateway"),
+                              ignore_errors=True)  # F-133 sibling
                 if not keep_scratch:
                     shutil.rmtree(home.parent, ignore_errors=True)
                 # F-85 keep_scratch: the seat's scratch root — its HOME,
@@ -3922,6 +3956,12 @@ def _run_prepared(
                 profile, config, role if role is not None else seat_role(seat))
         except ProviderError as exc:
             raise SessionConfigError(str(exc)) from exc
+    # F-133 AC-3: a kind the credential gateway cannot carry is refused
+    # by name, HERE — before any credential is looked up and anything is
+    # started, so a bedrock seat always meets this one message.
+    refusal = gateway_refusal(spec.kind)
+    if refusal is not None:
+        raise SessionConfigError(refusal)
     credential = provider_token(spec.kind, base_url=spec.base_url) or ""
     if not credential:
         raise SessionConfigError(
@@ -3931,7 +3971,29 @@ def _run_prepared(
             "to start a session that cannot authenticate, and never falls "
             "back to another provider (F-59)."
         )
-    seat_env = spec.env(credential, timeout_ms)
+    # F-133: the real credential stops HERE — on the host. The session's
+    # env keeps today's names with the gateway's per-session placeholder;
+    # the gateway (outside every sandbox) swaps the real one in on the
+    # way to the provider. It lives exactly as long as the sandboxed run
+    # below: started by the real run_sandboxed a moment before srt
+    # (pre_launch), watched while the session runs (abort_when), and
+    # revoked in the finally at the end.
+    try:
+        gateway = CredentialGateway(
+            kind=spec.kind, base_url=spec.base_url or "", credential=credential,
+            settings_path=settings_path, factory_root=factory_root, seat=seat,
+            run_id=run_id, task_id=task_id,
+            # the session's wall clock, the teardown grace, and a margin:
+            # after this the gateway revokes itself even if the parent hangs
+            timeout_sec=timeout_min * 60.0 + teardown_grace_sec + 60.0)
+    except GatewayError as exc:
+        # a named set-up failure (AC-3): an endpoint the gateway cannot
+        # carry, or a base URL with no host or port. Nothing is launched.
+        raise SessionConfigError(str(exc)) from exc
+    seat_env = spec.env(gateway.placeholder, timeout_ms)
+    # ... and the one public file the pinned CLI needs to trust its own
+    # gateway's TLS. A path; the settings allow reading exactly it.
+    seat_env["NODE_EXTRA_CA_CERTS"] = str(gateway.ca_cert)
     # F-59 AC-5: the seat's model — the project's provider.models map for
     # this role (an explicit override still wins; none has meant "the
     # CLI default", which stays the shape for a self project with no
@@ -3961,6 +4023,9 @@ def _run_prepared(
         )
         toolkit_spec = {"staged": str(staged_toolkit), "items": toolkit["items"]}
         allow_read.append(staged_toolkit)
+    # F-133: the session's own gateway certificate — this file alone,
+    # never the gateway's directory (its record and state stay unread).
+    allow_read.append(gateway.ca_cert)
     # The spec lives inside the staged runner dir — OUTSIDE the clone
     # (finding 6): a stray file in the run dir would ride into the PR via
     # `git add -A`, leaking the prompt and the orchestrator's paths.
@@ -3983,10 +4048,11 @@ def _run_prepared(
                 "max_turns": max_turns,
                 "timeout_min": timeout_min,
                 # F-59: the provider travels as NAMES and the record
-                # block — never the credential VALUE (the token rides
-                # the sandbox env, not this file, which the session can
-                # read). The in-sandbox entry rebuilds the literal env
-                # from exactly these keys.
+                # block — never a credential VALUE (the session's
+                # placeholder rides the sandbox env, not this file, which
+                # the session can read; F-133: the real credential is
+                # never in either). The in-sandbox entry rebuilds the
+                # literal env from exactly these keys.
                 "env_keys": list(spec.env_keys),
                 "credential_key": spec.credential_key,
                 "provider": spec.provider_record(),
@@ -4041,84 +4107,170 @@ def _run_prepared(
         # task's contract declares its dependencies — otherwise installs
         # come from the lock, in the F-73 setup that already ran.
         drop_network_allowlist=not declared_dependencies,
+        # F-133: exactly this seat's inference host(s) go to the gateway's
+        # unix socket (build_settings derives the list from the same
+        # model_endpoint the allowlist does, so the two cannot drift).
+        mitm_socket=gateway.socket,
     )
     write_settings(settings, settings_path)
 
+    # F-133: from here on the gateway's life is attached to this call.
+    record: SessionRecord | None = None
+    # Scrubbed from every host-side stream, record and saved file: the
+    # real credential (as ever) and — F-133 — the session's placeholder
+    # with it, so nothing host-side carries a value that was live in it.
+    secrets = (credential, gateway.placeholder)
     try:
-        proc = run_sandboxed(
-            [sys.executable, "-c", _entry_bootstrap(runner_dir), str(spec_path)],
-            run_dir,
-            settings_path,
-            env=seat_env,
-            timeout=timeout_min * 60.0 + teardown_grace_sec,
-            srt_bin_path=srt_bin_path,
-            scratch=scratch,
-            toolchain=seat_toolchain,
-            # F-30: tool_call events stream out as prefixed lines while the
-            # session runs. Since F-56 that is ALL stdout carries — the
-            # record travels by the file named in the spec, and a stray
-            # record-looking stdout line is just a foreign line the
-            # forwarder ignores (transport can only lose events, never
-            # crash a run; the file is the one record).
-            on_stdout_line=(
-                trace_line_forwarder(trace_sink, secret=credential)
-                if trace_sink is not None else None
-            ),
-        )
-    except subprocess.TimeoutExpired as exc:
-        _report_escapee(seat, exc, True, trace_sink, run_dir, factory_root,
-                        run_id, task_id, credential)
-        # The outer wall clock fired. The record file is still read
-        # first: a session that finished and delivered its record before
-        # the runner hung (teardown, a straggler in the drain) is a
-        # session the factory keeps — the goal is never to lose a
-        # completed session, whatever happened to the process around it.
-        saved_record = _read_record_quietly(record_path)
-        if saved_record is not None:
-            # R2-1: the timeout path re-stamps the same way — the parent
-            # owns the provider fact whatever the file claims.
-            saved_record.provider = spec.provider_record()
-            # Review round 1 (the classify item): the record is USED but
-            # never silently — one event names the fact, so a record that
-            # only exists because the runner hung (and the file was
-            # planted rather than written) is observable, not buried in
-            # the return value. Same tiers as _report_escapee: the sink,
-            # else the run's own trace file, else stderr.
-            _report_timeout_record(
-                seat, saved_record, trace_sink, run_dir, factory_root,
-                run_id, task_id)
-            return saved_record
-        # text=True run: the streams are str (TimeoutExpired is
-        # generic; the unparameterized type widens to bytes). The
-        # isinstance locals narrow for the checker without handing
-        # session text to any new callee (the F-43 AC-6 tripwire).
-        out_text = exc.output if isinstance(exc.output, str) else ""
-        err_text = exc.stderr if isinstance(exc.stderr, str) else ""
-        tail = scrub_session_text(err_text, (credential,))[:RECORD_STDERR_TAIL_CHARS]
-        saved = _save_session_stdout(
-            out_text, run_dir, factory_root,
-            secrets=(credential,), stderr=err_text,
-        )
-        exc.add_note(_record_failure_text(
-            "the sandboxed session entry was killed at the orchestrator's "
-            "wall clock before its record was written",
-            exit_code=None, stderr_tail=tail,
-            kill_fact=_srt_kill_fact(tail), saved=saved,
-        ))
-        raise
-    _report_escapee(seat, proc, False, trace_sink, run_dir, factory_root,
-                    run_id, task_id, credential)
-
-    record = _read_record(record_path, proc, run_dir, factory_root,
-                          credential)
-    # R2-1: the parent RE-STAMPS the provider from ITS resolver's spec on
-    # every path that returns a record — the record file is
-    # session-writable, so its provider claim is evidence of nothing;
-    # usage stays session-reported telemetry (validated), but WHO ran is
-    # the parent's fact. Covers the single session and every fan-out
-    # seat (they all return through here).
-    record.provider = spec.provider_record()
+        try:
+            proc = run_sandboxed(
+                [sys.executable, "-c", _entry_bootstrap(runner_dir), str(spec_path)],
+                run_dir,
+                settings_path,
+                env=seat_env,
+                timeout=timeout_min * 60.0 + teardown_grace_sec,
+                srt_bin_path=srt_bin_path,
+                scratch=scratch,
+                toolchain=seat_toolchain,
+                # F-30: tool_call events stream out as prefixed lines while
+                # the session runs. Since F-56 that is ALL stdout carries —
+                # the record travels by the file named in the spec, and a
+                # stray record-looking stdout line is just a foreign line
+                # the forwarder ignores (transport can only lose events,
+                # never crash a run; the file is the one record).
+                # F-133: the placeholder is scrubbed with the real
+                # credential — the sandbox holds it and can print it.
+                on_stdout_line=(
+                    trace_line_forwarder(trace_sink, secret=credential,
+                                         extra_secrets=secrets)
+                    if trace_sink is not None else None
+                ),
+                # F-133: the gateway starts HERE, inside the trusted
+                # launch path, a moment before srt — and its death is the
+                # run's death, long before the CLI's own retry budget.
+                pre_launch=gateway.start,
+                abort_when=gateway.dead,
+            )
+        except GatewayError as exc:
+            # a named set-up failure (AC-3): nothing was launched
+            raise SessionConfigError(str(exc)) from exc
+        except SandboxAborted as exc:
+            # F-133 AC-3: the gateway exited before the session ended.
+            _report_escapee(seat, exc, True, trace_sink, run_dir,
+                            factory_root, run_id, task_id, secrets)
+            record = _gateway_died_record(
+                seat, spec, gateway, exc, record_path, run_dir,
+                factory_root, secrets)
+        except subprocess.TimeoutExpired as exc:
+            _report_escapee(seat, exc, True, trace_sink, run_dir,
+                            factory_root, run_id, task_id, secrets)
+            # The outer wall clock fired. The record file is still read
+            # first: a session that finished and delivered its record
+            # before the runner hung (teardown, a straggler in the drain)
+            # is a session the factory keeps — the goal is never to lose
+            # a completed session, whatever happened to the process
+            # around it.
+            saved_record = _read_record_quietly(record_path)
+            if saved_record is not None:
+                # R2-1: the timeout path re-stamps the same way — the
+                # parent owns the provider fact whatever the file claims.
+                saved_record.provider = spec.provider_record()
+                # Review round 1 (the classify item): the record is USED
+                # but never silently — one event names the fact, so a
+                # record that only exists because the runner hung (and
+                # the file was planted rather than written) is
+                # observable, not buried in the return value. Same tiers
+                # as _report_escapee: the sink, else the run's own trace
+                # file, else stderr.
+                _report_timeout_record(
+                    seat, saved_record, trace_sink, run_dir, factory_root,
+                    run_id, task_id)
+                record = saved_record
+            else:
+                # text=True run: the streams are str (TimeoutExpired is
+                # generic; the unparameterized type widens to bytes). The
+                # isinstance locals narrow for the checker without handing
+                # session text to any new callee (the F-43 AC-6 tripwire).
+                out_text = exc.output if isinstance(exc.output, str) else ""
+                err_text = exc.stderr if isinstance(exc.stderr, str) else ""
+                tail = scrub_session_text(err_text, secrets)[:RECORD_STDERR_TAIL_CHARS]
+                saved = _save_session_stdout(
+                    out_text, run_dir, factory_root,
+                    secrets=secrets, stderr=err_text,
+                )
+                exc.add_note(_record_failure_text(
+                    "the sandboxed session entry was killed at the "
+                    "orchestrator's wall clock before its record was written",
+                    exit_code=None, stderr_tail=tail,
+                    kill_fact=_srt_kill_fact(tail), saved=saved,
+                ))
+                raise
+        else:
+            _report_escapee(seat, proc, False, trace_sink, run_dir,
+                            factory_root, run_id, task_id, secrets)
+            record = _read_record(record_path, proc, run_dir, factory_root,
+                                  secrets)
+            # R2-1: the parent RE-STAMPS the provider from ITS resolver's
+            # spec on every path that returns a record — the record file
+            # is session-writable, so its provider claim is evidence of
+            # nothing; usage stays session-reported telemetry (validated),
+            # but WHO ran is the parent's fact. Covers the single session
+            # and every fan-out seat (they all return through here).
+            record.provider = spec.provider_record()
+    finally:
+        # F-133 AC-4: the gateway lives exactly as long as this call. On
+        # every exit path it is revoked (idempotent) and its host-side
+        # summary is stamped onto whatever record leaves here — as the
+        # parent's fact, like `provider`, never the session's to write.
+        summary = gateway.close()
+        if record is not None:
+            record.gateway = summary
+    assert record is not None
     return record
+
+
+def _gateway_died_record(
+    seat: str,
+    spec: Any,
+    gateway: CredentialGateway,
+    exc: SandboxAborted,
+    record_path: Path,
+    run_dir: Path,
+    factory_root: Path | None,
+    secrets: "Sequence[str]",
+) -> SessionRecord:
+    """The record of a session whose credential gateway exited before the
+    session ended (F-133 AC-3).
+
+    An infrastructure failure, in the three ways the rest of the factory
+    reads one. ``status`` is ``failed`` with the reason
+    :data:`~factory.gateway.GATEWAY_DIED`: a reviewer that ends here
+    carries no verdict, so nothing downstream can count it as a PASS or
+    as a finding. ``api_status`` is None and the reason holds no quota
+    word, so F-122's classifier reads it as not quota — whatever the CLI
+    had managed to print. The gateway's own summary rides along, saying
+    how it ended and what it had forwarded.
+
+    A session that had already delivered a COMPLETED record as its
+    gateway died keeps it: its work stands.
+    """
+    summary = gateway.close()
+    saved = _read_record_quietly(record_path)
+    if saved is not None and saved.status == "completed":
+        saved.provider = spec.provider_record()
+        saved.gateway = summary
+        return saved
+    _save_session_stdout(exc.output, run_dir, factory_root, secrets=secrets,
+                         stderr=exc.stderr)
+    text = (
+        "the credential gateway for this session exited before the "
+        f"session ended ({summary.get('exit')}, after "
+        f"{summary.get('requests', 0)} forwarded request(s)), so the "
+        "session was stopped: an infrastructure failure — not quota, "
+        "and not a review finding")
+    return SessionRecord(
+        seat=seat, status="failed", reason=GATEWAY_DIED, is_error=True,
+        terminal_reason=GATEWAY_DIED, result=text,
+        provider=spec.provider_record(), gateway=summary)
 
 
 def _open_record_once(path: Path) -> "tuple[str | None, str | None]":
@@ -4165,7 +4317,7 @@ def _read_record(
     proc: subprocess.CompletedProcess,
     run_dir: Path,
     factory_root: Path | None,
-    token: str,
+    token: "str | Sequence[str]",
 ) -> SessionRecord:
     """Read and parse the session's record file; every failure is the ONE
     record-failure error (F-56 AC-2), naming the srt exit code, the
@@ -4198,10 +4350,11 @@ def _read_record(
     # already-scrubbed tail (srt's own words are plain ASCII; the seam
     # keeps ordinary text and only a literal secret or a control byte
     # could alter them, neither of which srt emits).
-    tail = scrub_session_text(proc.stderr or "", (token,))[:RECORD_STDERR_TAIL_CHARS]
+    secrets = ((token,) if isinstance(token, str) else check_secrets(token))
+    tail = scrub_session_text(proc.stderr or "", secrets)[:RECORD_STDERR_TAIL_CHARS]
     saved = _save_session_stdout(
         proc.stdout, run_dir, factory_root,
-        secrets=(token,), stderr=proc.stderr or "",
+        secrets=secrets, stderr=proc.stderr or "",
     )
     raise SessionRecordError(
         _record_failure_text(
@@ -4307,7 +4460,7 @@ def _report_escapee(
     seat: str, outcome: Any, timed_out: bool,
     trace_sink: "Callable[[dict[str, Any]], None] | None",
     run_dir: Path, factory_root: Path | None,
-    run_id: str | None, task_id: str | None, token: str,
+    run_id: str | None, task_id: str | None, token: "str | Sequence[str]",
 ) -> None:
     """F-47 (I-9): a session whose drain force-closed pipes left a process
     alive outside the killed group — holding the seat token. One
@@ -4319,6 +4472,7 @@ def _report_escapee(
     streams = getattr(outcome, "force_closed_pipes", ()) or ()
     if not streams:
         return
+    secrets = ((token,) if isinstance(token, str) else check_secrets(token))
     event = escapee_event(f"session:{seat}", streams, timed_out=timed_out)
     try:
         if trace_sink is not None:
@@ -4327,7 +4481,7 @@ def _report_escapee(
         root = Path(factory_root) if factory_root is not None else None
         if root is not None and run_id:
             TraceWriter(root, run_dir.parent.name, run_id, task_id or "-",
-                        extra_secrets=(token,) if token else ()).append(event)
+                        extra_secrets=secrets).append(event)
             return
     except Exception:  # noqa: BLE001 — the alarm never steers the run
         pass
@@ -4471,8 +4625,9 @@ def _main(argv: list[str] | None = None) -> int:
         if not credential:
             raise SessionConfigError(
                 f"no {credential_key} in the environment — the "
-                "orchestrator passes the provider credential via the "
-                "sandbox env (keychain item per provider kind)"
+                "orchestrator passes the session's per-session "
+                "placeholder via the sandbox env (F-133: the real "
+                "credential stays with the host-side gateway)"
             )
         if not spec.get("record_path"):
             raise SessionConfigError(

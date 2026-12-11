@@ -41,6 +41,28 @@ def _no_ambient_spend(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+
+@pytest.fixture(autouse=True)
+def _fresh_credential_registry():
+    """F-133: the sandbox's env boundary refuses a credential this
+    process's resolver returned — remembered by digest, for as long as
+    the process lives. Right for one factory run; wrong for a test
+    worker, where every test shares one process: a token one test
+    resolved would refuse the same characters in a later test, by order
+    alone. The registry is emptied before every test, so none inherits
+    another's.
+
+    ``tests/test_f133.py::test_the_credential_registry_is_emptied_before_every_test``
+    runs a child pytest on this file to prove the harness applies it.
+    Nothing to empty (a tree without the registry): nothing is done.
+    """
+    import factory.provider as provider_module
+
+    registry = getattr(provider_module, "_REAL_CREDENTIAL_DIGESTS", None)
+    if registry is not None:
+        registry.clear()
+
+
 @pytest.fixture(autouse=True)
 def _no_registry_network(monkeypatch):
     """F-71: no test may reach a package registry. The registry client's

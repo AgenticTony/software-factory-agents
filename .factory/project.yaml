@@ -648,6 +648,17 @@ paths:
     # day they exist.
     - "tests/test_f132.py"
     - "tests/_support/f132.py"
+    # F-133: the credential-gateway tests judge what keeps a real provider
+    # credential out of every sandbox — the planted session's hunt, each
+    # refusal layer with its own test (placeholder, host, path, and the
+    # shapes the pinned CLI never sends), the fail-closed set-up
+    # refusals, the gateway-death classification, the lifecycle (revoke,
+    # crash, deadline, orphan sweep), the choke point and the one seam.
+    # The support module builds the local provider stand-in, the
+    # gateway's wire client and the planted session those verdicts rest
+    # on. Same precedent, protected from the day they exist.
+    - "tests/test_f133.py"
+    - "tests/_support/f133.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

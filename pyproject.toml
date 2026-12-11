@@ -23,6 +23,14 @@ dependencies = [
     # api_error_status — which 0.1.x drops entirely. A drift here must be a
     # red CI run, not a silent behaviour change.
     "claude-agent-sdk==0.2.168",
+    # F-133: the credential gateway mints, per session, an ephemeral CA
+    # and one leaf certificate — the TLS the session's own leg to the
+    # gateway runs on. The stdlib's ``ssl`` loads a chain but cannot make
+    # one. It sat in every environment only transitively
+    # (claude-agent-sdk -> mcp -> PyJWT); F-133 depends on it directly,
+    # so it is declared and exact-pinned like the rest (F-51).
+    # Owner-approved 2026-12-10 (the F-133 contract amendment).
+    "cryptography==51.0.1",
 ]
 
 [project.optional-dependencies]
