@@ -5823,12 +5823,15 @@
         "F-63",
         "F-66",
         "F-67",
-        "F-68"
+        "F-68",
+        "F-100",
+        "F-133"
       ],
       "risk": [
         "factory_control",
         "privacy",
-        "external_service"
+        "external_service",
+        "safety"
       ],
       "gates": {
         "spec_approval": true,
@@ -5838,7 +5841,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "Start and confirm are the only writes, and only the owner's click makes either happen. The dashboard gains exactly two POST routes: `POST /onboard/start` (starts an onboarding session for a named new project) and `POST /onboard/confirm` (carries out one proposed write). Both enforce F-34 AC-2's per-launch token, exact `Host` and matching `Origin`; a confirm carries a one-time nonce bound to the proposal's kind and the hash of its exact content, and a reused nonce or changed content gets 409 and writes nothing. The confirm card is built by the server from the onboarding state file, never from agent text (F-35 AC-2). No agent tool, route or token reaches `/onboard/confirm`. Test: one test per refusal (token, Host, Origin, reused nonce, changed content); a scripted session that tries every tool leaves everything outside its own state file byte-identical; one end-to-end start and confirm from a page served as `localhost`.",
+          "text": "The dashboard's write routes are guarded, and only the owner's click writes. `factory dashboard --onboard` adds exactly four POST routes, one declared set `ONBOARD_POST_ROUTES` in the dashboard code that later work orders (F-34, F-35) extend in their own code: `POST /onboard/start` (a new onboarding for a named project), `POST /onboard/answer` (record or park one answer), `POST /onboard/confirm` (carry out one proposed write) and `POST /onboard/advise` (one advisor turn, AC-4). Before any work, every POST must carry a `Host` of exactly `127.0.0.1:<port>` or `localhost:<port>` (F-31 AC-2's set), an `Origin` equal to `http://` plus that Host, `Content-Type: application/json`, the per-launch random token in a request header (compared in constant time) and a body of at most 64 KB; otherwise it gets 403, 415 or 413, is recorded, and starts and writes nothing. The token never appears in a URL, a log, a trace or a record. Only `confirm` writes outside `<factory_root>/onboarding/<project>/`; it carries a one-time nonce bound to the proposal's kind and the hash of its exact content, and a reused nonce or changed content gets 409 and writes nothing. The confirm card is built by the server from the onboarding state file and escaped with `escape_approval_text`, never from model text. Without `--onboard`, F-31 AC-2 holds unchanged (GET only, everything else 405). Test: one test per refusal (Host, Origin, content type, size, token, reused nonce, changed content); F-31's route sweep run both ways, asserting that with `--onboard` the routes accepting POST are exactly the declared set (in tests/test_f69.py, never editing tests/test_f31.py); one end-to-end start, answer and confirm from a page served as `localhost`.",
           "check": {
             "type": "test",
             "ref": "tests/test_f69.py::test_ac_1"
@@ -5846,7 +5849,7 @@
         },
         {
           "id": "AC-2",
-          "text": "The interview asks every gate question before anything is written, and records each answer in `<factory_root>/onboarding/<project>/state.json` (0600 in 0700): whose project it is (`data_owner`); the model provider and region, refusing a choice F-59 would refuse at load (a client with Z.ai); for a client, whether a DPA or written consent is on file; whether a repo exists (GitHub remote, local folder only, or nothing), and if nothing, the stack and the GitHub account (F-70); setup, lint, typecheck and test commands; where the plan lives and whether the planning docs are current with what has shipped; protected and risk paths; the deploy target (deploy gate always human in v0); docs and network allowlists; default budgets within the F-64 caps; an optional monthly cost cap. Answers the repo already holds (commands from its CI files, dependencies, existing protected paths, default branch) are detected and shown for the owner to confirm, never assumed. Test: a scripted interview over a fixture repo detects its CI commands and asks only the rest; a client + Z.ai answer is refused with the F-59 reason; nothing is written before the last answer.",
+          "text": "The interview is server-side: the questions, the detection and every recorded answer come from code, and no model chooses or records an answer. It asks every gate question before any write is proposed, and records each answer in `<factory_root>/onboarding/<project>/state.json` (0600 in 0700, schema-validated on load); a project name holding `/`, `..`, an absolute path or naming a symlinked directory is refused. The questions: the project's type (web app, mobile app, backend API, library or CLI, other), which offers that type's default commands, live checks, protected paths and deploy target for the owner to confirm; whose project it is (`data_owner`) and, for a client, whether a DPA or written consent is on file; the model restriction, answered through `stack_for` (`none`, `no_china`, `contained`), plus an EU-only answer, recorded as `contained` with region EU, at which onboarding stops naming F-120 while no contained provider in an EU region is configured; refusing a choice F-59 would refuse at load (a client with Z.ai); whether a repo exists (GitHub remote, local folder only, or nothing; for nothing, the stack and GitHub account F-70 uses); setup, lint, typecheck and test commands; where the plan lives and whether it is current with what has shipped; protected and risk paths; the deploy target (the deploy gate is always human in v0); docs and network allowlists; default budgets within the F-64 caps; an optional monthly cost cap. Every question shows written notes on what each answer changes. Answers the repo already holds (commands from its CI files, dependencies, existing protected paths, default branch) are detected and shown for the owner to confirm, never assumed, and win over the type's defaults. Test: a scripted interview over a fixture repo detects its CI commands and asks only the rest; a type's defaults are offered and a detected command overrides one; a client + Z.ai answer is refused with the F-59 reason; an EU-only answer stops naming F-120; nothing outside the state file is written before the last answer.",
           "check": {
             "type": "test",
             "ref": "tests/test_f69.py::test_ac_2"
@@ -5854,7 +5857,7 @@
         },
         {
           "id": "AC-3",
-          "text": "Each answer is carried out as a proposed write the owner confirms: the adapter (`.factory/project.yaml`), the data-processing record (`.factory/data-processing.md`), a branch and PR in the project repo carrying both, and the keychain item check (presence only, never the value). Every proposed adapter passes `load_profile` and `factory doctor` (F-66) before its card is shown; a failing one is fixed in the session, never shown. Nothing is pushed to the default branch. Test: a scripted onboarding produces exactly these proposals; a confirmed adapter loads clean; a declined one writes nothing; an adapter that `factory doctor` flags is never offered.",
+          "text": "Any question can be answered \"not sure yet\": it is parked, and the page shows what a parked answer blocks. A parked model restriction or data owner blocks every proposed write and every check or session that would run a model; a parked deploy target blocks nothing before the first run. Nothing that depends on a parked answer is proposed. The state survives a dashboard restart; resuming shows the parked questions first, and the project's lifecycle card (F-68) shows it as onboarding with its parked count. Test: parking the model restriction blocks the adapter proposal, the readiness run and the advisor's project stack, and names the question; parking the deploy target lets the interview reach its proposals; a restarted dashboard resumes the same state with parked questions first.",
           "check": {
             "type": "test",
             "ref": "tests/test_f69.py::test_ac_3"
@@ -5862,7 +5865,7 @@
         },
         {
           "id": "AC-4",
-          "text": "Onboarding runs every check the F-13 pilot hit and shows each result on the project's checklist (F-68): the provider credential is present; `gh` can push to the repo; the default branch has the protection and required checks the factory admits (F-26); the local checkout is clean; open PRs that touch the same files as onboarding's own PR are listed; the readiness run passes every profile command unattended in the real sandbox on a clean clone; `factory doctor` is clean. A failing check names the exact fix and blocks the next step; nothing is silently skipped. Test: one fixture per failing check shows its named fix and blocks; an all-passing fixture reaches the next step.",
+          "text": "An advisor helps the owner decide, and cannot decide. Beside any question, the owner can open an advisor chat: a new `onboarding_advisor` seat with a read-only sandbox whose network is the model provider's host alone (a `build_settings` option; a test asserts `allowedDomains` is exactly that host), no GitHub token, Write, Edit, NotebookEdit, Bash, WebFetch, WebSearch and Task denied in `disallowed_tools` (a test per tool), no in-process tools, and nothing of the project's repo or the factory's records readable. It answers from the question, its notes and what the owner types. It cannot record an answer: no route, tool or token it reaches writes the state file, and its text never reaches a confirm card or a recorded answer (a test plants an answer-shaped reply and the state file is unchanged). Its stack: while the model restriction is unanswered or parked, the no-china stack, with a notice on the panel not to share client-identifying detail until the restriction is answered; once answered, the stack `stack_for` gives; a `contained` answer with no contained stack configured refuses to start the advisor, naming the reason. Its prompt `prompts/onboarding_advisor.md` is pinned like the other seats (F-09 AC-2). Each turn is recorded host-side with its provider, model and tokens (F-59), and the real credential stays at the F-133 gateway. Test: the seat's settings and denied tools; the planted answer-shaped reply; the stack before and after the restriction answer; the contained refusal.",
           "check": {
             "type": "test",
             "ref": "tests/test_f69.py::test_ac_4"
@@ -5870,10 +5873,26 @@
         },
         {
           "id": "AC-5",
-          "text": "Onboarding ends at ready for the first run: it runs the import (F-67, a session the owner confirms starting), shows the import review (possibly shipped, dropped criteria, gate overrides, the diff) for the owner to accept, then proposes the best first task with its acceptance refs and `scope.paths` already checked for approvability (exact test refs, tight scope, no catch-all) and the reasons it was chosen. The owner's three acts (`factory approve --profile`, accepting the import, approving the first task) are shown as the exact command or confirm card, never taken. Test: a scripted onboarding over a fixture repo with a planning doc reaches \"ready for first run\" with the three owner acts pending and nothing approved; the proposed first task passes `_check_approvable`.",
+          "text": "Each answer is carried out as a proposed write the owner confirms: the adapter (`.factory/project.yaml`), the data-processing record (`.factory/data-processing.md`), a branch and PR in the project repo carrying both, and the keychain item check (presence only, never the value). Every proposed adapter passes `load_profile` and `factory doctor` (F-66) before its card is shown; a failing one is never shown, and the answer it came from is asked again with doctor's named fix. Nothing is pushed to the default branch. Test: a scripted onboarding produces exactly these proposals; a confirmed adapter loads clean; a declined one writes nothing; an adapter `factory doctor` flags is never offered, and its answer is asked again naming the fix.",
           "check": {
             "type": "test",
             "ref": "tests/test_f69.py::test_ac_5"
+          }
+        },
+        {
+          "id": "AC-6",
+          "text": "Onboarding runs every check the F-13 pilot hit and shows each result on the project's checklist (F-68): the provider credential is present; `gh` can push to the repo; the default branch has the protection and required checks the factory admits (F-26); the local checkout is clean; open PRs that touch the same files as onboarding's own PR are listed; the readiness run passes every profile command unattended in the real sandbox on a clean clone; `factory doctor` is clean. A failing check names the exact fix and blocks the next step; nothing is silently skipped. Test: one fixture per failing check shows its named fix and blocks; an all-passing fixture reaches the next step.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f69.py::test_ac_6"
+          }
+        },
+        {
+          "id": "AC-7",
+          "text": "Onboarding ends at ready for the first run: it runs the import (F-67, a session the owner confirms starting), shows the import review (possibly shipped, dropped criteria, gate overrides, the diff) for the owner to accept, then proposes the best first task, chosen by code: it passes `_check_approvable`, then the tightest `scope.paths` and exact test refs win, and the reasons shown are those facts. The owner's three acts (`factory approve --profile`, accepting the import, approving the first task) are shown as the exact command or confirm card, never taken. Test: a scripted onboarding over a fixture repo with a planning doc reaches \"ready for first run\" with the three owner acts pending and nothing approved; the proposed first task passes `_check_approvable`, and a looser candidate loses to a tighter one with the reason named.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f69.py::test_ac_7"
           }
         }
       ],
@@ -5884,7 +5903,68 @@
         "max_attempts": 3,
         "max_turns": 200,
         "wall_clock_min": 150
-      }
+      },
+      "scope": {
+        "paths": [
+          "factory/onboarding.py",
+          "factory/onboardweb.py",
+          "factory/dashboard.py",
+          "factory/cli.py",
+          "factory/lifecycle.py",
+          "factory/session.py",
+          "factory/sandbox.py",
+          "factory/prompts.py",
+          "factory/data/prompts/onboarding_advisor.md",
+          "factory/data/schema/onboarding.schema.json",
+          "tests/test_f69.py",
+          "tests/_support/f69.py",
+          "tests/test_f09.py",
+          ".factory/tasks.json",
+          ".factory/project.yaml",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "README.md",
+          "DESIGN-LOCAL-FACTORY.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      },
+      "slices": [
+        {
+          "id": "S1",
+          "text": "The guarded write routes, the onboarding state file and the server-side interview with parking and resume.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-1",
+            "AC-2",
+            "AC-3"
+          ]
+        },
+        {
+          "id": "S2",
+          "text": "The onboarding advisor seat: read-only, model host only, no tools, its prompt pinned, its stack following the restriction answer.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-4"
+          ]
+        },
+        {
+          "id": "S3",
+          "text": "The confirmed writes (adapter, data-processing record, branch and PR, keychain presence) and every readiness check on the checklist.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-5",
+            "AC-6"
+          ]
+        },
+        {
+          "id": "S4",
+          "text": "The import on the owner's confirm, its review, and the first task chosen by code, ending at ready for the first run.",
+          "status": "todo",
+          "acceptance_ids": [
+            "AC-7"
+          ]
+        }
+      ]
     },
     {
       "id": "F-70",
