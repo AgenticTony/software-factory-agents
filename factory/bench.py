@@ -124,7 +124,7 @@ from factory.l1 import DEFAULT_TEST_REF, _ref_command, not_collected_evidence
 # through the sandboxed GATE runner — the replay head is agent code
 # (gates.run_command is the fixtures-only shape its own docstring
 # disclaims for production).
-from factory.orchestrator import gate_settings, sandboxed_runner
+from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
     GIT_HARDENING,

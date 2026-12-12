@@ -420,7 +420,7 @@ def run_verify_check(
     if not verify_cfg:
         raise ValueError(f"project {profile.get('name')!r} declares no verify block")
 
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import cleanup_run, create_run
 
     root = Path(factory_root)

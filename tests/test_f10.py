@@ -42,10 +42,10 @@ from factory.l1 import L1Report
 from factory.mergeorder import Protection
 from factory.orchestrator import (
     PullRequest,
-    reclaim_runs,
     run_loop,
     run_once,
 )
+from factory.pipeline.gatesandbox import reclaim_runs
 from factory.prbody import (
     REQUIRED_SECTIONS,
     PRBodyError,
@@ -920,7 +920,7 @@ def test_gate_runner_uses_a_run_local_venv_not_ambient_pip(
     ambient PATH is then never resolved, and ``pip``/``python`` land in
     the run's venv. The venv is git-excluded, so the clean-tree gate
     still sees a clean checkout."""
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.sandbox import build_settings, write_settings
 
     repo = tmp_path / "source-repo"
@@ -966,7 +966,7 @@ def test_gate_runner_uses_a_run_local_venv_not_ambient_pip(
     )
     write_settings(settings, run.settings_path)
 
-    runner = orch.sandboxed_runner(run.root, run.settings_path)
+    runner = gatesandbox.sandboxed_runner(run.root, run.settings_path)
     result = runner(
         "probe",
         'pip --version && python -c "import sys; print(\'prefix:\' + sys.prefix)"',
@@ -992,7 +992,7 @@ def test_committed_venv_is_refused_and_flagged(tmp_path: Path):
     (factory infrastructure inside the clone is never agent-writable),
     and the gate venv creation refuses outright when ``<run>/.venv``
     already exists — before a single gate command can run through it."""
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.runs import RunError
 
     planted = ".venv/lib/python3.11/site-packages/evil.pth"
@@ -1029,7 +1029,7 @@ def test_committed_venv_is_refused_and_flagged(tmp_path: Path):
     run = create_run("fixture", repo, factory_root=root, ref="HEAD")
     assert (run.root / ".venv").is_dir(), "fixture setup error: no planted venv"
     with pytest.raises(RunError, match="already exists"):
-        orch.sandboxed_runner(run.root, run.settings_path)
+        gatesandbox.sandboxed_runner(run.root, run.settings_path)
 
 
 def test_gate_venv_exclude_line_is_written_once(tmp_path: Path):
@@ -1039,7 +1039,7 @@ def test_gate_venv_exclude_line_is_written_once(tmp_path: Path):
     ``.git/info/exclude``."""
     import shutil as _shutil
 
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
 
     repo = tmp_path / "source-repo"
     repo.mkdir()
@@ -1053,9 +1053,9 @@ def test_gate_venv_exclude_line_is_written_once(tmp_path: Path):
     (root / "holdouts").mkdir(parents=True)
     run = create_run("fixture", repo, factory_root=root)
 
-    orch._create_gate_venv(run.root)
+    gatesandbox._create_gate_venv(run.root)
     _shutil.rmtree(run.root / ".venv")  # the one way creation can re-run
-    orch._create_gate_venv(run.root)
+    gatesandbox._create_gate_venv(run.root)
     exclude = (run.root / ".git" / "info" / "exclude").read_text()
     assert exclude.count("/.venv/\n") == 1, exclude
 

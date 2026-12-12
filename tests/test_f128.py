@@ -644,7 +644,7 @@ def _token_gone(token: str) -> bool:
 def test_sandbox_kills_backgrounded_process(tmp_path: Path):
     """B2: through the real sandboxed_runner a backgrounded process is
     killed after a pass and on a timeout."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import cleanup_run, create_run
     from factory.verify import run_verify
 
@@ -922,7 +922,7 @@ def test_runner_required_and_evidence_size_cap(tmp_path: Path, monkeypatch):
 
 def test_sandbox_strips_credentials_and_blocks_egress(tmp_path: Path, monkeypatch):
     """Verify under sandboxed_runner strips credential-shaped env vars and blocks unlisted hosts."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import cleanup_run, create_run
     from factory.verify import run_verify
 

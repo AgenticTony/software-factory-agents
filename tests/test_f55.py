@@ -1310,6 +1310,31 @@ def test_the_decider_is_the_deepest_failing_layer():
     assert [layer.name for layer in registry] == ["L0", "L1", "L2"]
 
 
+def test_the_gate_runner_refuses_a_repo_other_than_its_clone(tmp_path, monkeypatch):
+    """F-05: the sandboxed gate runner is bound to the run's clone. It refuses
+    to run a command anywhere else, before anything is executed — the
+    settings it was built with confine it to that one directory.
+
+    Found untested by the move of the runner (S2b, 2026-12-11). With the
+    refusal removed no test failed: none quotes it, and no caller passes
+    another repo. This pins what the code did before the move and does
+    after it: the refusal, by its words, and that nothing ran.
+    """
+    import factory.pipeline.gatesandbox as gatesandbox
+
+    clone, elsewhere = tmp_path / "clone", tmp_path / "elsewhere"
+    clone.mkdir()
+    elsewhere.mkdir()
+    # The runner's venv is not this test's subject: the clone's settings
+    # file need not exist either, the refusal comes before either is read.
+    monkeypatch.setattr(gatesandbox, "_create_gate_venv", lambda run_dir: run_dir / ".venv")
+    runner = gatesandbox.sandboxed_runner(clone, clone / "settings.json")
+    with pytest.raises(RuntimeError, match=re.escape(
+            f"sandboxed runner is bound to {clone}, refusing to run in {elsewhere}")):
+        runner("probe", "true", elsewhere, 5)
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_ac_6():
     """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and
     function-local) imports a name from the module that defines it, and no

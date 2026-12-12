@@ -1467,7 +1467,7 @@ def _l2_review(
     record the review starts."""
     from factory import orchestrator
     from factory.models import reviewer_seat_role
-    from factory.pipeline import accounting
+    from factory.pipeline import accounting, gatesandbox
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
     diff = _git(repo, "diff", "--no-color", "--no-ext-diff",
                 f"{base_ref}...{head_ref}")
@@ -1575,7 +1575,7 @@ def _l2_review(
             protected=list((profile.get("paths") or {}).get("protected") or []),
             system_prompt=assemble_verifier_prompt(profile),
             srt_bin_path=None, run_id=None, task_id=None, toolkit=None,
-            parallel=orchestrator.verifier_parallel(profile),
+            parallel=gatesandbox.verifier_parallel(profile),
             remaining_min=lambda: SEAT_TIMEOUT_MIN * max(1, session_count),
             timeout_cap_min=SEAT_TIMEOUT_MIN,
             max_turns=SEAT_MAX_TURNS,
@@ -2413,8 +2413,7 @@ def grade_case(
         pass of whose grading was no vote or a failed session; ``grading``
         ``graded``, ``failed`` (a stage left unknown) or ``voided``.
     """
-    from factory import orchestrator
-    from factory.pipeline import accounting
+    from factory.pipeline import accounting, gatesandbox
     findings = [finding for finding in raw if isinstance(finding, L2Finding)]
     void = {
         "stages": {stage: False for stage in escapes.STAGES}, "graded": [],
@@ -2447,7 +2446,7 @@ def grade_case(
             seat_roles=["grader"] * len(prompts),
             # The verifier fan-out's own cap: a review of N findings is
             # 2N grader sessions — a sliding pool, never all at once.
-            max_workers=orchestrator.verifier_parallel(profile),
+            max_workers=gatesandbox.verifier_parallel(profile),
         ))
         if usage_out is not None:
             usage_out.extend(records)
@@ -2843,7 +2842,7 @@ def run_stored_cases(
     control_records: list[dict] = []
     voided = 0
     disagreements = 0
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
 
     prepared: list[tuple[StoredCase, dict, Path, tuple[str, ...], Any]] = []
     try:
@@ -5018,7 +5017,7 @@ def run_on_demand_eval(
 
     Builds a fresh SoloAdventurer fixture, runs every seeded bug and
     known-clean diff through the full validator — L0 and L1 through the
-    pinned srt sandbox (:func:`factory.orchestrator.sandboxed_runner`,
+    pinned srt sandbox (:func:`factory.pipeline.gatesandbox.sandboxed_runner`,
     the same gate path a real run uses), L2 as F-38's parallel reviewer
     and verifier over **real model sessions**
     (:func:`factory.session.run_session_sandboxed`, the default) — and
@@ -5087,15 +5086,16 @@ def _run_under_lease(factory_root: Path, out_path: "Path | None", *,
                    keep_fixture: bool, config) -> dict:
     """The eval's body, run under :func:`_eval_lease` (its signature is
     :func:`run_on_demand_eval`'s after the config is loaded)."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import RunDir, project_component
     # F-132 (review round 2): the seat prompts as they stand BEFORE the
     # first session; compared with the end of the run below.
     hashes_before = seat_prompt_hashes()
-    # F-54 (A-6): the names above are PUBLIC orchestrator entry points
-    # (review_prompt, run_verifier_fanout, gate_settings,
-    # sandboxed_runner) — the eval measures the pipeline the queue
-    # actually runs, so it calls the orchestrator's own functions, never
+    # F-54 (A-6): the names above are PUBLIC entry points (review_prompt,
+    # run_verifier_fanout on the orchestrator; gate_settings and
+    # sandboxed_runner on factory.pipeline.gatesandbox, where the
+    # orchestrator reads them too, F-55) — the eval measures the pipeline
+    # the queue actually runs, so it calls the functions the queue runs, never
     # a copy that could drift. tests/test_f54.py::test_ac_2 holds this:
     # no orchestrator private is reachable from this module.
 

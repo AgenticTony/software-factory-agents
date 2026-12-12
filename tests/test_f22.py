@@ -923,7 +923,7 @@ def test_reclaim_sweep_removes_a_stray_staged_toolkit(tmp_path: Path):
     """The reclaim path too: an abandoned run's stray ``-toolkit`` dir
     under ``sandbox/`` is swept like ``-runner``/``-scratch`` (the F-26
     stray regex knows the sibling)."""
-    from factory.orchestrator import reclaim_runs
+    from factory.pipeline.gatesandbox import reclaim_runs
     from factory.state import TaskQueue
 
     root = tmp_path / "factory-root"

@@ -1343,7 +1343,7 @@ def test_the_store_sits_outside_every_seats_sandbox(tmp_path, monkeypatch):
     from factory.contract import load_profile
     from factory.escapes import EscapeError, assert_outside_allowlists, store_path
     from factory.eval import EvalError, run_stored_cases, seat_settings
-    from factory.orchestrator import gate_settings
+    from factory.pipeline.gatesandbox import gate_settings
     from factory.prompts import assemble_grader_prompt
     from factory.runs import RunDir
 

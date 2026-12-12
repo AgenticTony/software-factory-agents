@@ -266,6 +266,7 @@ def test_setup_sees_the_gate_settings_on_every_attempt(tmp_path, monkeypatch):
     from pathlib import Path
 
     from factory import orchestrator
+    from factory.pipeline import gatesandbox
     from factory.runs import sandbox_settings_path
     from factory.session import SessionRecord
 
@@ -275,7 +276,7 @@ def test_setup_sees_the_gate_settings_on_every_attempt(tmp_path, monkeypatch):
         "network_allowlist": [registry],
     })
     seen: list[list[str]] = []
-    original = orchestrator._ready_clone
+    original = gatesandbox._ready_clone
 
     def ready_clone(work, runner, command, timeout_sec):
         doc = json.loads(work.settings_path.read_text())

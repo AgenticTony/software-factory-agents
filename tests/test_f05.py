@@ -2248,20 +2248,20 @@ def test_gate_settings_carry_allow_local_binding(tmp_path: Path):
     L0/L1 commands' sandbox (the stale-base re-validation clone uses the
     same settings), so the profile opt-in must survive that path — and
     ONLY that path (review decision on #76)."""
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.runs import RunDir
 
     run, root, _ = _make_run(tmp_path)
     clean = RunDir(project="fixture", run_id=run.root.name, root=run.root,
                    settings_path=run.settings_path)
-    orch.gate_settings(
+    gatesandbox.gate_settings(
         {"sandbox": {"allow_local_binding": True}}, clean, root
     )
     gate_settings = json.loads(run.settings_path.read_text())
     assert gate_settings["network"]["allowLocalBinding"] is True
 
     # and the gate grants nothing without the opt-in
-    orch.gate_settings({"sandbox": {"allow_local_binding": False}}, clean, root)
+    gatesandbox.gate_settings({"sandbox": {"allow_local_binding": False}}, clean, root)
     gate_settings = json.loads(run.settings_path.read_text())
     assert "allowLocalBinding" not in gate_settings["network"]
 

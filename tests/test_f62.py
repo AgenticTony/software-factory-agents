@@ -179,7 +179,7 @@ def test_ac_1(tmp_path: Path):
     the pin check runs exactly the argv the launch uses; the child's
     venv PATH still reaches the confined command (through the ``-c``
     string, not the launcher env)."""
-    from factory.orchestrator import sandboxed_runner
+    from factory.pipeline.gatesandbox import sandboxed_runner
 
     run, root, _ = _make_run(tmp_path)
     marker = tmp_path / MARKER_NAME
@@ -1045,9 +1045,10 @@ def test_ac_3(tmp_path: Path):
     refuses to load with both names shown; the importer repair path and
     ``factory status`` with such a queue create and read nothing outside
     ``<root>/<area>/<slug>``."""
-    from factory import importer, orchestrator, progress, runs, status
+    from factory import importer, progress, runs, status
     from factory import trace as trace_module
     from factory import vent as vent_module
+    from factory.pipeline import gatesandbox
     from factory.runs import ProjectSlugError, project_component
 
     # The helper: never sanitises, always refuses.
@@ -1119,14 +1120,14 @@ def test_ac_3(tmp_path: Path):
         with pytest.raises(ProjectSlugError):
             build()
 
-    # reclaim_runs: the orchestrator's own runs/sandbox reader refuses
+    # reclaim_runs: the runs/sandbox reader (factory.pipeline.gatesandbox) refuses
     # before touching the filesystem.
     ok_dir = tmp_path / "ok"
     ok_dir.mkdir()
     good_queue = _write_queue(ok_dir, "fixture")
     queue = TaskQueue(good_queue)
     with pytest.raises(ProjectSlugError):
-        orchestrator.reclaim_runs(queue, "../x", tmp_path)
+        gatesandbox.reclaim_runs(queue, "../x", tmp_path)
 
 
 def test_mismatched_queue_and_profile_refuses(tmp_path: Path):

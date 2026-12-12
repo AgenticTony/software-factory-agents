@@ -77,7 +77,6 @@ import dataclasses
 import json
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -99,7 +98,6 @@ from factory.config import CONFIG_FILE, FactoryConfig, in_peak_window, load_conf
 from factory.contract import contract_hash, load_profile
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
 from factory.gates import (
-    CommandResult,
     GateError,
     diff_file_changes,
     diff_name_status,
@@ -150,6 +148,15 @@ from factory.pipeline.accounting import (
     is_quota,
 )
 from factory.pipeline.gatelayers import GATE_LAYERS, GateLayer, gate_layer_names
+from factory.pipeline.gatesandbox import (
+    _IDENTITY_EMAIL,
+    _IDENTITY_NAME,
+    _ready_clone,
+    gate_settings,
+    reclaim_runs,
+    sandboxed_runner,
+    verifier_parallel,
+)
 from factory.pipeline.progress import _progress_best_effort
 from factory.pipeline.report import _judged_tree, _numbered_findings, _store
 from factory.prbody import PRBodyError, build_pr_body, check_pr_body, fence
@@ -163,7 +170,6 @@ from factory.prompts import (
 )
 from factory.provider import (
     ProviderError,
-    resolve_provider,
     run_secrets,
 )
 from factory.publish import (
@@ -184,7 +190,6 @@ from factory.publish import (
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
     GIT_HARDENING,
-    RUN_ID_RE,
     RunDir,
     RunError,
     cleanup_run,
@@ -193,13 +198,7 @@ from factory.runs import (
     project_component,
 )
 from factory.sandbox import (
-    build_settings,
-    default_toolchain,
-    escapee_event,
     preflight_host,
-    profile_toolchain,
-    run_sandboxed,
-    write_settings,
 )
 from factory.session import (
     SessionConfigError,
@@ -221,7 +220,6 @@ from factory.state import (
     ACCEPT_RECOVERY_ESCALATIONS,
     ELIGIBLE_KINDS,
     Pick,
-    RunInProgressError,
     TaskQueue,
     _is_merged,
     attempt_budget_used,
@@ -236,7 +234,7 @@ from factory.state import (
     unmet_dependencies,
 )
 from factory.toolkit import resolve_toolkit
-from factory.trace import TraceWriter, prune_traces
+from factory.trace import TraceWriter
 from factory.vent import flush_vents
 from factory.verify import require_verify_check, run_verify_after_l1
 
@@ -244,10 +242,8 @@ __all__ = [
     "LoopResult",
     "PullRequest",
     "RunResult",
-    "reclaim_runs",
     "run_loop",
     "run_once",
-    "sandboxed_runner",
 ]
 
 SessionRunner = Callable[..., SessionRecord]
@@ -444,8 +440,6 @@ _WORKFLOW_DIR = ".github/workflows"
 # the parent commits with (_IDENTITY), the repo-local config the run
 # clone gets before any session (_set_clone_identity) and the identity
 # every published commit is checked against (_foreign_identities).
-_IDENTITY_NAME = "Software Factory"
-_IDENTITY_EMAIL = "factory@localhost"
 _IDENTITY = ("-c", f"user.name={_IDENTITY_NAME}",
              "-c", f"user.email={_IDENTITY_EMAIL}",
              "-c", "commit.gpgsign=false")
@@ -557,241 +551,6 @@ class LoopResult:
     #                 peak_window | error
     results: list = field(default_factory=list)
     parked: list = field(default_factory=list)
-
-
-# ------------------------------------------------------------ the sandbox --
-
-
-def _create_gate_venv(run_dir: Path) -> Path:
-    """Create ``<run_dir>/.venv`` from the orchestrator's base interpreter.
-
-    Gate commands (setup, lint, test) must resolve ``pip``/``python``
-    inside the run clone, never an ambient environment: run
-    20261029T145356Z-b1875d's setup resolved the owner's terminal venv,
-    "satisfied" its requirements from the main checkout's site-packages,
-    tried to uninstall its ``bin/factory`` until the sandbox blocked it,
-    and the failed setup skipped every remaining gate. The venv uses the
-    PEP 405 shape ``runs._relocate_venv`` expects of a run-local venv
-    (``pyvenv.cfg`` at the root, ``bin/`` beside it) — created in place,
-    so no cache relocation applies — and from ``sys._base_executable``
-    (the interpreter behind the orchestrator's own venv, if any), so a
-    venv-of-venv never chains through the owner's checkout.
-
-    The venv is anchored in ``.git/info/exclude`` (idempotently — one
-    ``/.venv/`` line however often creation re-runs): the gates diff
-    refs, but they run commands on the checkout, and L0 refuses a tree
-    that isn't exactly ``head_ref`` — an untracked ``.venv`` would read
-    as dirty. ``.git/info`` is sandbox-denyWritten, so the session can't
-    undo it (same anchoring ``create_run`` seeds for ``.home``/``.tmp``).
-
-    A ``.venv`` that already exists in the clone is REFUSED (review
-    round on #74): an implementer can ``git add -f .venv/…``, and
-    ``python -m venv`` over an existing directory keeps its
-    site-packages — the gates would run planted code. The refusal fires
-    at construction, before a single gate command executes; L0 flags the
-    tracked paths one layer below.
-
-    Raises:
-        RunError: venv creation failed (no partial dir is kept), or a
-            ``.venv`` already exists in the clone (planted environment);
-            the run cannot gate hermetically, so it refuses to gate.
-    """
-    venv = run_dir / ".venv"
-    if venv.exists():
-        raise RunError(
-            f"refusing to create the gate venv: {venv} already exists in "
-            "the clone — a committed .venv is planted environment "
-            "(git add -f), never factory state; the run is refused before "
-            "any gate command executes"
-        )
-    base = Path(getattr(sys, "_base_executable", sys.executable))
-    try:
-        proc = subprocess.run(
-            [str(base), "-m", "venv", str(venv)],
-            capture_output=True, text=True, timeout=180,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        shutil.rmtree(venv, ignore_errors=True)
-        raise RunError(f"gate venv creation in {venv} failed: {exc}") from exc
-    if proc.returncode != 0:
-        shutil.rmtree(venv, ignore_errors=True)
-        raise RunError(
-            f"gate venv creation in {venv} failed (exit {proc.returncode}): "
-            f"{(proc.stdout + proc.stderr).strip()[:300]}"
-        )
-    exclude = run_dir / ".git" / "info" / "exclude"
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    lines = exclude.read_text().splitlines() if exclude.exists() else []
-    if "/.venv/" not in lines:
-        with exclude.open("a") as fh:
-            fh.write("/.venv/\n")
-    return venv
-
-
-def sandboxed_runner(
-    run_dir: Path, settings_path: Path, *, srt_bin_path: Path | None = None,
-    on_escapee: "Callable[[dict], None] | None" = None,
-    profile: dict | None = None,
-):
-    """A gate command runner that executes every command under srt.
-
-    The returned callable has :func:`factory.gates.run_command`'s signature
-    and refuses to run anywhere but ``run_dir`` — the clean clone the
-    settings at ``settings_path`` confine. Every command runs with a
-    run-local venv (``<run_dir>/.venv``, :func:`_create_gate_venv`) first
-    on PATH and ``VIRTUAL_ENV`` set, so the profile's ``pip install``
-    lands in the run — never the owner's venv or a host env.
-
-    ``profile`` (F-40): the project profile, so a listed
-    ``sandbox.toolchain`` entry's dir survives the child PATH filter —
-    the same list ``gate_settings`` put in the settings at
-    ``settings_path`` (one source). None is the pre-F-40 shape.
-
-    ``on_escapee`` (F-47, I-9): where a command whose drain force-closed
-    pipes (a process escaped the group and outlived the kill) is
-    reported — one :func:`~factory.sandbox.escapee_event` labelled
-    ``gate:<name>``, on the normal and the timeout path alike. The run
-    passes its trace writer's ``append``; with no sink (a caller that
-    owns no trace, e.g. the eval) the event is printed to stderr — never
-    silently dropped.
-    """
-    run_dir = Path(run_dir)
-    venv = _create_gate_venv(run_dir)
-    toolchain = profile_toolchain(profile) if profile else None
-
-    def report(name: str, outcome, timed_out: bool) -> None:
-        streams = getattr(outcome, "force_closed_pipes", ()) or ()
-        if not streams:
-            return
-        event = escapee_event(f"gate:{name}", streams, timed_out=timed_out)
-        if on_escapee is not None:
-            on_escapee(event)
-        else:
-            print(f"factory: sandbox escapee — {json.dumps(event)} "
-                  f"(run dir {run_dir}; no trace to record it in)",
-                  file=sys.stderr)
-
-    def run(name: str, command: str, repo: Path, timeout_sec: int) -> CommandResult:
-        if Path(repo).resolve() != run_dir.resolve():
-            raise RuntimeError(
-                f"sandboxed runner is bound to {run_dir}, refusing to run in {repo}"
-            )
-        try:
-            proc = run_sandboxed(
-                ["/bin/sh", "-c", command], run_dir, settings_path,
-                timeout=timeout_sec, srt_bin_path=srt_bin_path, venv=venv,
-                toolchain=toolchain,
-            )
-        except subprocess.TimeoutExpired as exc:
-            report(name, exc, True)
-            # TimeoutExpired is generic; this run is text-mode (str
-            # streams) — Any locals keep the tolerant isinstance below
-            # meaningful instead of lying about the type (F-51/A-7).
-            out_any: Any = exc.output
-            err_any: Any = exc.stderr
-            output = (out_any or "") + (err_any or "")
-            if isinstance(output, bytes):
-                output = output.decode(errors="replace")
-            return CommandResult(name, command, None, output, timed_out=True)
-        report(name, proc, False)
-        return CommandResult(name, command, proc.returncode, proc.stdout + proc.stderr)
-
-    return run
-
-
-def gate_settings(profile: dict, clean: RunDir, factory_root: Path) -> None:
-    """srt settings for the gate commands: clones only, no token.
-
-    Written for L0's clean clone and — F-73 — for the run clone's own
-    setup pass, the same settings shape either way.
-
-    The model endpoint is on the allowlist only because ``build_settings``
-    always adds it; the gate environment carries no credential for it.
-
-    This is the one seat allowed to request local binding when the
-    profile opts in (``sandbox.allow_local_binding``, review decision on
-    #76): the L0/L1 commands and the stale-base re-validation clone that
-    share these settings run the project's fixed test suite — port
-    binding is exactly what server tests do. The session seats never get
-    it: srt's macOS rules would also hand them outbound connect to every
-    host loopback port (see build_settings' docstring).
-    """
-    settings = build_settings(
-        profile, clean.root,
-        # F-59: the project's own provider hosts (zai for a self project).
-        # The gate env carries no credential, so the entry is inert here -
-        # it joins the allowlist only because build_settings always adds
-        # the model endpoint.
-        model_endpoint=resolve_provider(profile, None).egress_hosts,
-        factory_root=factory_root,
-        local_binding=bool((profile.get("sandbox") or {}).get("allow_local_binding")),
-        # F-40: the profile's own toolchain rides the same settings a
-        # session gets — an empty/absent list keeps the default set
-        # byte-identical (the profile validated the entries at load).
-        toolchain=default_toolchain(extra=profile_toolchain(profile)),
-    )
-    write_settings(settings, clean.settings_path)
-
-
-# ------------------------------------------------------------- housekeeping --
-
-_RUN_ID = RUN_ID_RE.pattern
-
-
-def reclaim_runs(queue: TaskQueue, project: str, factory_root: Path) -> list[Path]:
-    """Remove run dirs (and their sandbox files) no live run lease holds.
-
-    One lease guards one queue, and every run dir of the project is
-    created while that lease is held. So if the lease is free, no session
-    of this project is alive and every run dir under
-    ``<factory_root>/runs/<project>/`` is an orphan of a killed or crashed
-    run. If the lease is held, nothing is touched.
-
-    Returns:
-        The run dirs removed (empty while a run is live).
-    """
-    factory_root = Path(factory_root)
-    # F-62 AC-3: a validated slug before any listing or removal — and
-    # the VALIDATED value is what every later join uses (the cleanup
-    # target names the same settings path create_run built).
-    project = project_component(project)
-    runs = factory_root / "runs" / project
-    sandbox = factory_root / "sandbox"
-    removed: list[Path] = []
-    try:
-        lease = queue.idle_lease()
-        lease.__enter__()
-    except RunInProgressError:
-        return []
-    try:
-        if runs.is_dir():
-            for run_dir in sorted(p for p in runs.iterdir() if p.is_dir()):
-                cleanup_run(RunDir(project, run_dir.name, run_dir,
-                                   sandbox / f"{project}-{run_dir.name}.json"))
-                removed.append(run_dir)
-        if sandbox.is_dir():
-            # Every suffix either WO creates hangs off the run's own
-            # settings name: -runner/-scratch/-toolkit (F-06/F-09/F-22) and
-            # the F-38 fan-out's per-session spellings (-r1.json and its
-            # own -runner/-toolkit/-scratch siblings). The run id is
-            # unique, so anything past the base name is this run's
-            # artifact (the same argument cleanup_run's glob makes).
-            stray = re.compile(
-                rf"^{re.escape(project)}-{_RUN_ID}\.json(-[\w.-]+)?$"
-            )
-            for entry in sorted(sandbox.iterdir()):
-                if stray.match(entry.name):
-                    if entry.is_dir() and not entry.is_symlink():
-                        shutil.rmtree(entry, ignore_errors=True)
-                    else:
-                        entry.unlink(missing_ok=True)
-        # Traces outlive their runs but not the retention window: they
-        # hold repo content (PII on some projects), so they are aged out
-        # here, under the same lease that says no run can be appending.
-        prune_traces(factory_root, project)
-    finally:
-        lease.__exit__(None, None, None)
-    return removed
 
 
 # ---------------------------------------------------------------- helpers --
@@ -1833,17 +1592,6 @@ def _verifier_finding_prompts(task: dict, diff: str, sessions: list,
     return prompts
 
 
-def verifier_parallel(profile: dict) -> int:
-    """F-96 AC-4: the profile's cap on CONCURRENT verifier sessions
-    (``verification.parallel``, default 6). The schema guarantees a
-    whole number >= 1; this stays total for hand-built profiles (never
-    below 1 — a cap of zero would be a refusal to verify, not a cap)."""
-    raw = (profile.get("verification") or {}).get("parallel")
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
-        return 6
-    return raw
-
-
 # F-96 round-2 finding 3: the accept path's verifier fan-out runs inside
 # ONE 30-minute window — every wave, repair included, draws on the same
 # deadline (a per-wave 30 minutes would let a wide fan-out run
@@ -2530,73 +2278,6 @@ def _squash_round_history(work: RunDir, branch: str, base_sha: str,
     hardened_git(work.root, "update-ref", f"refs/heads/{branch}", rebuilt)
     hardened_git(work.root, "checkout", "-q", "--force", branch)
     return rebuilt
-
-
-def _set_clone_identity(work: RunDir) -> None:
-    """F-73 AC-1: the factory's commit identity as repo-local git config.
-
-    Set in EVERY attempt (a prior attempt's session could have unset or
-    changed it): a plain ``git commit`` by the session then lands as the
-    factory's identity, never as the host's or the repository owner's
-    (wo21's c8a8ead — agent work attributed to a human in a public
-    repository).
-    """
-    hardened_git(work.root, "config", "user.name", _IDENTITY_NAME)
-    hardened_git(work.root, "config", "user.email", _IDENTITY_EMAIL)
-    hardened_git(work.root, "config", "commit.gpgsign", "false")
-
-
-def _ready_clone(work: RunDir, runner: "Callable | None", command: str | None,
-                 timeout_sec: int) -> "str | None":
-    """F-73 AC-1: ready the run clone before any session.
-
-    F-110 AC-5: a retry starts CLEAN. A round whose session ended
-    non-completed keeps its working tree uncommitted (the orchestrator
-    commits only completed sessions' trees), and the next round would
-    otherwise judge that dirt as setup's — the BENCH-01 r3 shape: the
-    retry escalated ``setup_failed`` with the first attempt's source
-    edits in the clone, 0 turns, the paid round lost. reset --hard +
-    clean -fd restore the branch's committed state before readying:
-    committed work survives on the branch, ignored files (the setup
-    venv, the excluded ``.home``/``.tmp``) survive the clean, and only
-    the uncommitted leftovers — which no gate ever saw and no later
-    round may build on — go.
-
-    The factory identity as repo-local config (every attempt), then the
-    profile's ``commands.setup`` through the run clone's own sandboxed
-    gate runner — the same runner, sandbox and timeout L0's setup uses,
-    so the session starts with the environment the project's commands
-    assume instead of spending turns rebuilding it.
-
-    Args:
-        runner: The run clone's sandboxed gate runner, or None when the
-            profile declares no setup command.
-        command: The profile's ``commands.setup``, or None.
-        timeout_sec: The per-command cap (the gate timeout).
-
-    Returns:
-        None when the clone is ready; the failure text (the setup
-        output tail, or the dirty paths git reports) when setup exited
-        non-zero or left tracked files modified or untracked files git
-        does not ignore — the caller records ``setup_failed`` and
-        starts no session.
-    """
-    _set_clone_identity(work)
-    hardened_git(work.root, "reset", "--hard")
-    hardened_git(work.root, "clean", "-fd")
-    if not command:
-        return None
-    assert runner is not None  # built with the command, in _run_task
-    result = runner("setup", command, work.root, timeout_sec)
-    if result.timed_out or result.exit_code != 0:
-        state = (f"setup timed out after {timeout_sec}s" if result.timed_out
-                 else f"setup failed (exit {result.exit_code})")
-        return f"{state}; output tail: {(result.output or '').strip()[-400:]}"
-    dirty = _git_out(work.root, "status", "--porcelain")
-    if dirty:
-        return ("setup left the clone dirty — tracked files modified or "
-                f"untracked files git does not ignore: {dirty[:400]}")
-    return None
 
 
 def _foreign_identities(work: RunDir, base_sha: str,

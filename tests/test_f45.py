@@ -53,6 +53,7 @@ from factory.mergeorder import (
     classify_protection,
     gh_pr_state,
 )
+from factory.pipeline import gatesandbox
 from factory.progress import ProgressLog, ProgressLogError
 from factory.publish import PublishError, PullRequest, gh_pr_create, push_branch
 from factory.runs import RunError
@@ -369,7 +370,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         live = sorted(p.name for p in runs_dir.iterdir() if p.is_dir())
         assert live, "the sweep's live run dir vanished before reclaim ran"
 
-        removed = orch.reclaim_runs(TaskQueue(env.queue_path), "fixture", env.root)
+        removed = gatesandbox.reclaim_runs(TaskQueue(env.queue_path), "fixture", env.root)
         # THE assertion: reclaim saw a live (leased) run and deleted nothing.
         assert removed == [], f"reclaim_runs deleted live run dirs: {removed}"
         assert sorted(p.name for p in runs_dir.iterdir() if p.is_dir()) == live

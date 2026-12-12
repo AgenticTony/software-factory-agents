@@ -1418,7 +1418,7 @@ def test_review9_reclaim_regex_sweeps_every_suffix(tmp_path: Path):
     PR creates — the base settings, -runner/-scratch/-toolkit (F-06/F-09/
     F-22) and the fan-out's per-session spellings with their own
     siblings — while a foreign project's and a non-run-id's files stay."""
-    from factory.orchestrator import reclaim_runs
+    from factory.pipeline.gatesandbox import reclaim_runs
     from factory.state import TaskQueue
 
     run_id = "20261030T000000Z-abc123"
