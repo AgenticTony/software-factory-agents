@@ -15,6 +15,7 @@ test credential the way the attack list says.
 from __future__ import annotations
 
 import ast
+import asyncio
 import contextlib
 import json
 import os
@@ -27,6 +28,7 @@ import sys
 import textwrap
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any
 
@@ -769,6 +771,154 @@ def test_a_refused_request_can_finish_sending(stack):
     assert how != "sent" and data.startswith(b"HTTP/1.1 403"), (how, data[:60])
     assert seconds < gateway_module._REFUSE_DRAIN_SECONDS, seconds
     assert gateway.refusals() == {"other placeholder": 4}
+
+
+@contextlib.contextmanager
+def _in_process(tmp_path: Path, name: str):
+    """The gateway's connection handler in THIS process, on a loop of the
+    test's own: a server that feeds ``_handle`` directly. What the handler
+    counts, refuses and parks is then ours to observe, and the order of
+    its running against a client's writes is ours to force."""
+    import asyncio
+
+    import factory.gateway as gateway_module
+
+    config = _gateway_config(tmp_path)
+    config["socket"] = str(gateway_module.socket_path_for(
+        tmp_path / "sandbox" / f"{name}.json", tmp_path))
+    Path(config["socket"]).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    gateway = gateway_module._Gateway(config)
+    gateway.recorder.reset()
+    flood = f"CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n\r\n".encode()
+    held: "list[asyncio.StreamWriter]" = []
+
+    @contextlib.asynccontextmanager
+    async def served():
+        server = await asyncio.start_unix_server(
+            lambda reader, writer: gateway_module._handle(gateway, reader,
+                                                           writer),
+            path=config["socket"])
+        try:
+            yield
+        finally:
+            # the idle clients go first: their handlers are parked in a
+            # read, and wait_closed() (3.12+) waits for the handlers
+            server.close()
+            for writer in held:
+                writer.close()
+            await server.wait_closed()
+
+    yield types.SimpleNamespace(gateway=gateway, flood=flood, held=held,
+                              served=served, socket=config["socket"])
+
+
+async def _parked(times: int = 30) -> None:
+    """Let every handler run as far as it will: one that reads first is
+    then parked in its read; one that can finish has finished."""
+    for _ in range(times):
+        await asyncio.sleep(0)
+
+
+def test_an_over_limit_tunnel_reads_its_connect_before_it_is_refused(
+        tmp_path: Path):
+    """The tunnel bound is a refusal, and a refusal the peer cannot read
+    is none. Over the bound the gateway answered 403 and closed WITHOUT
+    reading the peer's CONNECT. A close can overtake a client that has
+    not sent yet: the client's write then breaks, and the 403 goes with
+    it. CI hit it by chance (PR #242, Ubuntu, shard 3.11-1: the client's
+    send raised EPIPE) — srt would see a broken pipe, not the reason: the
+    loss every other refusal before TLS was built to avoid. The bound
+    itself held; it is the reason that was lost.
+
+    The order CI hit by chance is forced. The gateway's handler runs in
+    this process: the over-limit connection is the gateway's whole
+    business before one byte of it exists. A handler that refuses
+    unread runs to its close there; one that reads first is parked,
+    waiting, and answers when the CONNECT comes."""
+    import asyncio
+
+    import factory.gateway as gateway_module
+
+    with _in_process(tmp_path, "full") as running:
+        limit = gateway_module._MAX_TUNNELS
+
+        async def main() -> bytes:
+            async with running.served():
+                for _ in range(limit):
+                    running.held.append((await asyncio.open_unix_connection(
+                        running.socket))[1])
+                await _parked()
+                assert len(running.gateway.tasks) == limit
+                late_reader, late = await asyncio.open_unix_connection(
+                    running.socket)
+                running.held.append(late)
+                # its close, finished — not hoped for: every handler runs
+                # as far as it can, with nothing of this connection to read
+                await _parked(600)
+                late.write(running.flood)
+                try:
+                    await late.drain()
+                    return await asyncio.wait_for(late_reader.read(), 10)
+                except (ConnectionError, OSError):
+                    return b""      # closed before the CONNECT arrived
+
+        answered = asyncio.run(main())
+    assert answered.startswith(b"HTTP/1.1 403 Refused"), answered[:80]
+    assert gateway_module.TOO_MANY_TUNNELS in answered.decode("latin1")
+    assert running.gateway.recorder.counts["refusals"] == {
+        gateway_module.TOO_MANY_TUNNELS: 1}
+
+
+def test_only_a_few_over_limit_connections_wait_to_be_refused(
+        tmp_path: Path):
+    """Reading before refusing has a price: a peer that connects and
+    sends nothing holds its connection for the whole CONNECT timeout.
+    Refused unread, nothing could be held. So only a few over-limit
+    connections wait at once; past those the rest are closed unread, as
+    every over-limit connection once was. One descriptor and a few
+    kilobytes each, and a number the gateway chooses — never the
+    sender's."""
+    import asyncio
+
+    import factory.gateway as gateway_module
+
+    with _in_process(tmp_path, "waiting") as running:
+        limit = gateway_module._MAX_TUNNELS
+        waiting = gateway_module._MAX_REFUSING
+
+        async def main() -> "tuple[bytes, bytes]":
+            async with running.served():
+                waiters: "list[asyncio.StreamWriter]" = []
+                for _ in range(limit + waiting):
+                    writer = (await asyncio.open_unix_connection(
+                        running.socket))[1]
+                    waiters.append(writer)
+                    running.held.append(writer)
+                await _parked()
+                assert len(running.gateway.tasks) == limit + waiting
+                beyond_reader, beyond = await asyncio.open_unix_connection(
+                    running.socket)
+                running.held.append(beyond)
+                unread = await asyncio.wait_for(beyond_reader.read(), 10)
+                # a waiter leaves: the next connection is read, then refused
+                leaving = waiters.pop()
+                leaving.close()
+                await leaving.wait_closed()
+                await _parked()
+                next_reader, following = await asyncio.open_unix_connection(
+                    running.socket)
+                running.held.append(following)
+                following.write(running.flood)
+                await following.drain()
+                answered = await asyncio.wait_for(next_reader.read(), 10)
+                return unread, answered
+
+        unread, answered = asyncio.run(main())
+    assert unread == b"", unread[:80]        # past the waiters: closed unread
+    assert answered.startswith(b"HTTP/1.1 403 Refused"), answered[:80]
+    assert gateway_module.TOO_MANY_TUNNELS in answered.decode("latin1")
+    assert running.gateway.recorder.counts["refusals"] == {
+        gateway_module.TOO_MANY_TUNNELS: 2}
 
 
 def test_the_gateway_record_is_bounded_in_events(stack):

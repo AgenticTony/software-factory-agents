@@ -146,6 +146,16 @@ _RECORD_EVENTS = 5000         # events one gateway's record may hold, then a mar
 #: took it from 38 MB to 160 MB). The bound is far above what the pinned
 #: CLI opens; past it a new tunnel is refused before any TLS.
 _MAX_TUNNELS = 64
+#: Over-limit connections that may WAIT to be refused at once. A refusal
+#: the peer cannot read is none: closed over a CONNECT still on its way,
+#: it is lost to a broken pipe (CI on #242, Ubuntu). So an over-limit
+#: connection is read to the end of its CONNECT first, as any other, and
+#: then refused. That lets a peer which connects and sends nothing hold
+#: its connection for the CONNECT timeout, so only this many do at a
+#: time; the rest are closed unread, as every over-limit connection once
+#: was. A descriptor and a few kilobytes each, and a number this process
+#: chooses — never the sender's.
+_MAX_REFUSING = 16
 #: What a refused request may still send before the gateway closes, so the
 #: session reads the refusal instead of a write error (see
 #: :func:`_drain_request`): read and thrown away, never parsed — until it
@@ -1686,15 +1696,13 @@ async def _handle(gateway: _Gateway, reader: asyncio.StreamReader,
         if _peer_uid(writer.transport) != os.getuid():
             gateway.refuse(PEER_REFUSED, "not the orchestrator's user")
             return
-        if len(gateway.tasks) > _MAX_TUNNELS:
-            # A tunnel is cheap for the sandbox to open and costs this
-            # process about 300 KB for as long as it stays open (measured;
-            # see _MAX_TUNNELS). Past the bound a new one is refused here,
-            # before any TLS; the ones already open keep working.
-            gateway.refuse(TOO_MANY_TUNNELS, f"{_MAX_TUNNELS} open")
-            writer.write(_refusal(TOO_MANY_TUNNELS,
-                                  f"{_MAX_TUNNELS} tunnels are already open"))
-            await writer.drain()
+        if len(gateway.tasks) > _MAX_TUNNELS + _MAX_REFUSING:
+            # Already this many over-limit connections waiting to be read
+            # and refused (see _MAX_REFUSING): closed unread, as every
+            # over-limit connection once was, so a peer that connects and
+            # sends nothing cannot hold this process's descriptors.
+            gateway.refuse(TOO_MANY_TUNNELS,
+                          f"{_MAX_TUNNELS} open, closed unread")
             return
         conn = _Conn(reader)
         # a line, not a head: a PING is one line with no blank line after
@@ -1716,6 +1724,20 @@ async def _handle(gateway: _Gateway, reader: asyncio.StreamReader,
             _, _ = _parse_head(_connect_head(await _connect_headers(conn)))
         except _BadHead as exc:
             gateway.refuse(UNSUPPORTED_REQUEST, f"unreadable CONNECT ({exc})")
+            return
+        if len(gateway.tasks) > _MAX_TUNNELS:
+            # A tunnel is cheap for the sandbox to open and costs this
+            # process about 300 KB for as long as it stays open (measured;
+            # see _MAX_TUNNELS). Past the bound a new one is refused before
+            # any TLS; the ones already open keep working. Refused only
+            # once its CONNECT has been read: answered unread, the close
+            # could overtake a peer that had not sent yet, and the peer
+            # got a broken pipe where the reason should be (see
+            # _MAX_REFUSING).
+            gateway.refuse(TOO_MANY_TUNNELS, f"{_MAX_TUNNELS} open")
+            writer.write(_refusal(TOO_MANY_TUNNELS,
+                                  f"{_MAX_TUNNELS} tunnels are already open"))
+            await writer.drain()
             return
         authority = line.split(" ")[1].lower()
         if authority != gateway.authority:
