@@ -702,7 +702,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     h_a1 = _reports_dir(hostile_env) / f"{h_run}-a1.json"
     loaded = json.loads(h_a1.read_text())
     from factory.egress import scrub_session_value
-    from factory.orchestrator import _PR_OUTPUT_TAIL, _compact
+    from factory.orchestrator import _PR_OUTPUT_TAIL
+    from factory.pipeline.diffwindow import _compact
     expected = json.dumps(
         _compact(scrub_session_value(loaded["L0"], (SEAT_TOKEN,)),
                  _PR_OUTPUT_TAIL),

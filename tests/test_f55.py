@@ -1334,6 +1334,107 @@ def test_the_gate_runner_refuses_a_repo_other_than_its_clone(tmp_path, monkeypat
         runner("probe", "true", elsewhere, 5)
     assert list(elsewhere.iterdir()) == []
 
+def test_the_review_diff_is_forced_colourless(tmp_path):
+    """The diff a review reads is ONE hardened-git command, forced
+    colourless and raw: the text a seat reads is the text a finding's
+    place is counted in. A repository that colours its diffs (``color.ui``
+    set to ``always`` colours even a pipe) must not put escape codes into
+    it.
+
+    Found untested by the move of the diff window (S2b, 2026-12-12). With
+    ``--no-color`` dropped no test failed: no fixture colours its diffs,
+    so every one reads the same with and without the flag. This pins what
+    the code did before the move and does after it.
+    """
+    import factory.pipeline.diffwindow as diffwindow
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "color.ui", "always")
+    git("config", "color.diff", "always")
+    (repo / "a.py").write_text("x = 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (repo / "a.py").write_text("x = 2\n")
+    git("commit", "-qam", "head")
+    diff = diffwindow.review_diff(repo, "HEAD~1", "HEAD")
+    assert "-x = 1" in diff and "+x = 2" in diff, "the change itself is missing"
+    assert "\x1b[" not in diff, "escape codes in the diff a review reads"
+
+
+def test_the_line_counter_counts_a_last_line_without_a_newline(tmp_path):
+    """F-124: the line counts a finding's place is checked against are read
+    off git's own blobs — and a last line with no newline after it is a
+    line: a file that ends without one counts that line, as an editor
+    would.
+
+    Found untested by the move of the diff window (S2b, 2026-12-12). With
+    that last line dropped from the count no test failed: every fixture
+    file ends with a newline. This pins what the code did before the move
+    and does after it.
+    """
+    import factory.pipeline.diffwindow as diffwindow
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    (repo / "a.py").write_text("one\ntwo\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (repo / "a.py").write_text("one\ntwo\nthree")          # no newline after the last line
+    git("commit", "-qam", "head")
+    files = diffwindow.review_files(repo, "HEAD~1", "HEAD")
+    assert files.line_counts("a.py") == {"head": 3, "base": 2}
+
+
+def test_the_diff_cap_is_the_declared_one():
+    """F-38: the diff a review reads is cut at 200,000 characters; past the
+    cap a seat reads the rest with tool calls, and the file list and the
+    coverage check are computed over the kept text. The three bounds above
+    which a review is refused are pinned by their numbers (F-124); the cap
+    was not.
+
+    Found untested by the move of the diff window (S2b, 2026-12-12). With
+    the cap moved by one character no test failed: every test reads the
+    constant instead of the number. This pins what the code did before the
+    move and does after it.
+    """
+    import factory.pipeline.diffwindow as diffwindow
+
+    assert diffwindow._REVIEW_DIFF_CAP == 200_000
+
+
+def test_the_outside_diff_rule_stands_down_when_git_cannot_answer(tmp_path, monkeypatch):
+    """F-94 AC-3: when git cannot answer for the parent's sibling rule, the
+    rule stands down — it is None: nothing is outside the diff, every
+    finding keeps its rules, and a sibling can at worst block, never let a
+    real defect slip. The review does not die on it.
+
+    Found untested by the move of the diff window (S2b, 2026-12-12). With
+    the stand-down removed (the error raised instead) no test failed:
+    every test hands the review a working repository or its own rule.
+    This pins what the code did before the move and does after it.
+    """
+    import factory.pipeline.diffwindow as diffwindow
+    from factory.gates import GateError
+
+    def cannot(*args) -> None:
+        raise GateError("git could not answer")
+
+    monkeypatch.setattr(diffwindow, "diff_files", cannot)
+    assert diffwindow.outside_diff(tmp_path, "base", "head") is None
+
 
 def test_ac_6():
     """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and

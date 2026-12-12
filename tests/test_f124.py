@@ -69,7 +69,8 @@ from _support.f124 import (
 
 from factory.config import FactoryConfig
 from factory.l2 import parse_reviews_with_retry, parse_verdict
-from factory.orchestrator import _REVIEW_DIFF_CAP, review_prompt
+from factory.orchestrator import review_prompt
+from factory.pipeline.diffwindow import _REVIEW_DIFF_CAP
 from factory.session import SessionRecord
 
 REPO = Path(__file__).resolve().parent.parent
@@ -710,7 +711,7 @@ def _no_repair(round_no, call_no):
 
 def _ac_5_boundaries(tmp_path):
     """AC-5 without the sandbox: each bound at its edge."""
-    from factory.orchestrator import (
+    from factory.pipeline.diffwindow import (
         REVIEW_DIFF_LIMIT,
         REVIEW_FILES_LIMIT,
         REVIEW_LIST_LIMIT,
@@ -1205,7 +1206,7 @@ def test_nothing_at_base_is_read_when_the_merge_base_cannot_be_found(tmp_path):
     """Two histories with no common ancestor: there is no merge-base, so
     no base copy exists. The count is None — never what an empty ref
     would read, which is the index's copy of the file."""
-    from factory.orchestrator import _line_counter
+    from factory.pipeline.diffwindow import _line_counter
 
     repo, base, _ = repo_with(tmp_path, "orphan", base_files={"f.py": "x = 1\n" * 300})
     orphan = orphan_commit(repo, {"f.py": "y = 2\n"})
@@ -1458,7 +1459,10 @@ def test_every_review_site_hands_over_the_files():
                 if isinstance(node, ast.Call) and callee(node) in names]
 
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
-    for relative in ("factory/orchestrator.py", "factory/eval.py"):
+    # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one parse of
+    # a seat's verdict — the pin follows it there.
+    for relative in ("factory/orchestrator.py", "factory/eval.py",
+                    "factory/pipeline/diffwindow.py"):
         for name in sites:
             for node in calls(relative, (name,)):
                 assert any(kw.arg == "files" for kw in node.keywords), (

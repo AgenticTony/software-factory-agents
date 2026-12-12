@@ -1467,7 +1467,7 @@ def _l2_review(
     record the review starts."""
     from factory import orchestrator
     from factory.models import reviewer_seat_role
-    from factory.pipeline import accounting, gatesandbox
+    from factory.pipeline import accounting, diffwindow, gatesandbox
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
     diff = _git(repo, "diff", "--no-color", "--no-ext-diff",
                 f"{base_ref}...{head_ref}")
@@ -1478,8 +1478,8 @@ def _l2_review(
     # this very diff — so the eval measures the verdict production
     # renders (F-48 parity, one layer down).
     try:
-        files = orchestrator.review_files(repo, base_ref, head_ref, diff)
-    except (GateError, orchestrator.ReviewTooLarge) as exc:
+        files = diffwindow.review_files(repo, base_ref, head_ref, diff)
+    except (GateError, diffwindow.ReviewTooLarge) as exc:
         raise EvalError(f"L2 review of {head_ref[:12]}: {exc}") from exc
     from factory.checklist import changes_from_diff, matched_items
     matched_cl = matched_items(profile, changes_from_diff(diff, files.changed))
@@ -1598,7 +1598,7 @@ def _l2_review(
     return settle_review_verdict(
         union, {}, frozenset(), delta_mode=False,
         vote=vote, reviewers=reviewers,
-        outside_diff=orchestrator.outside_diff(repo, base_ref, head_ref),
+        outside_diff=diffwindow.outside_diff(repo, base_ref, head_ref),
     ), retries
 
 

@@ -575,7 +575,7 @@ class ReviewFiles:
     """F-124: what one review's seats could see, and where a finding may
     point.
 
-    Built once per review (:func:`factory.orchestrator.review_files`)
+    Built once per review (:func:`factory.pipeline.diffwindow.review_files`)
     from ``diff_file_changes`` and handed to the prompt builder AND to
     :func:`parse_verdict`, so every review site judges alike and the
     file list a seat reads is the list its verdict is checked against.

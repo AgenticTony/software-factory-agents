@@ -84,6 +84,7 @@ REPO = Path(__file__).resolve().parents[2]
 BASE_COMMIT = "74d94e92bd52ba3ca533610d277efb49bdf544da"
 
 ORCHESTRATOR = "factory/orchestrator.py"
+DIFFWINDOW = "factory/pipeline/diffwindow.py"
 PIPELINE_DIR = "factory/pipeline"
 FACTORY = "factory"
 
@@ -2804,10 +2805,11 @@ SOURCE_READERS: dict = {
         reads=("factory/pipeline/accounting.py",), about=("is_quota",),
         mutants=("f122-quota-fallback-narrowed",)),
     "tests/test_f124.py::test_every_review_site_hands_over_the_files": Reader(
-        reads=(ORCHESTRATOR,),
+        reads=(ORCHESTRATOR, DIFFWINDOW),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
                "_recover_accept_leased", "_repair_review_seat", "_review_final",
-               "_review_round")),
+               "_review_round"),
+        mutants=("f124-missed-the-cut-without-files",)),
     "tests/test_f126.py::test_every_stored_report_hands_the_records_over": Reader(
         reads=(ORCHESTRATOR,),
         about=("_arbiter_contract_park", "_arbiter_error_park", "_gates_l0_escalation",
@@ -2817,10 +2819,11 @@ SOURCE_READERS: dict = {
     "tests/test_f126.py::test_the_accept_round_binds_what_its_failure_report_reads": (
         Reader(reads=(ORCHESTRATOR,), about=("_recover_accept_leased",))),
     "tests/test_f127.py::test_ac_2": Reader(
-        reads=(ORCHESTRATOR,),
+        reads=(ORCHESTRATOR, DIFFWINDOW),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
                "_recover_accept_leased", "_repair_review_seat", "_review_final",
-               "_review_round")),
+               "_review_round"),
+        mutants=("f127-missed-the-cut-accepts-a-checklist",)),
     "tests/test_f45.py::test_ac_1": Reader(  # every run dir under the run lease
         reads=(ORCHESTRATOR,),
         about=("_gates_lint_repair", "_recover_accept_leased", "_revalidate_gate_pass",
@@ -2842,6 +2845,22 @@ MUTANTS: dict = {
         old='    r"(?<!\\d)429(?!\\d)|rate[ _-]?limit|quota|throttl", re.IGNORECASE)\n',
         new='    r"(?<!\\d)429(?!\\d)|rate[ _-]?limit|quota", re.IGNORECASE)\n',
         killers=("tests/test_f122.py::test_ac_2",)),
+    # S2b, move 2: `_missed_the_cut` moved to factory/pipeline/diffwindow.py with its one
+    # parse — F-124's probe of a seat's ``.uncovered``. The two source pins read it there:
+    # test_f124 (every parse passes the files) and test_f127 (the probe stays the one parse
+    # that accepts nothing: the files, and no checklist).
+    "f124-missed-the-cut-without-files": Mutant(
+        file="factory/pipeline/diffwindow.py",
+        old='                and parse_verdict(session.result, files=files).uncovered)\n',
+        new='                and parse_verdict(session.result).uncovered)\n',
+        killers=("tests/test_f124.py::test_every_review_site_hands_over_the_files",
+               "tests/test_f127.py::test_ac_2")),
+    "f127-missed-the-cut-accepts-a-checklist": Mutant(
+        file="factory/pipeline/diffwindow.py",
+        old='                and parse_verdict(session.result, files=files).uncovered)\n',
+        new='                and parse_verdict(session.result, files=files, '
+            'checklist=[]).uncovered)\n',
+        killers=("tests/test_f127.py::test_ac_2",)),
 }
 
 

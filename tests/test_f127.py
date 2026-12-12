@@ -411,7 +411,11 @@ def test_ac_2(tmp_path):
         return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
 
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
-    for relative, expected in (("factory/orchestrator.py", 3), ("factory/eval.py", 1)):
+    # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one
+    # parse; the orchestrator keeps the other two.
+    for relative, expected in (("factory/orchestrator.py", 2),
+                               ("factory/pipeline/diffwindow.py", 1),
+                               ("factory/eval.py", 1)):
         tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
         # the one parse that accepts nothing: F-124's probe of a seat's
         # ``.uncovered`` (did it read the files the cut hid?)
@@ -438,6 +442,14 @@ def test_ac_2(tmp_path):
                     f"{relative}:{node.lineno}: review_prompt passed []")
                 sites[name] += 1
     assert sites["review_prompt"] == 4, sites      # round, final, accept, eval
+    # …and the probe itself stays the one parse that accepts nothing: F-124's
+    # check of a seat's ``.uncovered`` passes the files and no checklist.
+    probe_tree = ast.parse((REPO / "factory/pipeline/diffwindow.py").read_text(encoding="utf-8"))
+    probes = [node.value for node in ast.walk(probe_tree)
+             if isinstance(node, ast.Attribute) and node.attr == "uncovered"
+             and isinstance(node.value, ast.Call)]
+    assert len(probes) == 1, probes
+    assert {kw.arg for kw in probes[0].keywords} == {"files"}
 
     # --- the eval site, through its real function
     from factory.eval import run_l2_review
@@ -849,6 +861,7 @@ def test_the_source_check_starts_hardened_git_only():
     the review parse identical text."""
     from factory import status
     from factory.checklist import _commits, _diff_for_commit
+    from factory.pipeline import diffwindow
     from factory.status import _merge_commit_for
 
     assert "subprocess" not in (REPO / "factory" / "checklist.py").read_text(
@@ -859,7 +872,7 @@ def test_the_source_check_starts_hardened_git_only():
             commit = _merge_commit_for(_commits(REPO), str(source))
             assert commit is not None
             sha = commit["sha"]
-            assert _diff_for_commit(REPO, sha) == orchestrator.review_diff(
+            assert _diff_for_commit(REPO, sha) == diffwindow.review_diff(
                 REPO, f"{sha}^1", sha)
 
 
