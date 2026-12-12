@@ -1476,6 +1476,120 @@ def test_a_review_prompt_keeps_each_report_to_its_tail():
     assert "1008 chars cut" in prompt, "the tail moved"
     assert "TAIL" in prompt and "HEAD" not in prompt
 
+def _fanout_session(result, *, status="completed", reason=None):
+    """A verifier session's record as the fan-out's pool hands it back."""
+    from factory.session import SessionRecord
+
+    return SessionRecord(
+        seat="verifier", status=status, reason=reason, num_turns=1,
+        session_id="v1", model="stub-model",
+        tokens={"input_tokens": 60, "output_tokens": 10},
+        usage={"input": 60, "cache_read": 0, "cache_write": 0, "output": 10},
+        total_cost_usd=0.0, result=result,
+    )
+
+
+def _fanout_call(runner, **overrides):
+    """One finding through the fan-out, on a stub runner: the smallest real call."""
+    import factory.orchestrator as orchestrator
+    from factory.l2 import L2Finding
+
+    call = dict(
+        runner=runner, profile={}, factory_root=None, protected=[],
+        system_prompt="sys", srt_bin_path=None, run_id=None, task_id="T-1",
+        toolkit=None, parallel=1, remaining_min=lambda: 30.0,
+    )
+    call.update(overrides)
+    return orchestrator.run_verifier_fanout(
+        {"id": "T-1"}, "diff",
+        [L2Finding(id="U-1", text="the defect", axis="spec", severity="major",
+                  file="impl.py", line=2)],
+        **call)
+
+
+_FANOUT_DROP_VOTE = json.dumps({"votes": [{"id": "U-1", "keep": False,
+                                           "reason": "not real", "tag": "important"}]})
+
+
+def test_the_fanout_hands_its_own_wall_back_to_the_caller(tmp_path, monkeypatch):
+    """F-96: the fan-out books the wall its own pool spent on the caller's
+    budget, through ``add_elapsed``. The caller's ``remaining_min`` reads
+    bookkeeping that only updates after the pool, so without this a long pool
+    spends wall the caller never sees.
+
+    Found pinned by nothing when the fan-out was split (S2c-1, 2026-12-12):
+    with the booking removed no test failed in any file that runs the
+    fan-out. This pins what the code did before the split and does after it.
+    """
+    import factory.orchestrator as orchestrator
+
+    class Clock:
+        now = 100.0
+
+        @staticmethod
+        def monotonic():
+            return Clock.now
+
+    sessions: list = []
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        Clock.now += 7.5                      # the session's own wall
+        sessions.append(seat)
+        return _fanout_session(_FANOUT_DROP_VOTE)
+
+    handed: list = []
+    monkeypatch.setattr(orchestrator, "time", Clock)
+    _fanout_call(runner, run_dir=tmp_path, add_elapsed=handed.append)
+    assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
+    assert len(handed) == 1, handed
+    assert abs(handed[0] - 7.5 * len(sessions)) < 1e-6, handed
+
+
+def test_a_session_that_did_not_complete_casts_no_vote(tmp_path):
+    """F-96: a finding's vote is parsed from its session's text only when that
+    session completed. A session that died or ran out of turns casts no vote,
+    however vote-shaped its last text is: the finding stands, and the round's
+    notes say why nothing dropped for it.
+
+    Found pinned by nothing when the fan-out was split (S2c-1, 2026-12-12):
+    with the completed-session check removed no test failed in any file that
+    runs the fan-out. This pins what the code did before the split and does
+    after it.
+    """
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        return _fanout_session(_FANOUT_DROP_VOTE, status="failed",
+                               reason="error_max_turns")
+
+    out = _fanout_call(runner, run_dir=tmp_path)
+    assert [f.id for f in out.vote.kept] == ["U-1"], out.vote
+    assert out.vote.dropped == []
+    assert any("[session failed] the verifier session for U-1 ended: "
+               "error_max_turns" in note for note in out.notes), out.notes
+
+
+def test_the_fanout_sweeps_its_kept_scratch(tmp_path):
+    """F-85: the fan-out keeps each session's scratch so a repair turn can
+    resume in it, and sweeps it once every vote is parsed — on every exit
+    path.
+
+    Found pinned by nothing when the fan-out was split (S2c-1, 2026-12-12):
+    with the sweep removed no test failed in any file that runs the fan-out.
+    This pins what the code did before the split and does after it.
+    """
+    from factory.session import run_settings_base
+
+    factory_root = tmp_path / "root"
+    run_dir = factory_root / "runs" / "proj" / "r1"
+    base = run_settings_base(run_dir, factory_root)
+    base.parent.mkdir(parents=True)
+    scratch = base.with_name(f"{base.name}-v1-scratch")
+    (scratch / "home").mkdir(parents=True)
+    out = _fanout_call(lambda *a, **k: _fanout_session(_FANOUT_DROP_VOTE),
+                       run_dir=run_dir, factory_root=factory_root, run_id="r1")
+    assert out.starved == 0, out
+    assert not scratch.exists(), "the fan-out's kept scratch was left behind"
+
 
 def test_ac_6():
     """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and

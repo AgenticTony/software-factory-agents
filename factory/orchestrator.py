@@ -1093,6 +1093,52 @@ def run_verifier_fanout(
     notes: list[str] = []
     quota_hit: list = []
 
+    try:
+        records = _run_verifier_pool(
+            specs, run_dir, profile,
+            runner=runner, factory_root=factory_root,
+            config=config, max_turns=max_turns,
+            protected=protected, system_prompt=system_prompt,
+            srt_bin_path=srt_bin_path, run_id=run_id,
+            task_id=task_id, trace_sink=trace_sink,
+            toolkit=toolkit,
+            declared_dependencies=declared_dependencies,
+            parallel=parallel, remaining_min=remaining_min,
+            timeout_cap_min=timeout_cap_min, quota_hit=quota_hit,
+            add_elapsed=add_elapsed, on_record=on_record,
+        )
+        return _collect_fanout_votes(
+            sessions, records, notes, quota_hit, findings,
+            collect_vote=collect_vote)
+    finally:
+        # F-85: every vote parsed and every repair run that will — the
+        # fan-out's scratch (each session's HOME) goes; cleanup_run
+        # stays the crash backstop. Best-effort by the same rule: a
+        # run_dir with no derivable settings base (the eval's fixture
+        # repo, run without a factory root) kept no scratch to sweep.
+        try:
+            sweep_fanout_scratch(run_settings_base(Path(run_dir),
+                                                   factory_root))
+        except SessionConfigError:
+            pass
+
+
+def _run_verifier_pool(
+    specs, run_dir, profile, *,
+    runner, factory_root, config=None, max_turns,
+    protected, system_prompt, srt_bin_path, run_id, task_id,
+    trace_sink, toolkit, declared_dependencies,
+    parallel: int,
+    remaining_min: "Callable[[], float]",
+    timeout_cap_min: "float | None" = None,
+    quota_hit: list,
+    add_elapsed=None,
+    on_record=None,
+):
+    """F-96: the fan-out's ONE sliding pool over its session specs — admission and
+    the quota stop at each session's start, each session's window read at its own
+    admission. Returns the pool's records, a refused slot ``None`` positionally;
+    the pool's own wall is handed to ``add_elapsed``."""
     def admit(_index: int) -> bool:
         # The wall backstop before each submission (round 4 fix 3): a
         # session that cannot start refuses, and no new session starts
@@ -1107,112 +1153,108 @@ def run_verifier_fanout(
             quota_hit.append(record)
             return True
         return False
+    t0 = time.monotonic()
 
-    try:
-        t0 = time.monotonic()
+    def _pool_elapsed_min() -> float:
+        """The pool's own consumption, measured here: the caller's
+        ``remaining_min`` reads bookkeeping that only updates AFTER
+        the pool (``add_elapsed``), so without this the admission
+        gate would let a long pool spend wall the caller has not
+        seen yet (round 4: the mid-pool starvation the barrier
+        design caught between waves must not slip)."""
+        return (time.monotonic() - t0) / 60.0
 
-        def _pool_elapsed_min() -> float:
-            """The pool's own consumption, measured here: the caller's
-            ``remaining_min`` reads bookkeeping that only updates AFTER
-            the pool (``add_elapsed``), so without this the admission
-            gate would let a long pool spend wall the caller has not
-            seen yet (round 4: the mid-pool starvation the barrier
-            design caught between waves must not slip)."""
-            return (time.monotonic() - t0) / 60.0
+    def _session_window_min() -> float:
+        """The window one NEW session gets (round 5: read at ITS
+        admission): what is left of the caller's wall — capped at
+        ``timeout_cap_min`` when the caller set one (F-102: the
+        eval caps every session at its own per-seat budget while
+        the uncapped window stays the admission check, so a hung
+        session cannot run the whole multi-session window and a
+        starved pool still refuses)."""
+        window = remaining_min() - _pool_elapsed_min()
+        if timeout_cap_min is not None:
+            return min(window, timeout_cap_min)
+        return window
 
-        def _session_window_min() -> float:
-            """The window one NEW session gets (round 5: read at ITS
-            admission): what is left of the caller's wall — capped at
-            ``timeout_cap_min`` when the caller set one (F-102: the
-            eval caps every session at its own per-seat budget while
-            the uncapped window stays the admission check, so a hung
-            session cannot run the whole multi-session window and a
-            starved pool still refuses)."""
-            window = remaining_min() - _pool_elapsed_min()
-            if timeout_cap_min is not None:
-                return min(window, timeout_cap_min)
-            return window
+    # Round 4 fix 3: ONE sliding pool over every spec, capped at
+    # `parallel` — a freed worker takes the next session at once
+    # (barrier waves idled up to parallel-1 slots on the run's wall
+    # budget waiting for each wave's slowest session). Admission
+    # and the quota stop run at each session's start; refused slots
+    # come back None positionally. Settings/scratch are derived
+    # v1..vN for the whole call — globally unique by construction.
+    records = run_sessions_parallel(
+        specs, run_dir, profile,
+        runner=runner, factory_root=factory_root,
+        config=config,
+        max_turns=max_turns,
+        protected=protected, system_prompt=system_prompt,
+        srt_bin_path=srt_bin_path, run_id=run_id,
+        task_id=task_id, trace_sink=trace_sink,
+        toolkit=toolkit,
+        declared_dependencies=declared_dependencies,
+        # F-85: the votes parse after the pool — a repair turn
+        # resumes a session in its own scratch HOME.
+        keep_scratch=True,
+        max_workers=max(1, parallel), admit=admit, stop_on=stop_on,
+        # Round 5: each session's timeout is the window at ITS
+        # admission (a late session gets what is left, never the
+        # whole window read at pool start), and on_record fires in
+        # the worker as each record arrives — trace and spend stay
+        # live through a long pool instead of flushing at the end.
+        timeout_for=lambda _i: _session_window_min(),
+        on_record=on_record,
+    )
+    if add_elapsed is not None:
+        add_elapsed(time.monotonic() - t0)
+    return records
 
-        # Round 4 fix 3: ONE sliding pool over every spec, capped at
-        # `parallel` — a freed worker takes the next session at once
-        # (barrier waves idled up to parallel-1 slots on the run's wall
-        # budget waiting for each wave's slowest session). Admission
-        # and the quota stop run at each session's start; refused slots
-        # come back None positionally. Settings/scratch are derived
-        # v1..vN for the whole call — globally unique by construction.
-        records = run_sessions_parallel(
-            specs, run_dir, profile,
-            runner=runner, factory_root=factory_root,
-            config=config,
-            max_turns=max_turns,
-            protected=protected, system_prompt=system_prompt,
-            srt_bin_path=srt_bin_path, run_id=run_id,
-            task_id=task_id, trace_sink=trace_sink,
-            toolkit=toolkit,
-            declared_dependencies=declared_dependencies,
-            # F-85: the votes parse after the pool — a repair turn
-            # resumes a session in its own scratch HOME.
-            keep_scratch=True,
-            max_workers=max(1, parallel), admit=admit, stop_on=stop_on,
-            # Round 5: each session's timeout is the window at ITS
-            # admission (a late session gets what is left, never the
-            # whole window read at pool start), and on_record fires in
-            # the worker as each record arrives — trace and spend stay
-            # live through a long pool instead of flushing at the end.
-            timeout_for=lambda _i: _session_window_min(),
-            on_record=on_record,
-        )
-        if add_elapsed is not None:
-            add_elapsed(time.monotonic() - t0)
-        if quota_hit:
-            return VerifierFanout(
-                vote=None, records=[r for r in records if r],
-                notes=notes, quota=quota_hit[0], starved=0)
-        refused = [i for i, r in enumerate(records) if r is None]
-        if refused:
-            # The wall backstop fired at a session's start: the 1-based
-            # session that could not start (the starved wave of the
-            # barrier era, same escalation at the caller).
-            return VerifierFanout(
-                vote=None, records=[r for r in records if r],
-                notes=notes, quota=None, starved=refused[0] + 1)
-        session_votes: list = []
-        for ordinal, (finding, record) in enumerate(zip(sessions, records),
-                                                    start=1):
-            if collect_vote is not None:
-                vote, repair = collect_vote(record, [finding], ordinal)
-            else:
-                vote = parse_verifier_vote(
-                    record.result if record is not None
-                    and record.status == "completed" else None, [finding])
-                repair = None
-            if repair is not None:
-                return VerifierFanout(
-                    vote=None, records=[r for r in records if r],
-                    notes=notes, quota=repair, starved=0)
-            if (record is not None and record.status != "completed"
-                    and record.seat == "verifier"):
-                notes.append(
-                    f"[session {record.status}] the verifier session for "
-                    f"{finding.id} ended: {record.reason} — nothing "
-                    f"dropped for it; the finding stands"
-                )
-            session_votes.append((finding, vote))
+
+def _collect_fanout_votes(
+    sessions, records, notes, quota_hit, findings, *, collect_vote=None,
+) -> VerifierFanout:
+    """F-96: what the pool produced, as one record — the quota stop, the session
+    that could not start, a repair turn the caller must run, or every finding's
+    vote combined."""
+    if quota_hit:
         return VerifierFanout(
-            vote=combine_finding_votes(findings, session_votes),
-            records=[r for r in records if r], notes=notes,
-            quota=None, starved=0)
-    finally:
-        # F-85: every vote parsed and every repair run that will — the
-        # fan-out's scratch (each session's HOME) goes; cleanup_run
-        # stays the crash backstop. Best-effort by the same rule: a
-        # run_dir with no derivable settings base (the eval's fixture
-        # repo, run without a factory root) kept no scratch to sweep.
-        try:
-            sweep_fanout_scratch(run_settings_base(Path(run_dir),
-                                                   factory_root))
-        except SessionConfigError:
-            pass
+            vote=None, records=[r for r in records if r],
+            notes=notes, quota=quota_hit[0], starved=0)
+    refused = [i for i, r in enumerate(records) if r is None]
+    if refused:
+        # The wall backstop fired at a session's start: the 1-based
+        # session that could not start (the starved wave of the
+        # barrier era, same escalation at the caller).
+        return VerifierFanout(
+            vote=None, records=[r for r in records if r],
+            notes=notes, quota=None, starved=refused[0] + 1)
+    session_votes: list = []
+    for ordinal, (finding, record) in enumerate(zip(sessions, records),
+                                                start=1):
+        if collect_vote is not None:
+            vote, repair = collect_vote(record, [finding], ordinal)
+        else:
+            vote = parse_verifier_vote(
+                record.result if record is not None
+                and record.status == "completed" else None, [finding])
+            repair = None
+        if repair is not None:
+            return VerifierFanout(
+                vote=None, records=[r for r in records if r],
+                notes=notes, quota=repair, starved=0)
+        if (record is not None and record.status != "completed"
+                and record.seat == "verifier"):
+            notes.append(
+                f"[session {record.status}] the verifier session for "
+                f"{finding.id} ended: {record.reason} — nothing "
+                f"dropped for it; the finding stands"
+            )
+        session_votes.append((finding, vote))
+    return VerifierFanout(
+        vote=combine_finding_votes(findings, session_votes),
+        records=[r for r in records if r], notes=notes,
+        quota=None, starved=0)
 
 
 def _repair_verdict_usable(
