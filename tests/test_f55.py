@@ -1435,6 +1435,47 @@ def test_the_outside_diff_rule_stands_down_when_git_cannot_answer(tmp_path, monk
     monkeypatch.setattr(diffwindow, "diff_files", cannot)
     assert diffwindow.outside_diff(tmp_path, "base", "head") is None
 
+def test_the_lint_repair_prompt_cuts_a_failing_output_to_its_tail():
+    """F-86: a failing command's output rides the repair prompt cut to its
+    last 4,000 characters — the diagnostic lines a linter prints last — and
+    the prompt says how many it cut.
+
+    Found untested by the move of the prompt builders (S2b, 2026-12-12).
+    With the cut removed, and with the tail moved by one character, no test
+    failed in the whole suite. This pins what the code did before the move
+    and does after it.
+    """
+    import factory.pipeline.seatprompts as seatprompts
+    from factory.gates import CommandResult
+    from factory.l0 import L0Report
+
+    output = "HEAD" + "x" * 5000 + "TAIL"             # 5,008 characters
+    report = L0Report(
+        verdict="fail", findings=[],
+        command_results=[CommandResult(name="lint", command="ruff check .", exit_code=1,
+                                       output=output, timed_out=False)],
+    )
+    prompt = seatprompts._lint_repair_prompt({"id": "T-1"}, 1, ["lint"], report, secrets=())
+    assert "1008 chars cut" in prompt, "the output rode whole, or the tail moved"
+    assert "TAIL" in prompt and "HEAD" not in prompt
+
+
+def test_a_review_prompt_keeps_each_report_to_its_tail():
+    """A review prompt carries each gate report with every command output cut
+    to its last 6,000 characters; the full reports stay on disk.
+
+    Found untested by the move of the prompt builders (S2b, 2026-12-12).
+    With the tail moved by one character no test failed in the whole suite.
+    This pins what the code did before the move and does after it.
+    """
+    import factory.pipeline.seatprompts as seatprompts
+
+    output = "HEAD" + "y" * 7000 + "TAIL"             # 7,008 characters
+    report = {"verdict": "pass", "commands": [{"name": "ruff", "output": output}]}
+    prompt = seatprompts.review_prompt({"id": "T-1"}, "x = 1\n", report, {})
+    assert "1008 chars cut" in prompt, "the tail moved"
+    assert "TAIL" in prompt and "HEAD" not in prompt
+
 
 def test_ac_6():
     """AC-6: every importer in ``factory/`` and ``tests/`` (module-level and

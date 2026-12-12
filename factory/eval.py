@@ -1467,7 +1467,7 @@ def _l2_review(
     record the review starts."""
     from factory import orchestrator
     from factory.models import reviewer_seat_role
-    from factory.pipeline import accounting, diffwindow, gatesandbox
+    from factory.pipeline import accounting, diffwindow, gatesandbox, seatprompts
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
     diff = _git(repo, "diff", "--no-color", "--no-ext-diff",
                 f"{base_ref}...{head_ref}")
@@ -1483,7 +1483,7 @@ def _l2_review(
         raise EvalError(f"L2 review of {head_ref[:12]}: {exc}") from exc
     from factory.checklist import changes_from_diff, matched_items
     matched_cl = matched_items(profile, changes_from_diff(diff, files.changed))
-    prompt_text = orchestrator.review_prompt(
+    prompt_text = seatprompts.review_prompt(
         task, diff, l0_dict, l1_dict, files=files, checklist=matched_cl)
     retry_records: list = []
     # F-94 (F-48 parity): the run's seat lenses, seat for seat — and a

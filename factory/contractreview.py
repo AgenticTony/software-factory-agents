@@ -432,7 +432,7 @@ def build_prompt(task: dict, *, source: _Source, profile: dict,
 def _repair_prompt(parse_error: str, criterion_ids: list[str]) -> str:
     """F-108 AC-1: the ONE follow-up turn a contract-review session whose
     reply failed the strict parse gets — F-85's reviewer repair
-    (:func:`factory.orchestrator._repair_reviewer_prompt` is the model),
+    (:func:`factory.pipeline.seatprompts._repair_reviewer_prompt` is the model),
     written here over the findings protocol. The parse error verbatim
     (the session's own text quoted back to the same session), the
     required schema, and the instruction that bounds what a repair may

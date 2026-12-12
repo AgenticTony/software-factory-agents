@@ -159,8 +159,8 @@ def test_ac_1(tmp_path: Path):
     unchanged: its own title still renders in the contract block of both
     prompt builders, verbatim (F-48 parity).
     """
-    from factory import orchestrator
     from factory.eval import SeedSpec, _seed_task
+    from factory.pipeline import seatprompts
 
     # a) the leak, on the assembled prompts every seat receives.
     repo = _fixture(tmp_path)
@@ -252,7 +252,8 @@ def test_ac_1(tmp_path: Path):
     assert f"setup: {solo_seed.slot}" in log
     assert not any(solo_seed.id in line for line in log), log
 
-    # d) the captured prompt IS the orchestrator's own builder output
+    # d) the captured prompt IS the seat-prompt builder's own output — the one
+    # the orchestrator's own readers hand their seats
     # over the eval's task (no private copy), and a real task's prompt is
     # unchanged: its own title renders in the contract block verbatim.
     seed = seed_by_id(SIBLING)
@@ -272,8 +273,8 @@ def test_ac_1(tmp_path: Path):
     finding = L2Finding(id="U-1", text="x", axis="spec",
                         severity="major", file="app/report.py")
     for prompt in (
-            orchestrator.review_prompt(real, diff, {}, {}),
-            *orchestrator._verifier_finding_prompts(real, diff, [finding])):
+            seatprompts.review_prompt(real, diff, {}, {}),
+            *seatprompts._verifier_finding_prompts(real, diff, [finding])):
         assert '"title": "Wire the packing summary report"' in prompt
 
 

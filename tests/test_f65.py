@@ -933,7 +933,7 @@ def test_ac_3(monkeypatch):
     assert result.outcome == "pr_opened", result.escalation
 
     # --- the per-run user prompt lists the task's scope paths.
-    from factory.orchestrator import _implementer_prompt
+    from factory.pipeline.seatprompts import _implementer_prompt
 
     prompt = _implementer_prompt(_task(scope=SCOPE), None, "b", "", 1, 3)
     assert "impl.py" in prompt and "request_scope" in prompt

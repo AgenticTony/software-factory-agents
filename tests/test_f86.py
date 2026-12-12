@@ -574,7 +574,7 @@ def test_prompt_is_fence_and_escape_safe():
     break out, and embedded instructions stay data."""
     from factory.gates import CommandResult, Finding
     from factory.l0 import L0Report
-    from factory.orchestrator import _lint_repair_prompt
+    from factory.pipeline.seatprompts import _lint_repair_prompt
 
     hostile = (
         "impl.py:1:1: F401 \x1b[31m`os` imported but unused\x1b[0m\r"

@@ -25,7 +25,7 @@ from _support.f78 import IMPL_FIXED, ONE_ATTEMPT, Parked
 from _support.f79 import fix_round, recover_open
 
 from factory.mergeorder import CIState
-from factory.orchestrator import _implementer_prompt
+from factory.pipeline.seatprompts import _implementer_prompt
 from factory.state import attempt_budget_used
 
 FACTORY = (FACTORY_NAME, FACTORY_EMAIL, FACTORY_NAME, FACTORY_EMAIL)

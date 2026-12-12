@@ -69,8 +69,8 @@ from _support.f124 import (
 
 from factory.config import FactoryConfig
 from factory.l2 import parse_reviews_with_retry, parse_verdict
-from factory.orchestrator import review_prompt
 from factory.pipeline.diffwindow import _REVIEW_DIFF_CAP
+from factory.pipeline.seatprompts import review_prompt
 from factory.session import SessionRecord
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1220,7 +1220,7 @@ def test_the_cut_section_names_the_text_that_was_cut(tmp_path):
     The arbiter is handed the full diff alone, so it hears about the full
     diff's cut only."""
     from factory.l2 import L2Finding
-    from factory.orchestrator import _arbiter_prompt
+    from factory.pipeline.seatprompts import _arbiter_prompt
 
     def section_of(prompt: str) -> str:
         text = unshown_section(prompt)
@@ -1381,7 +1381,7 @@ def test_the_repair_prompt_s_schema_shows_reviewed_files():
     protocol (F-85): it is valid JSON, it carries ``reviewed_files``, and
     the one instruction is unchanged — a seat repairing a formatting
     slip on a cut diff is shown the list it already gave."""
-    from factory.orchestrator import _repair_reviewer_prompt
+    from factory.pipeline.seatprompts import _repair_reviewer_prompt
 
     prompt = _repair_reviewer_prompt("the parse error, verbatim")
     assert "the parse error, verbatim" in prompt
@@ -1398,7 +1398,7 @@ def test_the_verifier_and_arbiter_prompts_say_what_the_cut_hid(tmp_path):
     read the change — a file shown in full gets no note. The arbiter,
     shown the same cut diff, gets the list of files not shown in full."""
     from factory.l2 import L2Finding
-    from factory.orchestrator import _arbiter_prompt, _verifier_finding_prompts
+    from factory.pipeline.seatprompts import _arbiter_prompt, _verifier_finding_prompts
 
     repo, base, head = _spell_repo(tmp_path)
     files = review_files_of(repo, base, head)

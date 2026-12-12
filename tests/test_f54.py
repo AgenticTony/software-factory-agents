@@ -416,10 +416,13 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
 
     # Four literal seams (a loop variable is a name the seam guard cannot
     # resolve, and fails closed on).
-    spies["review_prompt"] = spy("review_prompt", orch.review_prompt)
+    import factory.pipeline.seatprompts as seatprompts
+    spies["review_prompt"] = spy("review_prompt", seatprompts.review_prompt)
+    monkeypatch.setattr(seatprompts, "review_prompt", spies["review_prompt"])
     monkeypatch.setattr(orch, "review_prompt", spies["review_prompt"])
-    # F-55: `is_quota` lives in factory.pipeline.accounting and eval reads it
-    # there, so its spy sits there; the other three still read the orchestrator.
+    # F-55: `is_quota`, `verifier_parallel`, `outside_diff` and `review_prompt`
+    # live in factory.pipeline and eval reads each there, so each spy sits on
+    # its module beside the orchestrator's own seam.
     import factory.pipeline.accounting as accounting
     import factory.pipeline.diffwindow as diffwindow
     import factory.pipeline.gatesandbox as gatesandbox

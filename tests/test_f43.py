@@ -1263,6 +1263,11 @@ def test_review9(tmp_path, monkeypatch):
     # reader as well.
     import factory.pipeline.report as report
     monkeypatch.setattr(report, "scrub_session_text", orch.scrub_session_text)
+    # F-55: `_lint_repair_prompt` lives in factory.pipeline.seatprompts and reads
+    # the scrub through ITS module too, so the same counting wrapper follows that
+    # reader as well.
+    import factory.pipeline.seatprompts as seatprompts
+    monkeypatch.setattr(seatprompts, "scrub_session_text", orch.scrub_session_text)
     huge_review = json.dumps({
         "verdict": "pass",
         "findings": [{

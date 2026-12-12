@@ -70,6 +70,7 @@ from factory.checklist import (
 from factory.config import FactoryConfig
 from factory.contract import ContractError, load_profile
 from factory.gates import GIT_HARDENING
+from factory.pipeline import seatprompts
 from factory.state import TaskQueue
 
 REPO = Path(__file__).resolve().parents[1]
@@ -279,10 +280,10 @@ def _unit_half(tmp_path):
 
     # the prompt lists matched items by id under their own heading
     task = {"id": "T-1", "title": "Test", "acceptance": []}
-    with_items = orchestrator.review_prompt(task, hit, {}, {}, checklist=matched)
+    with_items = seatprompts.review_prompt(task, hit, {}, {}, checklist=matched)
     assert HEADING in with_items
     assert "`top-level-py`" in with_items and "`added-danger`" in with_items
-    assert HEADING not in orchestrator.review_prompt(task, hit, {}, {}, checklist=[])
+    assert HEADING not in seatprompts.review_prompt(task, hit, {}, {}, checklist=[])
 
     files = _review_files()
     answer = {"top-level-py": "held", "added-danger": "n/a"}
@@ -738,7 +739,7 @@ def test_ac_3(tmp_path, capsys, monkeypatch):
     view = changes_from_diff("diff --git a/src/a.py b/src/a.py\n@@ -1 +1 @@\n+a = 2\n")
     served = matched_items({"name": project, "checklist": []}, view)
     assert served == []
-    prompt = orchestrator.review_prompt(TASK, "", {}, {}, checklist=served)
+    prompt = seatprompts.review_prompt(TASK, "", {}, {}, checklist=served)
     assert HEADING not in prompt and "Missing null check" not in prompt
     monkeypatch.undo()
 
