@@ -1062,11 +1062,10 @@ def run_verifier_fanout(
     run the whole multi-session window. ``None`` (every production caller)
     keeps the window as each session's timeout, unchanged. A quota record
     stops all NEW admissions and returns in ``quota`` — the caller aborts on
-    it exactly like the single verifier's quota branch. One honestly-named
-    subtlety: each session's own timeout is the remaining wall read ONCE at
-    pool start — sessions admitted later in the pool may run past the
-    caller's deadline by up to their own (stale) window; the escalation on
-    return is unchanged, so nothing publishes unverified either way.
+    it exactly like the single verifier's quota branch. Each session's own
+    timeout is the window remaining at its OWN admission (round 5): a
+    session admitted later in the pool gets what is left, never the whole
+    window read at pool start.
 
     After the waves, each session's vote is parsed — through ``collect_vote``
     when the caller has F-85 repair turns (the round and final reviews), else
