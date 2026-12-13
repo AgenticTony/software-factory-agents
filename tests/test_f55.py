@@ -823,6 +823,542 @@ def test_golden_run(scenario: str, tmp_path: Path, monkeypatch):
     assert not problems, "\n".join(problems)
 
 
+#: S2c-2: the run context's clock. At the base ``collect`` read ``time``
+#: through the planted library; it now lives in a reader module and reads the
+#: clock as ``ctx.monotonic()``, which the library's ``run_once`` binds to a
+#: lambda over the library's own ``time``. The seam on the library's ``time``
+#: reaches it through that binding — and only through it
+#: (:func:`f55._context_clock`). The real orchestrator is left alone: replaced,
+#: every function that read ``time`` there at the base would be a violation.
+PLANTED_CLOCK_AT_BASE = '''
+import time
+
+
+def collect(ctx, st):
+    return time.monotonic()
+
+
+def phase(ctx):
+    return time.monotonic()
+'''
+PLANTED_CLOCK_HEAD = (
+    "import time\n"
+    "\n"
+    "\n"
+    "class _Ctx:\n"
+    '    monotonic: "Callable[[], float]"\n'
+)
+PLANTED_CLOCK_LATE = (
+    "def run_once():\n"
+    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+    "    return collect(ctx)\n"
+)
+PLANTED_CLOCK_PHASE = "\n\n\ndef phase(ctx):\n    return time.monotonic()\n"
+PLANTED_CLOCK_READER = "def collect(ctx, st):\n    return ctx.monotonic()\n"
+PLANTED_CLOCK_SEAM = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "time", _Fake())\n'
+)
+PLANTED_CLOCK_NOTHING = (
+    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
+    "longer reaches nothing (gone, or split out of reach):collect — it read `time` "
+    "through factory.planted_library at the base")
+PLANTED_CLOCK_BUILDER_EAGER = (
+    "def run_once():\n    ctx = _Ctx(monotonic=time.monotonic)\n"
+    "    return collect(ctx)\n")
+PLANTED_CLOCK_BUILDER_LOCAL = (
+    "def run_once():\n    clock = time.monotonic\n"
+    "    ctx = _Ctx(monotonic=clock)\n    return collect(ctx)\n")
+PLANTED_CLOCK_BUILDER_IMPORTED = (
+    "from factory.planted_reader_2 import now\n\n\n"
+    "def run_once():\n    ctx = _Ctx(monotonic=now)\n    return collect(ctx)\n")
+PLANTED_CLOCK_BUILDER_NO_FIELD = (
+    "def run_once():\n    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+    "    return _Ctx() or collect(ctx)\n")
+PLANTED_CLOCK_BUILDER_MORE = (
+    "def run_once():\n    ctx = _Ctx(monotonic=lambda: time.monotonic() + 1)\n"
+    "    return collect(ctx)\n")
+PLANTED_CLOCK_BUILDER_PARAMETER = (
+    "def run_once(time):\n    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+    "    return collect(ctx)\n")
+PLANTED_CLOCK_BUILDER_NESTED = (
+    "def _clock():\n    return time.monotonic()\n\n\n"
+    "def run_once():\n    ctx = _Ctx(monotonic=_clock)\n    return collect(ctx)\n")
+PLANTED_CLOCK_BUILD_ELSEWHERE = (
+    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
+    "def build():\n    return lib._Ctx(monotonic=lambda: time.monotonic())\n")
+PLANTED_CLOCK_BUILD_EAGER = (
+    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
+    "def build_other():\n    return lib._Other(monotonic=time.monotonic)\n")
+PLANTED_CLOCK_READER_WITH_ARGUMENT = (
+    "def collect(ctx, st):\n    return ctx.monotonic(1)\n")
+#: At the base ``collect`` read ``N`` in the library. The context there IS
+#: built late-bound — so a rule that fired for every name would credit the
+#: reader — but the rule is for ``time`` alone: a seam on the library's ``N``
+#: stays partial.
+PLANTED_N_AT_BASE = '''
+def N():
+    return 1
+
+
+def collect(ctx, st):
+    return N()
+
+
+def phase(ctx):
+    return N()
+'''
+PLANTED_N_SEAM = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "N", lambda: 2)\n'
+)
+PLANTED_N_LIBRARY = (
+    "import time\n"
+    "\n"
+    "\n"
+    "def N():\n"
+    "    return 1\n"
+    "\n"
+    "\n"
+    "class _Ctx:\n"
+    '    monotonic: "Callable[[], float]"\n'
+    "\n"
+    "\n"
+    "def run_once():\n"
+    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+    "    return collect(ctx)\n"
+    "\n"
+    "\n"
+    "def phase(ctx):\n"
+    "    return N()\n"
+)
+PLANTED_CLOCK_SEAM_ON_BOTH = (
+    "import factory.planted_library as library\n"
+    "import factory.planted_reader_2 as holder\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "time", _Fake())\n'
+    '    monkeypatch.setattr(holder, "time", _Fake())\n'
+)
+
+
+def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
+                     head: str = PLANTED_CLOCK_HEAD, seam: str = PLANTED_CLOCK_SEAM,
+                     extra: dict | None = None) -> list:
+    """The probe file's violations for a planted clock world: the library
+    builds the context's clock as ``built`` says, a reader module holds
+    ``reader``; at the base the reader's function read ``time`` in the library."""
+    world = {"factory.planted_library": head + built + PLANTED_CLOCK_PHASE,
+             "factory.planted_reader_1": reader}
+    world.update(extra or {})
+    return _planted(seam, modules=world, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE},
+                    probe_only=True)
+
+
+def test_the_seam_guard_follows_the_run_context_clock():
+    """AC-4a, the reach check (S2c-2): a function that reads the clock as
+    ``ctx.monotonic()`` reads the ``time`` of the module that builds the run
+    context's clock late-bound — so a seam on THAT module's ``time`` reaches
+    it, and no twin seam is wanted.
+
+    The rule is narrow by name and by shape, and it holds only while the
+    builder is verified statically. Each way of building the clock that is
+    not a lambda (or a nested function) reading ``time.monotonic()`` through
+    its own module's global is not followed, and the seam stays partial: the
+    static twin of the behaviour test that an eager capture goes red.
+    """
+    nothing = PLANTED_CLOCK_NOTHING
+
+    # The rule: the seam on the builder's `time` reaches the moved reader
+    # through the context — and without the rule it is partial.
+    assert _clock_violations(PLANTED_CLOCK_LATE) == []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "_context_clock", lambda world: ({}, {}))
+        assert _clock_violations(PLANTED_CLOCK_LATE) == [nothing], "the rule is what reaches"
+    # A nested function builds it as well as a lambda does.
+    assert _clock_violations(PLANTED_CLOCK_BUILDER_NESTED) == []
+    # …and a `time` the builder cannot vouch for is not the module's global.
+    other = {"factory.planted_reader_2": "def now():\n    return 1.0\n"}
+    for name, built in [
+        ("the function captured", PLANTED_CLOCK_BUILDER_EAGER),
+        ("a local that holds it", PLANTED_CLOCK_BUILDER_LOCAL),
+        ("a callable from another module", PLANTED_CLOCK_BUILDER_IMPORTED),
+        ("a construction without the field", PLANTED_CLOCK_BUILDER_NO_FIELD),
+        ("a body that does more than read the clock", PLANTED_CLOCK_BUILDER_MORE),
+        ("a `time` that is a parameter there", PLANTED_CLOCK_BUILDER_PARAMETER),
+    ]:
+        assert _clock_violations(built, extra=other) == [nothing], name
+    # …nor is a second context class built the eager way.
+    eager = {"factory.planted_reader_2": PLANTED_CLOCK_BUILD_EAGER}
+    assert _clock_violations(PLANTED_CLOCK_LATE, extra=eager,
+                             head=PLANTED_CLOCK_HEAD + "\n\nclass _Other:\n"
+                             '    monotonic: "Callable[[], float]"\n') != [], (
+        "one eager context unfits them all")
+    # A builder in ANOTHER module is that module's seam, not this one's.
+    elsewhere = {"factory.planted_reader_2": PLANTED_CLOCK_BUILD_ELSEWHERE}
+    assert _clock_violations("def build_there():\n    return 1\n", extra=elsewhere) == [
+        "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no longer "
+        "reaches factory.planted_reader_2:collect — it read `time` through "
+        "factory.planted_library at the base"], "a builder elsewhere is not this seam's"
+    assert _clock_violations("def build_there():\n    return 1\n", seam=PLANTED_CLOCK_SEAM_ON_BOTH,
+                             extra=elsewhere) == [], "…the seam on the builder's own module reaches"
+    # The reader's shape: the first parameter named `ctx`, the attribute
+    # `monotonic`, called with nothing — and no `time` of its own.
+    for name, reader in [
+        ("another attribute of the context", "def collect(ctx, st):\n    return ctx.other()\n"),
+        ("`ctx` not the first parameter", "def collect(st, ctx):\n    return ctx.monotonic()\n"),
+        ("the clock called with an argument", PLANTED_CLOCK_READER_WITH_ARGUMENT),
+        ("the clock called on anything but the context",
+         "def collect(ctx, st):\n    return st.monotonic()\n"),
+    ]:
+        assert _clock_violations(PLANTED_CLOCK_LATE, reader=reader) == [nothing], name
+    # A reader of its own module's `time` is not credited through the context:
+    # the seam it needs is on that module, and the builder's stays partial.
+    assert _clock_violations(PLANTED_CLOCK_LATE, reader=(
+        "import time\n\n\ndef collect(ctx, st):\n"
+        "    return time.monotonic() + ctx.monotonic()\n")) == [
+        "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no longer "
+        "reaches factory.planted_reader_1:collect — it read `time` through "
+        "factory.planted_library at the base"], "a reader of its own module's `time`"
+    # The rule is for the clock's name alone: a reader that calls the clock
+    # is credited for ``time``, never for a name it no longer reads.
+    world = {"factory.planted_library": PLANTED_N_LIBRARY,
+             "factory.planted_reader_1": PLANTED_CLOCK_READER}
+    assert _planted(PLANTED_N_SEAM, modules=world,
+                    base={"factory.planted_library": PLANTED_N_AT_BASE}, probe_only=True) == [
+        "tests/_planted_f55.py:5: violation factory.planted_library.N: partial: no longer "
+        "reaches nothing (gone, or split out of reach):collect — it read `N` through "
+        "factory.planted_library at the base"], "the rule credits the clock's name alone"
+
+
+#: The clock's next hop: the fan-out takes no context — the library hands it the clock as a
+#: parameter named `clock` — and hands it on to a pool that calls it. At the base both read
+#: the library's `time` themselves.
+PLANTED_HOP_AT_BASE = '''
+import time
+
+
+def fanout(task, diff, findings, *, parallel):
+    return pool(findings, started=time.monotonic(), parallel=parallel)
+
+
+def pool(specs, started, *, parallel):
+    return time.monotonic() - started
+
+
+def phase(ctx):
+    return time.monotonic()
+'''
+PLANTED_HOP_HEAD = (
+    "import time\n\nfrom factory.planted_reader_1 import fanout\n\n\n"
+    "class _Ctx:\n"
+    '    monotonic: "Callable[[], float]"\n'
+    "\n\n"
+    "def run_once():\n"
+    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+    "    return round(ctx)\n"
+)
+PLANTED_HOP_ROUND = (
+    "\n\n\ndef round(ctx):\n"
+    "    return fanout(task, diff, findings, clock=ctx.monotonic, parallel=2)\n"
+)
+PLANTED_HOP_LIBRARY = PLANTED_HOP_HEAD + PLANTED_HOP_ROUND + PLANTED_CLOCK_PHASE
+#: builds the context and calls nobody: only another module's call is in play
+PLANTED_HOP_BUILT_UNCALLED = (
+    "import time\n\n\nclass _Ctx:\n"
+    '    monotonic: "Callable[[], float]"\n'
+    "\n\n"
+    "def run_once():\n"
+    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+    "    return phase(ctx)\n"
+) + PLANTED_CLOCK_PHASE
+PLANTED_HOP_MOVED = (
+    "def fanout(task, diff, findings, *, clock, parallel):\n"
+    "    return pool(findings, parallel=parallel, clock=clock)\n"
+    "\n\n\ndef pool(specs, *, clock, parallel):\n"
+    "    return clock()\n"
+)
+PLANTED_HOP_LOST = (
+    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
+    "longer reaches nothing (gone, or split out of reach):fanout — it read `time` "
+    "through factory.planted_library at the base")
+PLANTED_HOP_BY_EVAL = (
+    "import factory.planted_library as lib\n"
+    "from factory.planted_reader_1 import fanout\n"
+    "\n\n"
+    "def start():\n"
+    "    return fanout(task, diff, findings,\n"
+    "                  clock=lambda: lib.time.monotonic(), parallel=2)\n"
+    "\n\n"
+    "def _clock():\n"
+    "    return lib.time.monotonic()\n"
+    "\n\n"
+    "def start_again():\n"
+    "    return fanout(task, diff, findings, clock=_clock, parallel=2)\n"
+)
+#: a second pass-through between the fan-out and the pool; at the base all three read
+PLANTED_HOP_CHAIN_AT_BASE = '''
+import time
+
+
+def fanout(task, diff, findings, *, parallel):
+    return middle(findings, started=time.monotonic(), parallel=parallel)
+
+
+def middle(specs, started, *, parallel):
+    return pool(specs, started=time.monotonic() + started, parallel=parallel)
+
+
+def pool(specs, started, *, parallel):
+    return time.monotonic() - started
+
+
+def phase(ctx):
+    return time.monotonic()
+'''
+PLANTED_HOP_CHAIN = (
+    "def fanout(task, diff, findings, *, clock, parallel):\n"
+    "    return middle(findings, parallel=parallel, clock=clock)\n"
+    "\n\n\ndef middle(specs, *, clock, parallel):\n"
+    "    return pool(specs, clock=clock, parallel=parallel)\n"
+    "\n\n\ndef pool(specs, *, clock, parallel):\n"
+    "    return clock()\n"
+)
+#: two functions that hand the clock to each other; nothing calls it
+PLANTED_HOP_CYCLE = (
+    "def fanout(task, diff, findings, *, clock, parallel):\n"
+    "    return back(findings, clock=clock)\n"
+    "\n\n\ndef back(specs, *, clock):\n"
+    "    return forth(specs, clock=clock)\n"
+    "\n\n\ndef forth(specs, *, clock):\n"
+    "    return back(specs, clock=clock)\n"
+)
+#: the same three at the base: each read the library's `time` itself
+PLANTED_HOP_CYCLE_AT_BASE = '''
+import time
+
+
+def fanout(task, diff, findings, *, parallel):
+    return back(findings, started=time.monotonic())
+
+
+def back(specs, started):
+    return forth(specs, started=started + time.monotonic())
+
+
+def forth(specs, started):
+    return time.monotonic() - started
+
+
+def phase(ctx):
+    return time.monotonic()
+'''
+
+
+def _hop_library(hands: str, *, before: str = "", imports: str = "", after: str = "") -> str:
+    """The library: it builds the context late-bound and calls the fan-out,
+    handing it ``hands`` (the call's clock argument, comma and all)."""
+    head = PLANTED_HOP_HEAD.replace("from factory.planted_reader_1 import fanout\n",
+                                    imports + "from factory.planted_reader_1 import fanout\n")
+    return (head + before + "\n\n\ndef round(ctx):\n"
+            f"    return fanout(task, diff, findings, {hands}, parallel=2)\n" + after
+            + PLANTED_CLOCK_PHASE)
+
+
+def _hop_violations(library: str = PLANTED_HOP_LIBRARY, moved: str = PLANTED_HOP_MOVED, *,
+                    extra: dict | None = None, base: str = PLANTED_HOP_AT_BASE) -> list:
+    """The probe file's violations for a planted clock hop: the library builds
+    the context and calls the fan-out; the moved module holds the fan-out and
+    what it hands the clock to. At the base they read the library's ``time``."""
+    world = {"factory.planted_library": library, "factory.planted_reader_1": moved}
+    world.update(extra or {})
+    return _planted(PLANTED_CLOCK_SEAM, modules=world, base={"factory.planted_library": base},
+                    probe_only=True)
+
+
+def test_the_seam_guard_follows_the_clock_a_function_is_handed():
+    """AC-4a, the reach check (S2c-2): the fan-out takes no context. It is handed
+    the clock as a parameter named ``clock`` and hands it on, so the rule follows
+    the clock's next hop: a function that calls ``clock()`` reads the ``time`` of
+    the module whose clock EVERY call of it in ``factory/`` hands it, and a
+    pass-through that hands the clock to such a function is reached the same way.
+
+    A clock is handed in three shapes and no others — the caller's
+    ``ctx.monotonic``; a lambda or nested function whose whole body is
+    ``time.monotonic()``, through a module that builds the context (its own
+    global, or another module's import of it); the caller's own ``clock``
+    parameter, the caller verified the same way. One call that hands anything
+    else — or that the guard cannot follow at all — leaves the seam partial:
+    the static twin of the behaviour test that an eager capture goes red.
+    """
+    lost = PLANTED_HOP_LOST
+
+    # The rule: the seam on the builder's `time` reaches the fan-out and its pool
+    # through the clock the library hands it — and without the rule it is partial.
+    assert _hop_violations() == []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "_context_clock", lambda world: ({}, {}))
+        assert _hop_violations() == [lost], "the rule is what reaches"
+
+    # The three shapes a clock is handed in.
+    for name, library in [
+        ("the caller's `ctx.monotonic`", PLANTED_HOP_LIBRARY),
+        ("a lambda over the module's own `time`",
+         _hop_library("clock=lambda: time.monotonic()")),
+        ("a function the module defines", _hop_library(
+            "clock=_clock", before="def _clock():\n    return time.monotonic()\n")),
+    ]:
+        assert _hop_violations(library) == [], name
+    # …through ANOTHER module's import of the builder's `time` (eval's shape),
+    # as a lambda and as a nested function.
+    assert _hop_violations(PLANTED_HOP_BUILT_UNCALLED,
+                           extra={"factory.planted_reader_2": PLANTED_HOP_BY_EVAL}) == [], (
+        "another module's import of the builder's `time`")
+    # The pool may take the clock by position.
+    assert _hop_violations(moved=(
+        "def fanout(task, diff, findings, *, clock, parallel):\n"
+        "    return pool(findings, clock, parallel=parallel)\n"
+        "\n\n\ndef pool(specs, clock, *, parallel):\n    return clock()\n")) == [], (
+        "the clock handed on by position")
+    # …and a second pass-through between the fan-out and the pool is reached
+    # through the pool, like the first.
+    assert _hop_violations(moved=PLANTED_HOP_CHAIN, base=PLANTED_HOP_CHAIN_AT_BASE) == [], (
+        "two pass-throughs")
+
+    # …and the fixed point has more than one pass: here the pool comes before the
+    # fan-out by name, so the pool is a carrier only after the fan-out is one, and
+    # the fan-out a reader only after the pool is one.
+    assert _hop_violations(
+        PLANTED_HOP_HEAD.replace("import fanout", "import zfanout")
+        + PLANTED_HOP_ROUND.replace("fanout(", "zfanout(") + PLANTED_CLOCK_PHASE,
+        moved=PLANTED_HOP_MOVED.replace("fanout", "zfanout"),
+        base=PLANTED_HOP_AT_BASE.replace("fanout", "zfanout")) == [], (
+        "the pool before the fan-out by name")
+
+    # Not followed — each leaves the seam partial.
+    for name, library in [
+        ("the function itself", _hop_library("clock=time.monotonic")),
+        ("a lambda that does more than read the clock",
+         _hop_library("clock=lambda: time.monotonic() + 1")),
+        ("a lambda that reads another function of `time`",
+         _hop_library("clock=lambda: time.time()")),
+        ("a nested function that does more than read the clock", _hop_library(
+            "clock=_clock", before="def _clock():\n    return time.monotonic() or 1\n")),
+        ("a call whose `**kwargs` may carry the clock", _hop_library(
+            "clock=ctx.monotonic", after=(
+                "\n\ndef start():\n"
+                '    handed = {"clock": lambda: time.monotonic()}\n'
+                "    return fanout(task, diff, findings, parallel=2, **handed)\n"))),
+        ("one compliant caller and one that is not", PLANTED_HOP_LIBRARY + (
+            "\n\n\ndef start():\n"
+            "    return fanout(task, diff, findings, clock=time.monotonic, parallel=2)\n")),
+        ("no call of it anywhere in factory/", PLANTED_HOP_BUILT_UNCALLED),
+        ("`ctx` not the caller's first parameter", PLANTED_HOP_HEAD + (
+            "\n\n\ndef round(st, ctx):\n"
+            "    return fanout(task, diff, findings, clock=ctx.monotonic, parallel=2)\n")
+         + PLANTED_CLOCK_PHASE),
+    ]:
+        assert _hop_violations(library) == [lost], name
+    # …the module that builds no context has a `time` of its own.
+    assert _hop_violations(_hop_library(
+        "clock=lambda: other.time.monotonic()",
+        imports="import factory.planted_reader_2 as other\n"),
+        extra={"factory.planted_reader_2": "import time\n\n\ndef later():\n"
+               "    return time.monotonic()\n"}) == [lost], "a module that builds no context"
+    # A call the guard cannot follow at all, beside a compliant one.
+    assert _hop_violations(extra={"factory.planted_reader_2": (
+        "import factory.planted_library as lib\n"
+        "import factory.planted_reader_1 as moved\n"
+        "\n\n"
+        "def start():\n"
+        '    return getattr(moved, "fanout")(task, diff, findings,\n'
+        "                                  clock=lambda: lib.time.monotonic(), parallel=2)\n"
+    )}) == [lost], "a name taken through getattr"
+    # …a bare name no import binds, and a dotted call on something the guard
+    # cannot place, beside a compliant caller.
+    for name, other in [
+        ("a bare name no import binds", (
+            "import time\n\n\ndef start():\n"
+            "    return fanout(task, diff, findings,\n"
+            "                  clock=lambda: time.monotonic(), parallel=2)\n")),
+        ("a dotted call on what the guard cannot place", (
+            "def start(holder):\n"
+            "    return holder.fanout(task, diff, findings, clock=lambda: 1.0, parallel=2)\n")),
+    ]:
+        assert _hop_violations(extra={"factory.planted_reader_2": other}) == [lost], name
+    # …a lambda over a module's own `time` when that module builds no context.
+    assert _hop_violations(extra={"factory.planted_reader_2": (
+        "import time\n\nfrom factory.planted_reader_1 import fanout\n\n\ndef start():\n"
+        "    return fanout(task, diff, findings, clock=lambda: time.monotonic(), parallel=2)\n"
+    )}) == [lost], "a lambda over the `time` of a module that builds no context"
+    # A parameter that hides the name makes a call of something else: beside a
+    # compliant caller, it is no call of the fan-out's.
+    assert _hop_violations(extra={"factory.planted_reader_2": (
+        "def start(fanout):\n    return fanout(task, diff, findings, parallel=2)\n")}) == [], (
+        "a parameter that hides the name")
+    # A `clock` parameter that is read but never called is no reader.
+    assert _hop_violations(moved=(
+        "def fanout(task, diff, findings, *, clock, parallel):\n    return clock\n")) == [
+        lost], "read but not called"
+    assert _hop_violations(moved=PLANTED_HOP_CYCLE,
+                           base=PLANTED_HOP_CYCLE_AT_BASE) == [
+        lost.replace(":fanout —", ":back —")], (
+        "two functions that hand the clock to each other")
+    # A name two modules share is not guessed at — though either module's would
+    # be credited on its own: the other module defines the name, and a third
+    # module calls it there with a verified clock, as the library calls this one.
+    assert _hop_violations(extra={
+        "factory.planted_reader_2": (
+            "def fanout(task, diff, findings, *, clock, parallel):\n    return clock()\n"),
+        "factory.planted_reader_3": (
+            "import factory.planted_library as lib\n"
+            "import factory.planted_reader_2 as other\n\n\n"
+            "def start():\n"
+            "    return other.fanout(task, diff, findings,\n"
+            "                  clock=lambda: lib.time.monotonic(), parallel=2)\n"),
+    }) == [lost], "a name two modules share"
+    # A pool that reads its own module's `time` is not credited through the clock:
+    # the seam it needs is on that module, and the fan-out stays unreached.
+    assert _hop_violations(moved=(
+        "import time\n\n\ndef fanout(task, diff, findings, *, clock, parallel):\n"
+        "    return pool(findings, parallel=parallel, clock=clock)\n"
+        "\n\n\ndef pool(specs, *, clock, parallel):\n"
+        "    return clock() + time.monotonic()\n")) == [
+        lost.replace("nothing (gone, or split out of reach):fanout",
+                     "factory.planted_reader_1:fanout")], "a pool that reads its own `time`"
+    # What an unverified caller hands the clock to is not credited either: only
+    # the pool read the clock at the base, and the fan-out's one caller is bad.
+    assert _hop_violations(_hop_library("clock=time.monotonic"), base='''
+import time
+
+
+def fanout(task, diff, findings, *, parallel):
+    return pool(findings)
+
+
+def pool(specs):
+    return time.monotonic()
+
+
+def phase(ctx):
+    return time.monotonic()
+''') == [PLANTED_HOP_LOST.replace(":fanout —", ":pool —")], "through an unverified caller"
+    # Each world is its own: after a world the rule reaches, an eager builder
+    # is not reached — the clock world is not kept from the last one.
+    assert _hop_violations() == []
+    eager = PLANTED_HOP_HEAD.replace(
+        "ctx = _Ctx(monotonic=lambda: time.monotonic())", "ctx = _Ctx(monotonic=time.monotonic)")
+    assert _hop_violations(eager + PLANTED_HOP_ROUND + PLANTED_CLOCK_PHASE) == [lost], (
+        "the clock world is each world's own")
+
+
 def _planted_repo(tmp_path: Path) -> tuple:
     """A git repository with one committed file under ``factory/``: its
     path and the commit the goldens would call the base."""

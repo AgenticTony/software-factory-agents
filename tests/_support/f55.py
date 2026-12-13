@@ -576,6 +576,7 @@ class _World:
         self._base_definers: dict = {}
         self._indexes: dict = {}
         self._defined: dict = {}
+        self._clock_world: tuple | None = None   # the context's clock, once per world (S2c-2)
 
     def _planted(self, key: str) -> bool:
         return key in self._planted_tests or key in self._planted_modules
@@ -1051,6 +1052,360 @@ def _check_dotted(world: _World, rel: str, call: ast.Call) -> Seam:
     return _check_name(world, rel, call, module, rest)
 
 
+#: The run context's clock field (S2c-2): the one attribute of a context the
+#: reach check follows, and only as :func:`_context_clock` says.
+_CLOCK_FIELD = "monotonic"
+_CLOCK_PARAMETER = "ctx"
+
+
+def _clock_bodies(world: "_World", dotted: str, value: ast.expr, at: ast.AST) -> list:
+    """The bodies the clock ``value`` stands for: a lambda's, or the one
+    ``return`` of a function this module defines where ``at`` stands — one
+    definition only, else nothing is guessed at. Shared by the builder rule
+    (:func:`_late_clock_body`) and the clock's next hop
+    (:func:`_through_time`)."""
+    tree = world._tree(dotted)
+    if isinstance(value, ast.Lambda):
+        bodies = [value.body]
+    elif isinstance(value, ast.Name):
+        enclosing = [node for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.lineno <= at.lineno <= node.end_lineno]
+        innermost = min(enclosing, key=lambda n: n.lineno) if enclosing else None
+        bodies = [node.body[0].value for node in ast.walk(tree)
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and node.name == value.id and not node.decorator_list
+                  and len(node.body) == 1 and isinstance(node.body[0], ast.Return)
+                  and (node in tree.body
+                       or (innermost is not None
+                           and any(node is child for child in ast.walk(innermost))))]
+    else:
+        return []
+    return bodies
+
+
+def _late_clock_body(world: "_World", dotted: str, value: ast.expr, at: ast.AST) -> bool:
+    """Whether the clock ``value`` stands for reads ``time.monotonic()``
+    through THIS module's own global ``time``, each time it is called: a
+    lambda, or a function this module defines where the construction can
+    see it, whose whole body is that one call.
+
+    Strict on purpose. The function captured (``time.monotonic`` itself), a
+    local that holds it, a callable from another module, a body that does
+    anything more, a ``time`` that is a parameter or a reassigned name
+    there: none of these is followed, and the guard stays red on its seam.
+    """
+    bodies = _clock_bodies(world, dotted, value, at)
+    if len(bodies) != 1:
+        return False        # two functions of that name in reach: not guessed at
+    call = bodies[0]
+    return (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == _CLOCK_FIELD and _dotted(call.func.value) == "time"
+            and not call.args and not call.keywords
+            and world.binder(dotted).imported_from("time", call) == "time")
+
+
+#: The clock's next hop (S2c-2): the parameter a function is handed the clock
+#: by, and how many passes each fixed point may take — a chain that long is
+#: no chain.
+_CLOCK_HOP = "clock"
+_CLOCK_DEPTH = 16
+
+
+def _enclosing_function(world: "_World", dotted: str, at: ast.AST) -> ast.FunctionDef | None:
+    """The innermost function of the module whose span holds ``at``."""
+    holding = [node for node in ast.walk(world._tree(dotted))
+               if isinstance(node, ast.FunctionDef)
+               and node.lineno <= at.lineno <= node.end_lineno]
+    return min(holding, key=lambda n: n.lineno) if holding else None
+
+
+def _first_parameter(function: ast.FunctionDef | None, name: str) -> bool:
+    first = bool(function) and (function.args.posonlyargs[:1] or function.args.args[:1])
+    return bool(first) and (function.args.posonlyargs[:1] or function.args.args[:1])[0].arg == name
+
+
+def _parameters(function: ast.FunctionDef) -> list:
+    return function.args.posonlyargs + function.args.args + function.args.kwonlyargs
+
+
+def _shadowed(world: "_World", dotted: str, at: ast.AST, name: str) -> bool:
+    """Whether a function enclosing ``at`` in the module binds ``name`` itself —
+    a parameter, an assignment, a def, a class or an import of its own — so
+    that a bare ``name(...)`` there is a call of something else."""
+    holding = [node for node in ast.walk(world._tree(dotted))
+               if isinstance(node, ast.FunctionDef)
+               and node.lineno <= at.lineno <= node.end_lineno]
+    for node in holding:
+        bound = {a.arg for a in _parameters(node)}
+        for item in _own_nodes(node):
+            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
+                bound.add(item.id)
+            elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bound.add(item.name)
+            elif isinstance(item, (ast.Import, ast.ImportFrom)):
+                bound |= {a.asname or a.name.split(".")[0] for a in item.names}
+        if name in bound:
+            return True
+    return False
+
+
+def _callee(call: ast.Call) -> tuple:
+    """``(name, shape)`` of what a call invokes: a bare name, an attribute,
+    or a name held in a literal ``getattr(x, "name")`` — the shape the guard
+    cannot follow. ``(None, "")`` for anything else."""
+    if isinstance(call.func, ast.Name):
+        return call.func.id, "name"
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr, "attribute"
+    literal = (isinstance(call.func, ast.Call) and len(call.func.args) == 2
+              and isinstance(call.func.args[1], ast.Constant)
+              and isinstance(call.func.args[1].value, str))
+    if literal and _dotted(call.func.func) == "getattr":
+        return call.func.args[1].value, "unfollowable"
+    return None, ""
+
+
+def _through_time(world: "_World", dotted: str, call: ast.expr,
+                  built: frozenset) -> frozenset | None:
+    """Whether ``call`` reads ``monotonic`` with nothing, through the ``time``
+    of a module that builds the run context late-bound — and which module:
+    this module's own global (the module itself a builder), or another
+    builder's, reached by an import (``orchestrator.time.monotonic()``)."""
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == _CLOCK_FIELD and not call.args and not call.keywords):
+        return None
+    chain = _dotted(call.func.value)
+    if chain is None:
+        return None
+    root, _, rest = chain.partition(".")
+    origin = world.binder(dotted).imported_from(root, call)
+    if rest == "time" and origin in built:
+        return frozenset([origin])
+    if chain == "time" and origin == "time" and dotted in built:
+        return frozenset([dotted])
+    return None
+
+
+def _handed_clock(world: "_World", carriers: dict, built: frozenset, dotted: str,
+                 value: ast.expr, at: ast.AST) -> frozenset | None:
+    """The factory modules whose ``time`` the clock ``value`` hands a function
+    read through — the three verified shapes of the clock's next hop — or
+    None for anything else.
+
+    (a) ``ctx.monotonic``: the caller's FIRST parameter is the context.
+    (b) a lambda, or a function the module defines, whose whole body is
+        ``time.monotonic()``, read through a module that builds the context
+        (:func:`_through_time`).
+    (c) the caller's own ``clock`` parameter, the caller being a carrier
+    already (verified the same way).
+    """
+    caller = _enclosing_function(world, dotted, at)
+    if (isinstance(value, ast.Attribute) and value.attr == _CLOCK_FIELD
+            and isinstance(value.value, ast.Name) and value.value.id == _CLOCK_PARAMETER):
+        return built if _first_parameter(caller, _CLOCK_PARAMETER) else None
+    bodies = _clock_bodies(world, dotted, value, at)
+    if len(bodies) == 1:
+        through = _through_time(world, dotted, bodies[0], built)
+        if through:
+            return through
+    own = caller is not None and any(a.arg == _CLOCK_HOP for a in _parameters(caller))
+    if isinstance(value, ast.Name) and value.id == _CLOCK_HOP and own:
+        return carriers.get(caller.name)
+    return None
+
+
+def _context_clock(world: "_World") -> tuple:
+    """``(classes, readers)`` for the run context's clock (S2c-2). Computed
+    once per world and kept on it: the reach check asks at every seam.
+
+    ``classes``: every factory class with a ``monotonic`` field, and the
+    factory modules that build it late-bound — every construction of the
+    class binds the field as :func:`_late_clock_body` accepts (a
+    construction that does not pass the field at all is not one). A class
+    built any other way anywhere has none.
+
+    ``readers``: ``function -> the factory modules whose ``time`` it reads
+    through the clock``, so that a seam on one of THOSE modules' ``time``
+    reaches it and a seam on any other module's does not. Two ways:
+
+    * by the context: its FIRST parameter is named ``ctx`` and it calls
+      ``ctx.monotonic()`` — that attribute, with no argument — while
+      reading no module's ``time`` itself;
+    * by a parameter named exactly ``clock``: EVERY call of the function
+      in ``factory/`` hands it a verified clock (:func:`_handed_clock`), and
+      there is at least one such call — a carrier; and it USES the clock —
+      calls ``clock()`` with no argument, or hands it to a function
+      already credited. (A pass-through, the fan-out handing the pool its own
+      parameter, is credited through the pool; a function that merely holds the
+      clock, returns it or hands it to one that does not read it is not.) The
+      function must be defined at the top level of exactly one factory module —
+      a name two modules share is not guessed at. Resolved to a fixed point
+      in at most ``_CLOCK_DEPTH`` passes: a chain of callers that never
+      grounds (a cycle) credits nothing.
+
+    Nothing else on the context is followed. This is the reach check's one
+    way through a callable carried on a parameter. It retires with the check
+    (S4); the late binding itself is held by its own behaviour test in
+    ``tests/test_f55.py``.
+    """
+    kept = world._clock_world
+    if kept is not None:
+        return kept
+    everywhere = sorted(set(world.factory_modules()) | set(world._planted_modules))
+    classes: dict = {}
+    for dotted in everywhere:
+        tree = world._tree(dotted)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and any(
+                    isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+                    and item.target.id == _CLOCK_FIELD for item in node.body):
+                classes.setdefault(node.name, set())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            called = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            if called not in classes:
+                continue
+            field = next((kw for kw in node.keywords if kw.arg == _CLOCK_FIELD), None)
+            late = field is not None and _late_clock_body(world, dotted, field.value, node)
+            # built some other way: followed nowhere
+            classes[called].add(dotted if late else "")
+    joined = frozenset().union(*classes.values()) if classes else frozenset()
+    built = frozenset() if "" in joined else joined
+    readers: dict = {}
+    if built:
+        functions: dict = {}      # (module, name) -> the function
+        homes: dict = {}         # name -> the modules defining it at top level
+        for dotted in everywhere:
+            for node in world._tree(dotted).body:
+                if isinstance(node, ast.FunctionDef):
+                    functions[(dotted, node.name)] = node
+                    homes.setdefault(node.name, set()).add(dotted)
+
+        def calls(node: ast.FunctionDef, callee: str) -> bool:
+            return any(isinstance(x, ast.Call) and isinstance(x.func, ast.Name)
+                       and x.func.id == callee and not x.args and not x.keywords
+                       for x in ast.walk(node))
+
+        candidates: dict = {}     # name -> its one home: a function with a `clock` parameter
+        for (dotted, name), node in sorted(functions.items()):
+            takes_clock = any(a.arg == _CLOCK_HOP for a in _parameters(node))
+            if world.reading_modules(name, "time"):
+                continue          # a reader through the clock reads no module's `time`
+            by_context = any(
+                isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
+                and x.func.attr == _CLOCK_FIELD and _dotted(x.func.value) == _CLOCK_PARAMETER
+                and not x.args and not x.keywords for x in ast.walk(node))
+            if by_context and _first_parameter(node, _CLOCK_PARAMETER) and not takes_clock:
+                readers[name] = built
+            elif takes_clock and len(homes[name]) == 1:
+                candidates[name] = dotted
+
+        # every call of a candidate anywhere under factory/: how the guard can take it
+        sites: dict = {}
+        for dotted in everywhere:
+            binder = world.binder(dotted)
+            for node in ast.walk(world._tree(dotted)):
+                if not isinstance(node, ast.Call):
+                    continue
+                callee, shape = _callee(node)
+                if callee not in candidates:
+                    continue
+                home = candidates[callee]
+                if shape == "unfollowable":
+                    how = "unfollowable"
+                elif shape == "attribute":
+                    chain = _dotted(node.func.value)
+                    root = chain.partition(".")[0] if chain else None
+                    origin = binder.imported_from(root, node) if root else None
+                    # where the chain stands: the root's module, then the rest of the chain
+                    place = chain.replace(root, origin, 1) if origin else None
+                    known = place is not None and world.is_factory_module(place)
+                    how = ("call" if place == home
+                           else "other" if known
+                           else "unfollowable")
+                else:
+                    # a from-import's origin runs through the name it binds
+                    origin = binder.imported_from(callee, node)
+                    hidden = _shadowed(world, dotted, node, callee)
+                    own = dotted == home and homes[callee] == {home} and not hidden
+                    how = ("call" if origin == f"{home}.{callee}"
+                           else "other" if origin is not None or hidden
+                           else "call" if own
+                           else "unfollowable")
+                sites.setdefault(callee, []).append((dotted, node, how))
+
+        def handed(node: ast.Call, callee: str) -> ast.expr | None:
+            """The clock a call hands ``callee`` — by name, or in the parameter's
+            place — or None when it hands none, when ``**kwargs`` may carry one,
+            or it is given twice over."""
+            explicit = [kw.value for kw in node.keywords if kw.arg == _CLOCK_HOP]
+            if len(explicit) == 1:
+                return explicit[0]
+            if explicit or any(kw.arg is None for kw in node.keywords):
+                return None
+            function = functions[(candidates[callee], callee)]
+            order = [a.arg for a in function.args.posonlyargs + function.args.args]
+            if _CLOCK_HOP in order and len(node.args) > order.index(_CLOCK_HOP):
+                return node.args[order.index(_CLOCK_HOP)]
+            return None
+
+        # carriers: every factory call hands the function a verified clock, and there is
+        # at least one such call. A pass-through (the fan-out, which hands the pool its
+        # own parameter) becomes one only once its callers have — hence the fixed point.
+        carriers: dict = {}
+        for _pass in range(_CLOCK_DEPTH):
+            grew = False
+            for name, home in sorted(candidates.items()):
+                if name in carriers or not sites.get(name):
+                    continue
+                if any(how == "unfollowable" for _, _, how in sites[name]):
+                    continue
+                modules: set = set()
+                for dotted, node, how in sites[name]:
+                    if how != "call":
+                        continue          # a call of some other function of that name
+                    value = handed(node, name)
+                    verified = None
+                    if value is not None:
+                        verified = _handed_clock(world, carriers, built, dotted, value, node)
+                    if not verified:
+                        modules = None
+                        break
+                    modules |= verified
+                if modules:
+                    carriers[name] = frozenset(modules)
+                    grew = True
+            if not grew:
+                break
+
+        # readers among the carriers: those that USE the clock — call it with nothing, or
+        # hand it to a function already credited. One that merely holds it, returns it
+        # or hands it to a function that does not read it is no reader.
+        for _pass in range(_CLOCK_DEPTH):
+            grew = False
+            for name, home in sorted(candidates.items()):
+                if name in readers or name not in carriers:
+                    continue
+                node = functions[(home, name)]
+                uses = calls(node, _CLOCK_HOP)
+                for call in ast.walk(node):
+                    if isinstance(call, ast.Call):
+                        callee, _ = _callee(call)
+                        value = handed(call, callee) if callee in candidates else None
+                        uses = uses or (callee in readers and isinstance(value, ast.Name)
+                                       and value.id == _CLOCK_HOP)
+                if uses:
+                    readers[name] = carriers[name]
+                    grew = True
+            if not grew:
+                break
+    world._clock_world = (classes, readers)
+    return world._clock_world
+
+
 def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str | None":
     """Why the seams of ONE test on ``name`` — on every module in
     ``modules`` — no longer reach every reader they reached at the base,
@@ -1072,6 +1427,14 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
     other reaches, and the second seam could never clear the first. The
     group is one test function's seams — never a whole file's, or a test
     that patches one module would be excused by an unrelated test.
+
+    One read is not through a module global the reader looks up itself: the
+    run context's clock (S2c-2). A function that calls ``ctx.monotonic()``
+    reads the ``time`` of the module that builds the context's clock
+    late-bound, each time it is called — so a seam on THAT module's ``time``
+    reaches it, and only while the builder is verified statically
+    (:func:`_context_clock`). It is the one callable carried on a parameter
+    the check follows.
     """
     need: dict = {}  # function -> the base module it read the name in
     for module in sorted(modules):
@@ -1082,8 +1445,9 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
                     name).get(function, frozenset()):
                 for other in world.base_readers(home, name):
                     need.setdefault(other, home)
+    clock = _context_clock(world)[1] if name == "time" else {}
     for function, home in sorted(need.items()):
-        homes = world.reading_modules(function, name)
+        homes = world.reading_modules(function, name) | clock.get(function, frozenset())
         if not homes & modules:
             where = ", ".join(sorted(homes)) or "nothing (gone, or split out of reach)"
             if len(modules) == 1:
