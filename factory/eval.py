@@ -100,6 +100,7 @@ from factory.l2 import (
     merge_reviews,
     parse_reviews_with_retry,
     settle_review_verdict,
+    verifier_sessions_for,
 )
 from factory.prompts import (
     SEAT_PROMPT_FILES,
@@ -1467,7 +1468,7 @@ def _l2_review(
     record the review starts."""
     from factory import orchestrator
     from factory.models import reviewer_seat_role
-    from factory.pipeline import accounting, diffwindow, gatesandbox, seatprompts
+    from factory.pipeline import accounting, diffwindow, gatesandbox, reviewrun, seatprompts
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
     diff = _git(repo, "diff", "--no-color", "--no-ext-diff",
                 f"{base_ref}...{head_ref}")
@@ -1566,8 +1567,8 @@ def _l2_review(
         # hung eval session can no longer run the whole window (the
         # turn cap still bounds spend; this bounds wall clock).
         session_count = len(
-            orchestrator.verifier_sessions_for(union.findings))
-        fanout = orchestrator.run_verifier_fanout(
+            verifier_sessions_for(union.findings))
+        fanout = reviewrun.run_verifier_fanout(
             task, diff, union.findings,
             files=files,
             runner=session_runner, run_dir=repo, profile=profile,
@@ -1578,7 +1579,7 @@ def _l2_review(
             parallel=gatesandbox.verifier_parallel(profile),
             remaining_min=lambda: SEAT_TIMEOUT_MIN * max(1, session_count),
             timeout_cap_min=SEAT_TIMEOUT_MIN,
-            max_turns=SEAT_MAX_TURNS,
+            max_turns=SEAT_MAX_TURNS, clock=lambda: orchestrator.time.monotonic(),
         )
         ran.extend(fanout.records)
         if fanout.quota is not None:

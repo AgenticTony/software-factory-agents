@@ -262,11 +262,19 @@ def test_orchestrator_wires_the_retry_into_both_fan_outs():
     """Both orchestrator fan-outs — the round review and the final full
     review — parse through the shared helper with a re-run closure, and
     the retry leaves a trace event. A source pin in the F-16 style: the
-    policy must not live in a second copy."""
+    policy must not live in a second copy.
+
+    F-55: the re-run closure, and the ``reviewer_retry`` event it leaves,
+    moved with the fan-out machinery into factory/pipeline/reviewrun.py. The
+    two fan-out sites stay in the orchestrator until the review itself
+    moves. The event is defined once, there; the policy in neither."""
     source = Path("factory/orchestrator.py").read_text()
+    moved = Path("factory/pipeline/reviewrun.py").read_text()
     # import + the two fan-out sites
     assert source.count("parse_reviews_with_retry") >= 3
-    assert '"reviewer_retry"' in source
+    assert '"reviewer_retry"' in moved
+    assert '"reviewer_retry"' not in source
+    assert "def parse_reviews_with_retry" not in source + moved
 
 
 # --- round 5: quota voids render honestly ------------------------------------

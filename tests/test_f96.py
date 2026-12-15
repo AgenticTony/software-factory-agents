@@ -1049,7 +1049,8 @@ def test_session_timeout_is_read_at_admission(tmp_path: Path):
     """Round-5 fix 1: each session's timeout is the window remaining
     AT ITS ADMISSION, not at pool start — a session admitted at minute
     55 of a 60-minute window gets ~5 minutes, never a fresh 60."""
-    from factory.orchestrator import run_verifier_fanout
+    import factory.orchestrator as orchestrator
+    from factory.pipeline.reviewrun import run_verifier_fanout
 
     majors = [_finding(f"R5-TIMEOUT major {i}: scope creep {i}",
                        severity="major") for i in range(1, 3)]
@@ -1081,6 +1082,7 @@ def test_session_timeout_is_read_at_admission(tmp_path: Path):
         factory_root=None, protected=[], system_prompt="sys",
         srt_bin_path=None, run_id=None, task_id="T-1", toolkit=None,
         parallel=1, remaining_min=remaining_min,
+        clock=lambda: orchestrator.time.monotonic(),
     )
     timeouts = sorted(kw["timeout_min"] for kw in captured)
     assert len(captured) == 4, [k.get("timeout_min") for k in captured]
@@ -1167,7 +1169,8 @@ def test_on_record_fires_as_each_session_ends(tmp_path: Path):
     1's, not after the whole pool returns."""
     import threading
 
-    from factory.orchestrator import run_verifier_fanout
+    import factory.orchestrator as orchestrator
+    from factory.pipeline.reviewrun import run_verifier_fanout
 
     minors = [_finding("R5-TRACE-SLOW minor: the slow one", severity="minor"),
               _finding("R5-TRACE-FAST minor: the fast one", severity="minor")]
@@ -1201,6 +1204,7 @@ def test_on_record_fires_as_each_session_ends(tmp_path: Path):
             srt_bin_path=None, run_id=None, task_id="T-1", toolkit=None,
             parallel=2, remaining_min=lambda: 30.0,
             on_record=on_record,
+            clock=lambda: orchestrator.time.monotonic(),
         )
     finally:
         release.set()

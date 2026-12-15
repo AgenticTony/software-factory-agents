@@ -675,6 +675,25 @@ _EGRESS_MODULES = {
     },
 }
 
+# F-55: the pipeline package holds code that handled session text in the
+# orchestrator at the base. It is listed by glob: a list written by hand is
+# one a move can walk out of, and this one held no module of the package
+# from the first move on. Each module gets the names it needs and no more;
+# an unguarded flow in one fails test_ac_6 (6). tests/test_f55.py holds this
+# list to the modules that hold the orchestrator's code.
+_PIPELINE_ALLOW = {
+    "factory/pipeline/diffwindow.py": {"parse_verdict"},
+    "factory/pipeline/reviewrun.py": {
+        "flush_vents", "parse_verdict", "parse_verifier_vote",
+        "_repair_verdict_usable", "_repair_vote_usable",
+    },
+}
+for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):
+    _relative = _module.relative_to(REPO_ROOT).as_posix()
+    _EGRESS_MODULES[_relative] = {
+        "names": (), "extra_attrs": (), "allow": _PIPELINE_ALLOW.get(_relative, set()),
+    }
+
 _PURE_OPS = {
     # Expression plumbing that cannot write anywhere by itself.
     "bool", "str", "len", "sorted", "list", "dict", "set", "tuple",
@@ -762,13 +781,18 @@ def test_ac_6():
         "check_pr_text is called without the seat secrets"
     )
 
-    # (3) every vent flush hands over the secrets.
-    flushes = [n for n in ast.walk(tree)
+    # (3) every vent flush hands over the secrets. (F-55: the review code's
+    # vent writer moved whole into factory/pipeline/reviewrun.py; the
+    # enumeration follows the call.)
+    review = ast.parse((REPO_ROOT / "factory" / "pipeline" / "reviewrun.py").read_text())
+    flushes = [("orchestrator.py", n) for n in ast.walk(tree)
                if isinstance(n, ast.Call) and _callee_name(n) == "flush_vents"]
+    flushes += [("pipeline/reviewrun.py", n) for n in ast.walk(review)
+                if isinstance(n, ast.Call) and _callee_name(n) == "flush_vents"]
     assert flushes, "the vent flush is gone — update this enumeration"
-    for call in flushes:
+    for where, call in flushes:
         assert _kw(call, "secrets") is not None, (
-            f"orchestrator.py:{call.lineno}: vents flushed without secrets"
+            f"{where}:{call.lineno}: vents flushed without secrets"
         )
 
     # (4) the trace writer scrubs the same literals at write.

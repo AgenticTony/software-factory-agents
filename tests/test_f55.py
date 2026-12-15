@@ -976,12 +976,39 @@ PLANTED_CLOCK_SAME_NAME_AND_EAGER = (
 def _unbuilt_seam_violations() -> list:
     """A seam on the ``time`` of a module that builds no context, where the
     reader read at the base: what it must reach, and does not."""
-    return _planted(PLANTED_CLOCK_SEAM_ON_UNBUILT, modules={
+    return _planted_clock(PLANTED_CLOCK_SEAM_ON_UNBUILT, modules={
         "factory.planted_library": PLANTED_CLOCK_HEAD + PLANTED_CLOCK_LATE + PLANTED_CLOCK_PHASE,
         "factory.planted_reader_1": PLANTED_CLOCK_READER,
         "factory.planted_reader_2": PLANTED_CLOCK_UNBUILT,
     }, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE,
-             "factory.planted_reader_2": PLANTED_CLOCK_READ_THERE_AT_BASE}, probe_only=True)
+             "factory.planted_reader_2": PLANTED_CLOCK_READ_THERE_AT_BASE})
+
+
+def _planted_clock(test_source: str, *, modules: dict, base: dict | None) -> list:
+    """The probe file's violations for a planted clock world, with the clock
+    rules' registry built from the PLANTED modules alone.
+
+    The registry is built over every module the world scans, the real tree's
+    among them (``_context_clock``), so what the real tree held decided what a
+    planted case showed (2026-12-15). The real orchestrator's ``_Ctx`` had no
+    clock field and was built without a clock: the rule rightly ignored those
+    constructions, three rule plants judged them and so emptied the registry —
+    and the hop test's first assertion failed under plants it has no case for.
+    With the field and the clock in the real class nothing differed, and the
+    same assertion passed under the same plants. Under the scan-order plant the
+    real orchestrator, a home of the name that sorts before every planted
+    module, saw to it that no planted construction was skipped at all.
+
+    The rules are not touched. While the probe is judged the support module's
+    one cache of the real factory modules is emptied, so the world it builds
+    holds none — the world a tree without the real one would give, and what
+    the neighbouring guards scan: a planted world scans what it planted. (The
+    real seams are judged in that world too, and name no module there:
+    ``probe_only`` keeps them out of the answer.)
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "_FACTORY_FILES", {})
+        return _planted(test_source, modules=modules, base=base, probe_only=True)
 
 
 def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
@@ -993,8 +1020,8 @@ def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
     world = {"factory.planted_library": head + built + PLANTED_CLOCK_PHASE,
              "factory.planted_reader_1": reader}
     world.update(extra or {})
-    return _planted(seam, modules=world, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE},
-                    probe_only=True)
+    return _planted_clock(seam, modules=world,
+                          base={"factory.planted_library": PLANTED_CLOCK_AT_BASE})
 
 
 def test_the_seam_guard_follows_the_run_context_clock():
@@ -1102,8 +1129,8 @@ def test_the_seam_guard_follows_the_run_context_clock():
     # is credited for ``time``, never for a name it no longer reads.
     world = {"factory.planted_library": PLANTED_N_LIBRARY,
              "factory.planted_reader_1": PLANTED_CLOCK_READER}
-    assert _planted(PLANTED_N_SEAM, modules=world,
-                    base={"factory.planted_library": PLANTED_N_AT_BASE}, probe_only=True) == [
+    assert _planted_clock(PLANTED_N_SEAM, modules=world,
+                          base={"factory.planted_library": PLANTED_N_AT_BASE}) == [
         "tests/_planted_f55.py:5: violation factory.planted_library.N: partial: no longer "
         "reaches nothing (gone, or split out of reach):collect — it read `N` through "
         "factory.planted_library at the base"], "the rule credits the clock's name alone"
@@ -1248,10 +1275,14 @@ def _hop_violations(library: str = PLANTED_HOP_LIBRARY, moved: str = PLANTED_HOP
     """The probe file's violations for a planted clock hop: the library builds
     the context and calls the fan-out; the moved module holds the fan-out and
     what it hands the clock to. At the base they read the library's ``time``."""
-    world = {"factory.planted_library": library, "factory.planted_reader_1": moved}
+    # Beside the library, a module whose class only shares the context's name
+    # and is built without a clock (2026-12-15): the real rule ignores it — no
+    # clock field, and the module is not the class's home — and the rule plants
+    # that judge it empty the registry, so the seam is partial here as well.
+    world = {"factory.planted_library": library, "factory.planted_reader_1": moved,
+             "factory.planted_z_same_name": PLANTED_CLOCK_SAME_NAME_ONLY}
     world.update(extra or {})
-    return _planted(PLANTED_CLOCK_SEAM, modules=world, base={"factory.planted_library": base},
-                    probe_only=True)
+    return _planted_clock(PLANTED_CLOCK_SEAM, modules=world, base={"factory.planted_library": base})
 
 
 def test_the_seam_guard_follows_the_clock_a_function_is_handed():
@@ -1430,6 +1461,69 @@ def phase(ctx):
         "the clock world is each world's own")
 
 
+def test_a_planted_clock_world_holds_no_real_module():
+    """The clock rules' planted worlds hold no real module (2026-12-15).
+
+    ``_context_clock`` builds its registry over every module the world scans.
+    Judged together with the real tree, a planted case showed what the real
+    tree held: three rule plants died at the hop test through the real
+    orchestrator's ``_Ctx``, built without a clock — and stopped dying there
+    when the real class gained one. The three clock helpers now empty the
+    support module's cache of the real factory modules for the call
+    (:func:`_planted_clock`). This holds each of them to it, against the real
+    list read outside that patch: the list must not be empty, or nothing here
+    would be checked. The three tests are then run once more under the same
+    eye, their own verdicts left to their own rows, so a world that goes
+    round the helpers is seen here as well.
+    """
+    real = frozenset(f55._World().factory_modules())
+    assert real, "the real tree has factory modules: without them nothing below is checked"
+    scanned_by: list = []
+    rules = f55._context_clock
+
+    def noting(world):
+        scanned_by.append(frozenset(f55._scan_order(
+            set(world.factory_modules()) | set(world._planted_modules))))
+        return rules(world)
+
+    def holds_no_real_module(judged: str, run, *, verdict_is_its_own: bool = False) -> None:
+        """Run ``run`` with every registry the clock rules build noted, and
+        fail — naming ``judged`` — as soon as one of its worlds holds a real
+        module. A test's own verdict is left to its own rows
+        (``verdict_is_its_own``): under a rule plant it fails for the plant's
+        reason, and here only the worlds it judged are looked at."""
+        scanned_by.clear()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(f55, "_context_clock", noting)
+            try:
+                run()
+            except AssertionError:
+                if not verdict_is_its_own:
+                    raise
+        assert scanned_by, f"{judged} never asked the clock rules for a registry"
+        for scanned in scanned_by:
+            assert scanned.isdisjoint(real), (
+                f"a planted clock world holds real modules: {judged} is judged "
+                f"with the real tree, among them {sorted(scanned & real)[:3]}")
+
+    for helper, run in [
+        ("_clock_violations", lambda: _clock_violations(PLANTED_CLOCK_LATE)),
+        ("_hop_violations", _hop_violations),
+        ("_unbuilt_seam_violations", _unbuilt_seam_violations),
+    ]:
+        holds_no_real_module(helper, run)
+    # …and every world the three tests judge: a call that goes round the helpers is seen here.
+    for name, test in [
+        ("test_the_seam_guard_follows_the_run_context_clock",
+         test_the_seam_guard_follows_the_run_context_clock),
+        ("test_the_seam_guard_follows_the_clock_a_function_is_handed",
+         test_the_seam_guard_follows_the_clock_a_function_is_handed),
+        ("test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in",
+         test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in),
+    ]:
+        holds_no_real_module(name, test, verdict_is_its_own=True)
+
+
 def test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in():
     """AC-4a, the reach check (S2c-2): the clock rules give one verdict
     whatever order modules are scanned in. Every context class is registered
@@ -1487,6 +1581,153 @@ def test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in():
             with pytest.MonkeyPatch.context() as mp:
                 mp.setattr(f55, "_scan_order", order)
                 assert run() == verdict, f"{name}, the scan {label}"
+
+
+def test_the_review_code_reads_the_context_s_clock_at_call_time(tmp_path, monkeypatch):
+    """S2c-2: the review code reads no module's ``time``. It reads the run
+    context's clock, and the context's clock is the orchestrator's ``time``,
+    looked up each time it is called. So a seam put on ``orchestrator.time``
+    after the context exists is seen by the moved code, as it was seen when
+    that code read ``time`` itself (the wall pin above).
+
+    The context is the one ``run_once`` built for a real round. The
+    orchestrator's clock is replaced only once that round is done, and the
+    moved fan-out, handed the context's clock, books the replacement's wall.
+    With the clock captured when the context is built, it books the real
+    clock's, and this goes red.
+    """
+    from _support import f23
+
+    import factory.orchestrator as orchestrator
+
+    built: list = []
+
+    class _Kept(orchestrator._Ctx):
+        """The run context as ``run_once`` builds it — kept."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(orchestrator, "_Ctx", _Kept)
+    result = f23.Env(tmp_path / "round").run(f23.Scripted(impls=f23.Scripted.MOVING))
+    assert len(built) == 1, (len(built), result)
+    [ctx] = built
+
+    class Clock:
+        now = 100.0
+
+        @staticmethod
+        def monotonic():
+            return Clock.now
+
+    sessions: list = []
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        Clock.now += 7.5                      # the session's own wall
+        sessions.append(seat)
+        return _fanout_session(_FANOUT_DROP_VOTE)
+
+    handed: list = []
+    monkeypatch.setattr(orchestrator, "time", Clock)     # after the context exists
+    _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append,
+                 clock=ctx.monotonic)
+    assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
+    assert len(handed) == 1, handed
+    assert abs(handed[0] - 7.5 * len(sessions)) < 1e-6, handed
+
+
+def test_a_clock_seam_set_while_the_pool_runs_is_seen_by_its_next_read(tmp_path, monkeypatch):
+    """S2c-2: a caller that has no context — every test that calls the
+    fan-out directly — hands it the orchestrator's clock as a lambda over its
+    ``time`` binding, so the pool reads that binding at each of its reads and
+    never a function taken once. A seam put on ``orchestrator.time`` WHILE the
+    pool runs is seen by the pool's next read: the wall it books is the seam's.
+
+    With the function taken at the call — a bare ``orchestrator.time
+    .monotonic`` — the pool keeps the first clock and books none of the
+    seam's wall; this goes red.
+    """
+    import factory.orchestrator as orchestrator
+
+    class Clock:
+        def __init__(self, now: float):
+            self.now = now
+
+        def monotonic(self) -> float:
+            return self.now
+
+    first, seam = Clock(100.0), Clock(100.0)
+    monkeypatch.setattr(orchestrator, "time", first)
+    sessions: list = []
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        monkeypatch.setattr(orchestrator, "time", seam)     # while the pool runs
+        seam.now += 7.5
+        sessions.append(seat)
+        return _fanout_session(_FANOUT_DROP_VOTE)
+
+    handed: list = []
+    _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append)
+    assert len(sessions) >= 2, sessions
+    assert len(handed) == 1, handed
+    assert abs(handed[0] - 7.5 * len(sessions)) < 1e-6, handed
+
+
+def test_f43_s_egress_tripwire_watches_the_split():
+    """AC-4(b), fence coverage (F-55): F-43's egress tripwire
+    (``tests/test_f43.py::test_ac_6``, part 6) watches the modules in ITS
+    OWN list. Every module that holds the orchestrator's code —
+    ``factory/orchestrator.py`` and each of the package ``factory/pipeline``
+    — must be on it, or the session text that code handles is watched by
+    nothing; and each name a module is allowed must be one a flow of its
+    needs.
+
+    Found on 2026-12-13: the list was written by hand and held no module of
+    the package, from the first move on. It is filled by glob there now;
+    this holds the two together. The list and the tripwire are read where
+    they live, in a child interpreter: no test module imports another
+    (F-51, AC-7).
+    """
+    import json
+    import os
+    import subprocess
+    import sys
+
+    program = (
+        "import json, sys, test_f43\n"
+        "modules = sorted(test_f43._EGRESS_MODULES)\n"
+        "watched = [relative for relative in modules\n"
+        "           if relative.startswith(sys.argv[1] + '/')]\n"
+        "found = {relative: test_f43._offenders(relative) for relative in watched}\n"
+        "unneeded = []\n"
+        "for relative in watched:\n"
+        "    config = test_f43._EGRESS_MODULES[relative]\n"
+        "    for name in sorted(config['allow']):\n"
+        "        test_f43._EGRESS_MODULES[relative] = dict(config,\n"
+        "                                           allow=config['allow'] - {name})\n"
+        "        if not test_f43._offenders(relative):\n"
+        "            unneeded.append(f'{relative}: {name}')\n"
+        "        test_f43._EGRESS_MODULES[relative] = config\n"
+        "print(json.dumps({'modules': modules, 'found': found, 'unneeded': unneeded}))\n"
+    )
+    clean = {key: value for key, value in os.environ.items()
+             if not key.startswith(("ANTHROPIC_", "GIT_AUTHOR_", "GIT_COMMITTER_"))
+             and key not in ("API_TIMEOUT_MS", "PYTHONPATH")}
+    clean["PYTHONPATH"] = str(f55.REPO)      # this checkout's package, whoever's is installed
+    # The two literals are the census's to read: this reader names the whole split.
+    orchestrator, package = "factory/orchestrator.py", "factory/pipeline"
+    shown = subprocess.run([sys.executable, "-c", program, package], cwd=f55.REPO / "tests",
+                           capture_output=True, text=True, env=clean, check=True)
+    seen = json.loads(shown.stdout)
+    assert orchestrator in seen["modules"], "F-43's egress list does not watch the orchestrator"
+    unwatched = [module for module in f55.split_modules() if module not in seen["modules"]]
+    assert not unwatched, (
+        "modules holding the orchestrator's code that F-43's egress tripwire does not watch "
+        f"(tests/test_f43.py, _EGRESS_MODULES): {unwatched}")
+    unguarded = {module: offenders for module, offenders in seen["found"].items() if offenders}
+    assert not unguarded, f"flows of session text the tripwire reports, unguarded: {unguarded}"
+    assert not seen["unneeded"], f"allowed names no flow needs: {seen['unneeded']}"
 
 
 def _planted_repo(tmp_path: Path) -> tuple:
@@ -2159,14 +2400,16 @@ def _fanout_call(runner, **overrides):
     """One finding through the fan-out, on a stub runner: the smallest real call."""
     import factory.orchestrator as orchestrator
     from factory.l2 import L2Finding
+    from factory.pipeline import reviewrun
 
     call = dict(
         runner=runner, profile={}, factory_root=None, protected=[],
         system_prompt="sys", srt_bin_path=None, run_id=None, task_id="T-1",
         toolkit=None, parallel=1, remaining_min=lambda: 30.0,
+        clock=lambda: orchestrator.time.monotonic(),
     )
     call.update(overrides)
-    return orchestrator.run_verifier_fanout(
+    return reviewrun.run_verifier_fanout(
         {"id": "T-1"}, "diff",
         [L2Finding(id="U-1", text="the defect", axis="spec", severity="major",
                   file="impl.py", line=2)],

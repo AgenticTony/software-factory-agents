@@ -164,6 +164,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     from factory import eval as eval_module
     from factory import l2 as l2_module
     from factory import orchestrator as orchestrator_module
+    from factory.pipeline import reviewrun
 
     # One function object, bound in the module that owns the verdict
     # primitives and in both consumers.
@@ -184,6 +185,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         return real(union, prior, delta_files, **kwargs)
 
     monkeypatch.setattr(orchestrator_module, "settle_review_verdict", orch_spy)
+    monkeypatch.setattr(reviewrun, "settle_review_verdict", orch_spy)
     env = Env(tmp_path / "orch", tasks=[_one_round_task()])
     result = env.run(Fanout(reviews=_verdict()))  # a clean one-round pass
     assert result.outcome == "pr_opened", result
@@ -194,6 +196,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
 
     # The real eval path: one scripted seed review through run_seed.
     monkeypatch.setattr(orchestrator_module, "settle_review_verdict", real)
+    monkeypatch.setattr(reviewrun, "settle_review_verdict", real)
     eval_calls: list[dict] = []
 
     def eval_spy(union, prior, delta_files, **kwargs):

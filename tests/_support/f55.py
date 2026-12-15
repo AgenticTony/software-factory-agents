@@ -1705,7 +1705,7 @@ def _count_entries(monkeypatch, entered: dict) -> None:
     there.
     """
     import factory.orchestrator as orch
-    from factory.pipeline import accounting
+    from factory.pipeline import accounting, reviewrun
 
     def counted(key: str, real):
         def wrapper(*args, **kwargs):
@@ -1716,7 +1716,7 @@ def _count_entries(monkeypatch, entered: dict) -> None:
 
     monkeypatch.setattr(orch, "run_once", counted("run_once", orch.run_once))
     monkeypatch.setattr(orch, "run_verifier_fanout",
-                        counted("run_verifier_fanout", orch.run_verifier_fanout))
+                        counted("run_verifier_fanout", reviewrun.run_verifier_fanout))
     monkeypatch.setattr(orch, "_sweep_stale_prs",
                         counted("_sweep_stale_prs", orch._sweep_stale_prs))
     monkeypatch.setattr(orch, "_recover_accept_leased",
@@ -3203,7 +3203,10 @@ SOURCE_READERS: dict = {
         reads=(ORCHESTRATOR,), everywhere=True),
     "tests/test_f43.py::<module>": Reader(),  # _EGRESS_MODULES: its keys are paths
     "tests/test_f43.py::test_ac_6": Reader(  # the PR-body call scrubs its inputs
-        reads=(ORCHESTRATOR,), about=("_publish_body",)),
+        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
+        about=("_publish_body", "_log_vents"),
+        # F-55 S2c-2: the review code's vent writer moved; its flush is recorded at the new home.
+        mutants=("f43-vent-flush-without-secrets",)),
     "tests/test_f43.py::test_review3": Reader(  # the run-secrets line under the lease
         reads=(ORCHESTRATOR,), about=("_run_task",)),
     "tests/test_f100.py::test_every_seat_call_passes_the_registry_config": Reader(
@@ -3245,8 +3248,16 @@ SOURCE_READERS: dict = {
                "_run_task", "_sweep_stale_prs", "recover_accept_round", "revalidate_stale_pr",
                "run_once")),
     "tests/test_l2_review_fanout.py::test_orchestrator_wires_the_retry_into_both_fan_outs":
-        Reader(reads=(ORCHESTRATOR,),
-               about=("_collect_verdicts", "_recover_accept_leased", "_rerun_review_seat")),
+        Reader(reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
+               about=("_collect_verdicts", "_recover_accept_leased", "_rerun_review_seat"),
+               # F-55 S2c-2: the `reviewer_retry` event moved with `_rerun_review_seat`.
+               mutants=("l2-retry-event-renamed",)),
+    # F-55 S2c-2: F-43's egress tripwire must watch every module holding the orchestrator's
+    # code, each allowed name one a flow needs — the property is the whole split's.
+    "tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split":
+        Reader(everywhere=True,
+               mutants=("f43-egress-glob-narrowed", "f43-egress-flow-unguarded",
+                        "f43-egress-name-unneeded")),
 }
 
 #: The recorded mutants (``id -> Mutant``): one per reader whose code has

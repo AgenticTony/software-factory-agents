@@ -94,11 +94,9 @@ class _StepClock:
 def test_ac_1(tmp_path: Path, monkeypatch):
     # The fixed per-seat caps and the review wall reserve (F-64 AC-1's
     # named constants — imported here so each AC carries its own red).
-    from factory.orchestrator import (
-        REVIEW_WALL_RESERVE_MIN,
-        VERIFIER_TURN_CAP,
-    )
+    from factory.orchestrator import REVIEW_WALL_RESERVE_MIN
     from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
 
     # A planted num_turns on the implementer record — 0 (funds seats) and
     # 10**9 (drains them) — changes no later seat's cap: every reviewer is
@@ -625,9 +623,9 @@ def test_owner_confirmed_budget_values():
     from factory.orchestrator import (
         _MIN_IMPLEMENTER_WALL_MIN,
         REVIEW_WALL_RESERVE_MIN,
-        VERIFIER_TURN_CAP,
     )
     from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
     from factory.state import (
         FREE_QUOTA_REQUEUES_PER_DAY,
         FREE_QUOTA_REQUEUES_TOTAL,

@@ -2005,7 +2005,7 @@ def _replay_one(item: BenchItem, factory_root: Path, run_root: Path,
         profile=profile, factory_root=scratch,
         session_runner=seat_runner, open_pr=score_pr, config=config,
         now=lambda: datetime.now(timezone.utc), srt_bin_path=None,
-        gate_timeout_sec=600,
+        gate_timeout_sec=600, monotonic=lambda: orchestrator.time.monotonic(),  # F-55: late-bound
     )
     # AC-2's artefact check, run BEFORE any session starts: everything
     # the parent has built so far (the queue, the scratch, the origin)

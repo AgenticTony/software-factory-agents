@@ -107,6 +107,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     assignment."""
     from factory import eval as eval_module
     from factory import orchestrator
+    from factory.pipeline import reviewrun
     from factory.prompts import (
         assemble_reviewer_prompt,
         prompt_hash,
@@ -148,6 +149,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
                         recording("run", orchestrator.run_sessions_parallel))
     monkeypatch.setattr(eval_module, "run_sessions_parallel",
                         recording("eval", eval_module.run_sessions_parallel))
+    monkeypatch.setattr(reviewrun, "run_sessions_parallel",
+                        recording("run", reviewrun.run_sessions_parallel))
 
     # The run, reviewers: 2 — and seat 2's first verdict is malformed,
     # so its fresh retry must still carry the defect-hunt lens.

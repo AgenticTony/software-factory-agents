@@ -1134,7 +1134,7 @@ def review_contract(
             repair_note: str | None = None
             if (parsed.error is not None and record.status == "completed"
                     and record.session_id):
-                from factory.orchestrator import REPAIR_TURN_CAP
+                from factory.pipeline.reviewrun import REPAIR_TURN_CAP
 
                 remaining = REVIEW_WALL_CLOCK_MIN - (
                     time.monotonic() - started) / 60.0

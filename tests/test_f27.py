@@ -751,13 +751,13 @@ def test_review4(tmp_path: Path):
 def test_review5(tmp_path: Path, monkeypatch, capsys):
     """Finding 5: a failed vent flush is telemetry lost, never a crashed
     run — the attempt is still recorded and the outcome unchanged."""
-    from factory import orchestrator as orch
+    from factory.pipeline import reviewrun
     from factory.progress import ProgressLogError
 
     def broken_flush(*args, **kwargs):
         raise ProgressLogError("disk on fire")
 
-    monkeypatch.setattr(orch, "flush_vents", broken_flush)
+    monkeypatch.setattr(reviewrun, "flush_vents", broken_flush)
     env = Env(tmp_path)
     result = env.run(Seats(impl_vents=[_vent_dict()]))
     assert result.outcome == "pr_opened", result

@@ -34,6 +34,7 @@ from _support.f23 import Env, Scripted, _finding, _verdict
 import factory.eval as eval_module
 import factory.orchestrator as orch
 import factory.pipeline.gatelayers as gatelayers
+import factory.pipeline.reviewrun as reviewrun
 
 # The public names AC-2 gives the five privates eval reached for.
 PUBLIC_NAMES = ("review_prompt", "is_quota", "verifier_parallel",
@@ -434,6 +435,7 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     spies["outside_diff"] = spy("outside_diff", diffwindow.outside_diff)
     monkeypatch.setattr(diffwindow, "outside_diff", spies["outside_diff"])
     monkeypatch.setattr(orch, "outside_diff", spies["outside_diff"])
+    monkeypatch.setattr(reviewrun, "outside_diff", spies["outside_diff"])
 
     seats = _ReviewSeats()
     report, _retries = eval_module.run_l2_review(

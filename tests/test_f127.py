@@ -56,7 +56,7 @@ from _support.f127 import (
     answers as record_answers,
 )
 
-from factory import approvals, cli, doctor, l2, orchestrator, prompts
+from factory import approvals, cli, doctor, l2, prompts
 from factory.approve import ApprovalError, recover_task
 from factory.checklist import (
     DEFAULT_STALE_DAYS,
@@ -70,7 +70,7 @@ from factory.checklist import (
 from factory.config import FactoryConfig
 from factory.contract import ContractError, load_profile
 from factory.gates import GIT_HARDENING
-from factory.pipeline import seatprompts
+from factory.pipeline import reviewrun, seatprompts
 from factory.state import TaskQueue
 
 REPO = Path(__file__).resolve().parents[1]
@@ -846,7 +846,7 @@ def test_ac_4(tmp_path, capsys):
     # the records ride the ONE settle chain every review stores through
     union = l2.L2Report(verdict="fail", findings=[], declared="fail",
                         checklist={"fresh-89d": "held"})
-    orchestrator._attach_checklist_records(union, [{"id": "fresh-89d"}])
+    reviewrun._attach_checklist_records(union, [{"id": "fresh-89d"}])
     settled = l2.settle_review_verdict(union, {}, frozenset(), delta_mode=False)
     assert record_answers(settled.to_dict()) == [("fresh-89d", "held")]
 

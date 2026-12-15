@@ -245,8 +245,8 @@ def test_a_retry_never_starves_the_verifier(tmp_path):
     (budget_exhausted -> needs_human) a task that would otherwise fail a
     normal round. The round-1 seats die, their re-runs rescue them, the
     PR ships."""
-    from factory.orchestrator import VERIFIER_TURN_CAP
     from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
 
     env = Env(tmp_path)
     seats = Scripted(impls=Scripted.MOVING,

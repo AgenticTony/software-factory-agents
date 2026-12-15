@@ -182,10 +182,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     from factory import contractreview
     from factory.contractreview import load_stored_review
     from factory.l2 import parse_contract_review
-    from factory.orchestrator import (
-        CONTRACT_REVIEWER_TURN_CAP,
-        REPAIR_TURN_CAP,
-    )
+    from factory.orchestrator import CONTRACT_REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import REPAIR_TURN_CAP
 
     assert CONTRACT_REVIEWER_TURN_CAP > REPAIR_TURN_CAP  # a tight cap
 
