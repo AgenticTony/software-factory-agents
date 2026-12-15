@@ -1062,8 +1062,8 @@ def _clock_bodies(world: "_World", dotted: str, value: ast.expr, at: ast.AST) ->
     """The bodies the clock ``value`` stands for: a lambda's, or the one
     ``return`` of a function this module defines where ``at`` stands — one
     definition only, else nothing is guessed at. Shared by the builder rule
-    (:func:`_late_clock_body`) and the clock's next hop
-    (:func:`_through_time`)."""
+    (``_bound_through``, which asks :func:`_through_time`) and the clock's
+    next hop (:func:`_through_time`)."""
     tree = world._tree(dotted)
     if isinstance(value, ast.Lambda):
         bodies = [value.body]
@@ -1082,27 +1082,6 @@ def _clock_bodies(world: "_World", dotted: str, value: ast.expr, at: ast.AST) ->
     else:
         return []
     return bodies
-
-
-def _late_clock_body(world: "_World", dotted: str, value: ast.expr, at: ast.AST) -> bool:
-    """Whether the clock ``value`` stands for reads ``time.monotonic()``
-    through THIS module's own global ``time``, each time it is called: a
-    lambda, or a function this module defines where the construction can
-    see it, whose whole body is that one call.
-
-    Strict on purpose. The function captured (``time.monotonic`` itself), a
-    local that holds it, a callable from another module, a body that does
-    anything more, a ``time`` that is a parameter or a reassigned name
-    there: none of these is followed, and the guard stays red on its seam.
-    """
-    bodies = _clock_bodies(world, dotted, value, at)
-    if len(bodies) != 1:
-        return False        # two functions of that name in reach: not guessed at
-    call = bodies[0]
-    return (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-            and call.func.attr == _CLOCK_FIELD and _dotted(call.func.value) == "time"
-            and not call.args and not call.keywords
-            and world.binder(dotted).imported_from("time", call) == "time")
 
 
 #: The clock's next hop (S2c-2): the parameter a function is handed the clock
@@ -1169,9 +1148,12 @@ def _callee(call: ast.Call) -> tuple:
 def _through_time(world: "_World", dotted: str, call: ast.expr,
                   built: frozenset) -> frozenset | None:
     """Whether ``call`` reads ``monotonic`` with nothing, through the ``time``
-    of a module that builds the run context late-bound — and which module:
-    this module's own global (the module itself a builder), or another
-    builder's, reached by an import (``orchestrator.time.monotonic()``)."""
+    of a module in ``built`` — and which module: this module's own global
+    (the module itself in ``built``), or another's, reached by an import
+    (``orchestrator.time.monotonic()``). The builder rule asks it with the
+    class's homes; the clock's next hop asks it with the modules that build
+    the context. Strict on purpose: a ``time`` that is a parameter or a
+    reassigned name there is not the module's global."""
     if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
             and call.func.attr == _CLOCK_FIELD and not call.args and not call.keywords):
         return None
@@ -1185,6 +1167,30 @@ def _through_time(world: "_World", dotted: str, call: ast.expr,
     if chain == "time" and origin == "time" and dotted in built:
         return frozenset([dotted])
     return None
+
+
+def _scan_order(modules) -> list:
+    """The order the clock rules scan modules in. The rules' verdict must not
+    depend on it: every context class is registered over every module before
+    any construction is judged. (2026-12-13: one sorted pass registered each
+    class as it went, so a construction in a module that sorts before its
+    class's home was never judged. ``tests/test_f55.py`` runs the rules with
+    this reversed and shuffled, and holds them to one verdict.)"""
+    return sorted(modules)
+
+
+def _bound_through(world: "_World", dotted: str, value: ast.expr, at: ast.AST,
+                   class_homes: frozenset) -> frozenset | None:
+    """The home module whose ``time`` the clock ``value`` of a construction in
+    ``dotted`` reads at each call — ``dotted``'s own global when ``dotted``
+    is the home, else ``dotted``'s import of a home — or None: the function
+    captured, a local that holds it, a callable from elsewhere, a body that
+    does more, a ``time`` that is a parameter or a reassigned name there, or
+    a clock read through any module but a home."""
+    bodies = _clock_bodies(world, dotted, value, at)
+    if len(bodies) != 1:
+        return None        # two functions of that name in reach: not guessed at
+    return _through_time(world, dotted, bodies[0], class_homes)
 
 
 def _handed_clock(world: "_World", carriers: dict, built: frozenset, dotted: str,
@@ -1215,15 +1221,53 @@ def _handed_clock(world: "_World", carriers: dict, built: frozenset, dotted: str
     return None
 
 
+def _constructed_class(world: "_World", dotted: str, node: ast.Call,
+                       homes: set) -> frozenset | None:
+    """The homes of the registered class a call constructs — or None when it
+    constructs something else that merely shares the name: by a bare name, a
+    local or parameter of that name, another module's binding of it, or a
+    class of that name the calling module defines without the field; by a
+    dotted name, an attribute of any module but a home."""
+    binder = world.binder(dotted)
+    if isinstance(node.func, ast.Name):
+        if _shadowed(world, dotted, node, node.func.id):
+            return None
+        origin = binder.imported_from(node.func.id, node)
+        if origin is not None:
+            return frozenset(homes) if origin in {f"{h}.{node.func.id}" for h in homes} else None
+        own = [item for item in world._tree(dotted).body
+               if isinstance(item, ast.ClassDef) and item.name == node.func.id]
+        return frozenset(homes) if own and dotted in homes else None
+    chain = _dotted(node.func.value)
+    if chain is None:
+        return None
+    root = chain.partition(".")[0]
+    origin = binder.imported_from(root, node)
+    place = chain.replace(root, origin, 1) if origin else None
+    return frozenset(homes) if place in homes else None
+
+
 def _context_clock(world: "_World") -> tuple:
     """``(classes, readers)`` for the run context's clock (S2c-2). Computed
     once per world and kept on it: the reach check asks at every seam.
 
     ``classes``: every factory class with a ``monotonic`` field, and the
-    factory modules that build it late-bound — every construction of the
-    class binds the field as :func:`_late_clock_body` accepts (a
-    construction that does not pass the field at all is not one). A class
-    built any other way anywhere has none.
+    modules whose ``time`` its clock is bound through. The class is one of
+    those only when EVERY construction of it, wherever the construction
+    stands, passes a clock that is a lambda — or a function the constructing
+    module defines where the construction can see it — whose whole body is
+    ``time.monotonic()``, read through the class's HOME module's ``time``:
+    the constructing module's own global when it is the home, else its
+    import of the home (:func:`_bound_through`). One construction any other
+    way — the function captured, a local, a callable from elsewhere, a body
+    that does more, a ``time`` that is a parameter there, no clock passed —
+    and the class is followed nowhere. A call that constructs a class which
+    merely shares the name, without the field, is no construction of it
+    (:func:`_constructed_class`).
+
+    Every class is registered over every module BEFORE any construction is
+    judged, so none of this depends on the order modules are scanned in
+    (:func:`_scan_order`).
 
     ``readers``: ``function -> the factory modules whose ``time`` it reads
     through the clock``, so that a seam on one of THOSE modules' ``time``
@@ -1252,26 +1296,33 @@ def _context_clock(world: "_World") -> tuple:
     kept = world._clock_world
     if kept is not None:
         return kept
-    everywhere = sorted(set(world.factory_modules()) | set(world._planted_modules))
-    classes: dict = {}
+    everywhere = _scan_order(set(world.factory_modules()) | set(world._planted_modules))
+    # every context class first, over every module: a construction is judged wherever it stands
+    class_homes: dict = {}
     for dotted in everywhere:
-        tree = world._tree(dotted)
-        for node in tree.body:
+        for node in world._tree(dotted).body:
             if isinstance(node, ast.ClassDef) and any(
                     isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
                     and item.target.id == _CLOCK_FIELD for item in node.body):
-                classes.setdefault(node.name, set())
-        for node in ast.walk(tree):
+                class_homes.setdefault(node.name, set()).add(dotted)
+    # then every construction of them, in every module
+    classes: dict = {name: set() for name in class_homes}
+    for dotted in everywhere:
+        for node in ast.walk(world._tree(dotted)):
             if not isinstance(node, ast.Call):
                 continue
             called = node.func.id if isinstance(node.func, ast.Name) else (
                 node.func.attr if isinstance(node.func, ast.Attribute) else None)
             if called not in classes:
                 continue
+            homes_of = _constructed_class(world, dotted, node, class_homes[called])
+            if not homes_of:
+                continue              # another class that merely shares the name
             field = next((kw for kw in node.keywords if kw.arg == _CLOCK_FIELD), None)
-            late = field is not None and _late_clock_body(world, dotted, field.value, node)
+            through = (_bound_through(world, dotted, field.value, node, homes_of)
+                       if field is not None else None)
             # built some other way: followed nowhere
-            classes[called].add(dotted if late else "")
+            classes[called].add(next(iter(through)) if through else "")
     joined = frozenset().union(*classes.values()) if classes else frozenset()
     built = frozenset() if "" in joined else joined
     readers: dict = {}

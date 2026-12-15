@@ -887,9 +887,6 @@ PLANTED_CLOCK_BUILDER_PARAMETER = (
 PLANTED_CLOCK_BUILDER_NESTED = (
     "def _clock():\n    return time.monotonic()\n\n\n"
     "def run_once():\n    ctx = _Ctx(monotonic=_clock)\n    return collect(ctx)\n")
-PLANTED_CLOCK_BUILD_ELSEWHERE = (
-    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
-    "def build():\n    return lib._Ctx(monotonic=lambda: time.monotonic())\n")
 PLANTED_CLOCK_BUILD_EAGER = (
     "import time\n\n\nimport factory.planted_library as lib\n\n\n"
     "def build_other():\n    return lib._Other(monotonic=time.monotonic)\n")
@@ -938,15 +935,53 @@ PLANTED_N_LIBRARY = (
     "def phase(ctx):\n"
     "    return N()\n"
 )
-PLANTED_CLOCK_SEAM_ON_BOTH = (
-    "import factory.planted_library as library\n"
+
+#: a module that sorts BEFORE the class's home (``factory.planted_library``)
+PLANTED_CLOCK_EAGER_ELSEWHERE = (
+    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
+    "def build_eager():\n    return lib._Ctx(monotonic=time.monotonic)\n")
+PLANTED_CLOCK_BY_IMPORT = (
+    "import factory.planted_library as lib\n\n\n"
+    "def build():\n    return lib._Ctx(monotonic=lambda: lib.time.monotonic())\n")
+PLANTED_CLOCK_BY_IMPORT_OF_ANOTHER = (
+    "import factory.planted_reader_2 as other\n"
+    "import factory.planted_library as lib\n\n\n"
+    "def build():\n    return lib._Ctx(monotonic=lambda: other.time.monotonic())\n")
+PLANTED_CLOCK_BY_OWN_TIME_ELSEWHERE = (
+    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
+    "def build():\n    return lib._Ctx(monotonic=lambda: time.monotonic())\n")
+#: a class that only shares the name, without the field
+PLANTED_CLOCK_SAME_NAME_ONLY = (
+    "class _Ctx:\n    other: int = 0\n\n\n"
+    "def build():\n    return _Ctx()\n")
+#: a module with a `time` of its own that builds no context, a seam on it alone, and the
+#: reader as it read through that module at the base
+PLANTED_CLOCK_UNBUILT = "import time\n\n\ndef phase(ctx):\n    return time.monotonic()\n"
+PLANTED_CLOCK_READ_THERE_AT_BASE = (
+    "import time\n\n\ndef collect(ctx, st):\n    return time.monotonic()\n\n\n"
+    "def phase(ctx):\n    return time.monotonic()\n")
+PLANTED_CLOCK_SEAM_ON_UNBUILT = (
     "import factory.planted_reader_2 as holder\n"
     "\n"
     "\n"
     "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(library, "time", _Fake())\n'
     '    monkeypatch.setattr(holder, "time", _Fake())\n'
 )
+PLANTED_CLOCK_SAME_NAME_AND_EAGER = (
+    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
+    "class _Ctx:\n    other: int = 0\n\n\n"
+    "def build():\n    return lib._Ctx(monotonic=time.monotonic)\n")
+
+
+def _unbuilt_seam_violations() -> list:
+    """A seam on the ``time`` of a module that builds no context, where the
+    reader read at the base: what it must reach, and does not."""
+    return _planted(PLANTED_CLOCK_SEAM_ON_UNBUILT, modules={
+        "factory.planted_library": PLANTED_CLOCK_HEAD + PLANTED_CLOCK_LATE + PLANTED_CLOCK_PHASE,
+        "factory.planted_reader_1": PLANTED_CLOCK_READER,
+        "factory.planted_reader_2": PLANTED_CLOCK_UNBUILT,
+    }, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE,
+             "factory.planted_reader_2": PLANTED_CLOCK_READ_THERE_AT_BASE}, probe_only=True)
 
 
 def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
@@ -1001,14 +1036,50 @@ def test_the_seam_guard_follows_the_run_context_clock():
                              head=PLANTED_CLOCK_HEAD + "\n\nclass _Other:\n"
                              '    monotonic: "Callable[[], float]"\n') != [], (
         "one eager context unfits them all")
-    # A builder in ANOTHER module is that module's seam, not this one's.
-    elsewhere = {"factory.planted_reader_2": PLANTED_CLOCK_BUILD_ELSEWHERE}
-    assert _clock_violations("def build_there():\n    return 1\n", extra=elsewhere) == [
-        "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no longer "
-        "reaches factory.planted_reader_2:collect — it read `time` through "
-        "factory.planted_library at the base"], "a builder elsewhere is not this seam's"
-    assert _clock_violations("def build_there():\n    return 1\n", seam=PLANTED_CLOCK_SEAM_ON_BOTH,
-                             extra=elsewhere) == [], "…the seam on the builder's own module reaches"
+    # The class's home: a construction anywhere binds the clock through the
+    # home module's `time` — its own global when the module is the home, else
+    # its import of the home (the bench's shape) — or the class is followed
+    # nowhere. The constructing module here sorts BEFORE the home: the order
+    # modules are scanned in must not matter.
+    assert _clock_violations("def build_there():\n    return 1\n",
+                             extra={"factory.planted_a_early": PLANTED_CLOCK_BY_IMPORT}) == [], (
+        "a clock bound through an import of the home")
+    for name, extra in [
+        ("a construction in a module sorting before the home, the function captured",
+         {"factory.planted_a_early": PLANTED_CLOCK_EAGER_ELSEWHERE}),
+        ("a clock bound through an import of a module that is not the home",
+         {"factory.planted_a_early": PLANTED_CLOCK_BY_IMPORT_OF_ANOTHER,
+          "factory.planted_reader_2": "import time\n\n\ndef later():\n"
+                                      "    return time.monotonic()\n"}),
+        ("a clock bound through a module's own `time` when that module is not the home",
+         {"factory.planted_a_early": PLANTED_CLOCK_BY_OWN_TIME_ELSEWHERE}),
+    ]:
+        assert _clock_violations("def build_there():\n    return 1\n",
+                                 extra=extra) == [nothing], name
+    # …and a class that merely shares the name, without the field, is no
+    # construction of it: defined in the calling module and built by bare name.
+    assert _clock_violations(PLANTED_CLOCK_LATE, extra={
+        "factory.planted_z_later": PLANTED_CLOCK_SAME_NAME_ONLY}) == [], (
+        "a class that only shares the name")
+    # …but the home's own class, built by its dotted name from that module, still is.
+    assert _clock_violations(PLANTED_CLOCK_LATE, extra={
+        "factory.planted_z_later": PLANTED_CLOCK_SAME_NAME_AND_EAGER}) == [nothing], (
+        "the home's class by its dotted name, from a module with another of that name")
+    # A seam on the `time` of a module that builds no context does not reach a
+    # reader through the context: a reader is credited with the builders' `time`,
+    # and nothing else's. WHICH modules are the builders is the tree's to say —
+    # the planted one here, the orchestrator too once it carries a clock — so
+    # what is held is what does not move.
+    unbuilt = _unbuilt_seam_violations()
+    assert len(unbuilt) == 1, unbuilt
+    label, _, where = unbuilt[0].partition("no longer reaches ")
+    assert label == ("tests/_planted_f55.py:5: violation factory.planted_reader_2.time: "
+                     "partial: "), unbuilt
+    where, sep, tail = where.partition(":collect — ")
+    assert sep and tail == "it read `time` through factory.planted_reader_2 at the base", unbuilt
+    builders = where.split(", ")
+    assert "factory.planted_library" in builders, unbuilt
+    assert "factory.planted_reader_2" not in builders, "the seam's own module reaches the reader"
     # The reader's shape: the first parameter named `ctx`, the attribute
     # `monotonic`, called with nothing — and no `time` of its own.
     for name, reader in [
@@ -1357,6 +1428,65 @@ def phase(ctx):
         "ctx = _Ctx(monotonic=lambda: time.monotonic())", "ctx = _Ctx(monotonic=time.monotonic)")
     assert _hop_violations(eager + PLANTED_HOP_ROUND + PLANTED_CLOCK_PHASE) == [lost], (
         "the clock world is each world's own")
+
+
+def test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in():
+    """AC-4a, the reach check (S2c-2): the clock rules give one verdict
+    whatever order modules are scanned in. Every context class is registered
+    over every module before any construction is judged.
+
+    Found the day after the rules were committed (2026-12-13): the builder
+    loop registered each class as the scan reached it, so a construction in a
+    module that sorts before its class's home was never judged — and the
+    planted worlds had never met that, their class's module sorting first.
+    Here each world has a module that sorts BEFORE the home, and the rules
+    run with the scan reversed and with two fixed shuffles.
+    """
+    early = "factory.planted_a_early"
+
+    def every_other(first: int):
+        def order(modules):
+            names = sorted(modules)
+            return names[first::2] + names[1 - first::2]
+        return order
+
+    worlds = [
+        ("the context's clock", lambda: _clock_violations(PLANTED_CLOCK_LATE)),
+        ("an eager capture", lambda: _clock_violations(PLANTED_CLOCK_BUILDER_EAGER)),
+        ("a clock bound through another module's own `time`", lambda: _clock_violations(
+            "def build_there():\n    return 1\n",
+            extra={"factory.planted_reader_2": PLANTED_CLOCK_BY_OWN_TIME_ELSEWHERE})),
+        ("a second context built eagerly, after the home", lambda: _clock_violations(
+            PLANTED_CLOCK_LATE, extra={"factory.planted_reader_2": PLANTED_CLOCK_BUILD_EAGER},
+            head=PLANTED_CLOCK_HEAD + "\n\nclass _Other:\n"
+            '    monotonic: "Callable[[], float]"\n')),
+        ("an eager construction in a module sorting before the home", lambda: _clock_violations(
+            PLANTED_CLOCK_LATE, extra={early: PLANTED_CLOCK_EAGER_ELSEWHERE})),
+        ("a clock bound through an import of the home", lambda: _clock_violations(
+            "def build_there():\n    return 1\n", extra={early: PLANTED_CLOCK_BY_IMPORT})),
+        ("a class that only shares the name", lambda: _clock_violations(
+            PLANTED_CLOCK_LATE,
+            extra={"factory.planted_z_later": PLANTED_CLOCK_SAME_NAME_ONLY})),
+        ("a seam on a module that builds no context", _unbuilt_seam_violations),
+        ("the clock's next hop", _hop_violations),
+        ("a name two modules share", lambda: _hop_violations(extra={
+            "factory.planted_reader_2": (
+                "def fanout(task, diff, findings, *, clock, parallel):\n    return clock()\n"),
+            "factory.planted_reader_3": (
+                "import factory.planted_library as lib\n"
+                "import factory.planted_reader_2 as other\n\n\n"
+                "def start():\n"
+                "    return other.fanout(task, diff, findings,\n"
+                "                  clock=lambda: lib.time.monotonic(), parallel=2)\n")})),
+    ]
+    for name, run in worlds:
+        verdict = run()
+        for label, order in (("reversed", lambda modules: sorted(modules, reverse=True)),
+                             ("every other module first", every_other(0)),
+                             ("the others first", every_other(1))):
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(f55, "_scan_order", order)
+                assert run() == verdict, f"{name}, the scan {label}"
 
 
 def _planted_repo(tmp_path: Path) -> tuple:
