@@ -511,20 +511,52 @@ PLANTED_SEAM_AFTER_A_GLOBAL_STORE_OF_ANOTHER_NAME = (
 def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
              modules: dict | None = None, base: dict | None = None,
              probe_only: bool = False) -> list:
-    """The violations for a planted test file. ``modules`` replaces the
-    planted world's modules whole (a moved orchestrator and a pipeline
-    module); ``base`` is what a planted module looked like at the base.
-    ``probe_only`` keeps the probe file's own lines: a stubbed real module
-    makes every real seam on it name a missing attribute, which is noise."""
+    """The probe file's violations for a planted seam world that holds
+    nothing of the real tree (2026-12-16): no real factory module, none of
+    the real read-through map, none of the real base history. ``modules``
+    replaces the planted world's modules whole (a moved orchestrator and a
+    pipeline module); ``base`` is what a planted module looked like at the
+    base. Only the probe file's own lines are returned (``probe_only`` is
+    kept for the callers that pass it; it is always so: with no real module
+    every real seam names no module, which is noise).
+
+    Judged with the real tree, what the real tree held decided what a
+    planted case showed. The clock worlds showed it first (the same
+    evening: three rule plants died at a test that had no case for them,
+    through the real orchestrator's context class); for a seam world the
+    way in is by name — a real function of a planted reader's name that
+    reads the same name turns a planted "lost" case green, and the next
+    move can add that name. So the three real inputs are out of every
+    world this builds, and each is said here, against its real value read
+    outside the patches: the list must not be empty, or nothing is checked.
+    """
+    real_modules = f55._World().factory_modules()
+    real_through = f55._file_read_through()
+    real_base = f55.base_module_paths()
+    assert real_modules and real_through and real_base, (
+        "the real tree has factory modules, a read-through map and a base: "
+        "without all three nothing below is checked")
     world = {"factory.planted_library": library}
     world.update({f"factory.planted_reader_{n}": reader
                   for n, reader in enumerate(readers, start=1)})
     world.update(modules or {})
-    found = f55.seam_violations(
-        planted_tests={"tests/_planted_f55.py": test_source},
-        planted_modules=world, planted_base=base)
-    return [line for line in found if line.startswith("tests/_planted_f55.py:")] \
-        if probe_only else found
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "_FACTORY_FILES", {})
+        mp.setattr(f55, "_file_read_through", lambda: {})
+        mp.setattr(f55, "base_module_paths", lambda: {})
+        assert not f55._World().factory_modules(), (
+            "a planted seam world holds real modules: "
+            f"{sorted(f55._World().factory_modules())[:3]}")
+        assert not f55._file_read_through(), (
+            "a planted seam world holds the real tree's read-through map: "
+            f"{sorted(f55._file_read_through())[:3]}")
+        assert not f55.base_module_paths(), (
+            "a planted seam world holds the real tree's base history: "
+            f"{sorted(f55.base_module_paths())[:3]}")
+        found = f55.seam_violations(
+            planted_tests={"tests/_planted_f55.py": test_source},
+            planted_modules=world, planted_base=base)
+    return [line for line in found if line.startswith("tests/_planted_f55.py:")]
 
 
 def test_ac_4(monkeypatch):
@@ -597,6 +629,13 @@ def test_ac_4(monkeypatch):
     # reached at the base. Orchestrator imports N and calls it, so the seam
     # on orchestrator.N reads live — but ``moved`` now reads N through the
     # pipeline module's own global.
+    # Eleven of the scenarios from here to PLANTED_THREE_HOMES stand a
+    # planted module in the REAL orchestrator's place, by name:
+    # ``factory.orchestrator`` replaced whole in the world,
+    # ``factory.pipeline_planted`` beside it. The name is all they take from
+    # the real tree — the world holds no real module, so none of the real
+    # orchestrator's read-through map or base history reaches them
+    # (2026-12-16).
     at_base = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR}
     assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_MOVED, base=at_base,
                     probe_only=True) == [
@@ -999,16 +1038,13 @@ def _planted_clock(test_source: str, *, modules: dict, base: dict | None) -> lis
     real orchestrator, a home of the name that sorts before every planted
     module, saw to it that no planted construction was skipped at all.
 
-    The rules are not touched. While the probe is judged the support module's
-    one cache of the real factory modules is emptied, so the world it builds
-    holds none — the world a tree without the real one would give, and what
-    the neighbouring guards scan: a planted world scans what it planted. (The
-    real seams are judged in that world too, and name no module there:
-    ``probe_only`` keeps them out of the answer.)
+    The rules are not touched. The world is built by :func:`_planted`, which
+    holds nothing of the real tree for the call — no real module, none of
+    the real read-through map, none of the real base history — the world a
+    tree without the real one would give, and what the neighbouring guards
+    scan: a planted world scans what it planted.
     """
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(f55, "_FACTORY_FILES", {})
-        return _planted(test_source, modules=modules, base=base, probe_only=True)
+    return _planted(test_source, modules=modules, base=base)
 
 
 def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
@@ -1022,6 +1058,53 @@ def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
     world.update(extra or {})
     return _planted_clock(seam, modules=world,
                           base={"factory.planted_library": PLANTED_CLOCK_AT_BASE})
+
+
+def test_a_planted_seam_world_holds_nothing_of_the_real_tree(monkeypatch):
+    """A planted seam world holds nothing of the real tree (2026-12-16):
+    no real factory module, none of the real read-through map, none of the
+    real base history. :func:`_planted` puts all three out for the call; this
+    holds it to it for every world the seam scenarios judge — test_ac_4's
+    own forty, run once more under the same eye, their verdict left to
+    their test. (The clock worlds' failure, one registry over: by name, a
+    real function of a planted reader's name that read the same name could
+    turn a planted "lost" case green, and no verdict would change to show
+    it.) The three real values are read outside the patches and must be
+    non-empty, or nothing here would be checked.
+    """
+    real_modules = frozenset(f55._World().factory_modules())
+    real_through = frozenset(f55._file_read_through())
+    real_base = frozenset(f55.base_module_paths())
+    assert real_modules and real_through and real_base, (
+        "the real tree has factory modules, a read-through map and a base: "
+        "without all three nothing below is checked")
+    judged: list = []
+    report = f55.seam_report
+
+    def noting(**planted):
+        if planted.get("planted_tests") or planted.get("planted_modules"):
+            modules = frozenset(f55._World().factory_modules())
+            judged.append((modules, frozenset(f55._file_read_through()),
+                          frozenset(f55.base_module_paths())))
+        return report(**planted)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(f55, "seam_report", noting)
+        _planted(PLANTED_SEAM)
+        try:
+            test_ac_4(pytest.MonkeyPatch())       # its verdict is its own row's
+        except AssertionError:
+            pass
+    assert judged, "no planted world was judged"
+    for modules, through, base in judged:
+        assert not modules & real_modules, (
+            f"a planted seam world holds real modules: {sorted(modules & real_modules)[:3]}")
+        assert not through & real_through, (
+            "a planted seam world holds the real tree's read-through map: "
+            f"{sorted(through & real_through)[:3]}")
+        assert not base & real_base, (
+            "a planted seam world holds the real tree's base history: "
+            f"{sorted(base & real_base)[:3]}")
 
 
 def test_the_seam_guard_follows_the_run_context_clock():
@@ -1083,6 +1166,21 @@ def test_the_seam_guard_follows_the_run_context_clock():
     ]:
         assert _clock_violations("def build_there():\n    return 1\n",
                                  extra=extra) == [nothing], name
+    # A reader that at the base read the builder's `time` and now lives in
+    # a reader module, handed the clock — and NEVER CALLED. Nothing credits
+    # what nobody calls (a carrier needs at least one call), so the seam on
+    # the builder's `time` does not reach it.
+    assert _planted_clock(PLANTED_CLOCK_SEAM, modules={
+        "factory.planted_library": PLANTED_CLOCK_HEAD + PLANTED_CLOCK_LATE + PLANTED_CLOCK_PHASE,
+        "factory.planted_reader_1": PLANTED_CLOCK_READER,
+        "factory.planted_reader_2": "def lone(task, *, clock):\n    return clock()\n",
+    }, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE
+             + "\n\n\ndef lone():\n    return time.monotonic()\n"}) == [
+        "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no longer "
+        "reaches nothing (gone, or split out of reach):lone — it read `time` through "
+        "factory.planted_library at the base"], "a reader handed the clock that nothing calls"
+
+
     # …and a class that merely shares the name, without the field, is no
     # construction of it: defined in the calling module and built by bare name.
     assert _clock_violations(PLANTED_CLOCK_LATE, extra={
@@ -1524,6 +1622,69 @@ def test_a_planted_clock_world_holds_no_real_module():
         holds_no_real_module(name, test, verdict_is_its_own=True)
 
 
+def test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls():
+    """A rule that raises instead of reporting is a false kill (2026-12-16).
+
+    The carriers loop skips a candidate nothing calls
+    (``not sites.get(name)``) and only then looks the name up in ``sites``.
+    Under a plant that drops that skip, the lookup raised ``KeyError`` on
+    the first such name the REAL tree holds — ``factory.ci.settle``, which
+    takes a ``clock`` parameter — and the crash read as a failure of every
+    test that asked for a report: how two clock tests once "killed" that
+    plant. The lookups report now: a name absent from ``sites`` is a
+    candidate no call names, the same fact the skip reads.
+
+    The plant's shape is built here from the support module's own source,
+    as a module of its own, and asked for the real tree's seam report: what
+    the real module reports is required, not an exception — under that shape
+    a name absent from ``sites`` makes no carrier either way. The un-edited
+    source, built the same way, must report what the real module reports —
+    the control that says the copy is live — and the edit must have found
+    its one anchor, or nothing was planted.
+    """
+    import types
+
+    guard = "                if name in carriers or not sites.get(name):\n"
+    source = Path(f55.__file__).read_text(encoding="utf-8")
+    assert source.count(guard) == 1, (
+        f"the carriers loop's skip is not where this test plants it: {source.count(guard)} anchors")
+
+    def built_from(text: str, name: str):
+        """The support module's source, built as a module of its own. Registered
+        in ``sys.modules`` while it is built: its dataclasses resolve through
+        it. It is lent the module's parsed data — the trees, the read-through
+        maps, the base trees — since what is under test is the copy's RULES,
+        and the control below says what the copy reports. Unregistered when
+        the test ends."""
+        module = types.ModuleType(name)
+        module.__file__ = f55.__file__
+        sys.modules[name] = module
+        try:
+            exec(compile(text, f55.__file__, "exec"), module.__dict__)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+        for cache in ("_FACTORY_FILES", "_THROUGH", "_BASE_MODULE_PATHS", "_TREES", "_SURFACES",
+                     "_READ_MAPS", "_INDEXES", "_BASE_TREES", "_BASE_READ_MAPS"):
+            setattr(module, cache, getattr(f55, cache))
+        return module
+
+    copies: list = []
+    try:
+        as_it_stands = built_from(source, "f55_as_it_stands")
+        copies.append(as_it_stands)
+        assert as_it_stands.seam_violations() == f55.seam_violations(), (
+            "a copy of the support module does not report what the module reports")
+        planted = built_from(source.replace(guard, "                if name in carriers:\n"),
+                            "f55_a_function_nobody_calls_credited")
+        copies.append(planted)
+        assert planted.seam_violations() == f55.seam_violations(), (
+            "the clock rules raised, or reported something else, for a function nobody calls")
+    finally:
+        for module in copies:
+            sys.modules.pop(module.__name__, None)
+
+
 def test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in():
     """AC-4a, the reach check (S2c-2): the clock rules give one verdict
     whatever order modules are scanned in. Every context class is registered
@@ -1612,6 +1773,72 @@ def test_the_review_code_reads_the_context_s_clock_at_call_time(tmp_path, monkey
     monkeypatch.setattr(orchestrator, "_Ctx", _Kept)
     result = f23.Env(tmp_path / "round").run(f23.Scripted(impls=f23.Scripted.MOVING))
     assert len(built) == 1, (len(built), result)
+    [ctx] = built
+
+    class Clock:
+        now = 100.0
+
+        @staticmethod
+        def monotonic():
+            return Clock.now
+
+    sessions: list = []
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        Clock.now += 7.5                      # the session's own wall
+        sessions.append(seat)
+        return _fanout_session(_FANOUT_DROP_VOTE)
+
+    handed: list = []
+    monkeypatch.setattr(orchestrator, "time", Clock)     # after the context exists
+    _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append,
+                 clock=ctx.monotonic)
+    assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
+    assert len(handed) == 1, handed
+    assert abs(handed[0] - 7.5 * len(sessions)) < 1e-6, handed
+
+
+def test_the_bench_s_run_context_carries_the_late_bound_clock(tmp_path, monkeypatch):
+    """S2c-2: the bench builds a run context of its own for each replay,
+    and its clock is the orchestrator's ``time``, looked up each time it is
+    called — as ``run_once``'s is. So a seam put on ``orchestrator.time``
+    after the bench's context exists is seen by the review code the bench
+    hands that clock to; with the clock's function taken when the context
+    is built, it is not, and this goes red.
+
+    The context is the one the BENCH built, for one bench item replayed on
+    f104's scripted seats: nothing here talks to a model or a network, and
+    nothing is paid. The commands the item runs go through a plain runner
+    (``bench.sandboxed_runner``, replaced as test_f104 replaces it), not
+    the sandbox.
+    """
+    from _support import f104
+
+    import factory.bench as bench
+    import factory.orchestrator as orchestrator
+    from factory.gates import run_command
+
+    built: list = []
+
+    class _Kept(orchestrator._Ctx):
+        """The run context as the bench builds it — kept."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    def plain_runner(run_dir, settings_path, **kwargs):
+        def _run(name, command, repo, timeout_sec):
+            return run_command(name, command, repo, timeout_sec)
+
+        return _run
+
+    monkeypatch.setattr(bench, "sandboxed_runner", plain_runner)
+    monkeypatch.setattr(orchestrator, "_Ctx", _Kept)
+    env = f104.Env104(tmp_path)
+    bench.bench_add(env.factory_root, "fixture", f104.TASK_ID)
+    bench.bench_run(env.factory_root, "fixture", session_runner=f104.Seats(mode="good"))
+    assert len(built) == 1, len(built)      # one replay: the bench's one context
     [ctx] = built
 
     class Clock:

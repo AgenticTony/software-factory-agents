@@ -577,6 +577,7 @@ class _World:
         self._indexes: dict = {}
         self._defined: dict = {}
         self._clock_world: tuple | None = None   # the context's clock, once per world (S2c-2)
+        self._clock_uncalled: tuple = ()         # carriers credited with no call site (reported)
 
     def _planted(self, key: str) -> bool:
         return key in self._planted_tests or key in self._planted_modules
@@ -1326,6 +1327,7 @@ def _context_clock(world: "_World") -> tuple:
     joined = frozenset().union(*classes.values()) if classes else frozenset()
     built = frozenset() if "" in joined else joined
     readers: dict = {}
+    uncalled: list = []
     if built:
         functions: dict = {}      # (module, name) -> the function
         homes: dict = {}         # name -> the modules defining it at top level
@@ -1412,10 +1414,17 @@ def _context_clock(world: "_World") -> tuple:
             for name, home in sorted(candidates.items()):
                 if name in carriers or not sites.get(name):
                     continue
-                if any(how == "unfollowable" for _, _, how in sites[name]):
+                # Looked up, not indexed. A name absent from ``sites`` is a candidate no
+                # call the guard can name (the one pass above records every call whose
+                # callee it can read) — the fact the skip above reads; here there is then
+                # nothing to look at and no carrier is made. Under a plant that drops the
+                # skip, the index raised KeyError on the first such name the real tree
+                # holds, and the crash read as a failure of every test asking for a report
+                # (2026-12-16).
+                if any(how == "unfollowable" for _, _, how in sites.get(name, ())):
                     continue
                 modules: set = set()
-                for dotted, node, how in sites[name]:
+                for dotted, node, how in sites.get(name, ()):
                     if how != "call":
                         continue          # a call of some other function of that name
                     value = handed(node, name)
@@ -1429,6 +1438,12 @@ def _context_clock(world: "_World") -> tuple:
                 if modules:
                     carriers[name] = frozenset(modules)
                     grew = True
+                    if name not in sites:
+                        # Credited with no call site: this rule's own registry is out of
+                        # joint. The skip above keeps the real rule from ever getting here;
+                        # reported on every seam it judges (_partial_seam), never raised —
+                        # a rule that raises instead of reporting is a false kill.
+                        uncalled.append(name)
             if not grew:
                 break
 
@@ -1454,6 +1469,7 @@ def _context_clock(world: "_World") -> tuple:
             if not grew:
                 break
     world._clock_world = (classes, readers)
+    world._clock_uncalled = tuple(sorted(set(uncalled)))
     return world._clock_world
 
 
@@ -1496,6 +1512,12 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
                     name).get(function, frozenset()):
                 for other in world.base_readers(home, name):
                     need.setdefault(other, home)
+    if name == "time":
+        _context_clock(world)
+        if world._clock_uncalled:
+            # the rule's own inconsistency, on every seam that depends on its registry
+            return (f"the clock rules credited a function no call site names: "
+                    f"{', '.join(world._clock_uncalled)}")
     clock = _context_clock(world)[1] if name == "time" else {}
     for function, home in sorted(need.items()):
         homes = world.reading_modules(function, name) | clock.get(function, frozenset())
