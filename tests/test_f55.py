@@ -1969,6 +1969,224 @@ def test_f43_s_egress_tripwire_watches_the_split():
     assert not seen["unneeded"], f"allowed names no flow needs: {seen['unneeded']}"
 
 
+def _parked_round(tmp_path, monkeypatch):
+    """A real round whose review is too large to judge: it parks before any
+    seat runs (F-124 AC-5) and the round ends ``needs_human``. The park's
+    surfaces are returned as the round left them."""
+    import json
+
+    from _support.f72 import _task
+    from _support.f75 import CI
+    from _support.f76 import Env76
+    from _support.f78 import GREEN, ONE_ATTEMPT, seams
+    from _support.f124 import BIG8_FILES, ReviewSeats, round_files
+
+    from factory.config import FactoryConfig
+
+    def no_seat(round_no, shape):
+        raise AssertionError(f"a seat ran on a diff above the bound (round {round_no}, {shape})")
+
+    def lines_of(path):
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    scope = ["impl.py", "tests/test_feature.py", *BIG8_FILES]
+    seats = ReviewSeats([round_files(7)], no_seat)
+    task = _task(budget=ONE_ATTEMPT, scope={"paths": scope})
+    env = Env76(tmp_path / "too-large", tasks=[task])
+    seams(monkeypatch, env)
+    result = env.run_once(seats, ci_state=CI(default=GREEN),
+                          config=FactoryConfig(reviewers=1))
+    assert result.outcome == "needs_human", result
+    assert result.escalation == "contract_ambiguous", result
+    assert seats.count("reviewer") == 0, "the review ran on a diff above the bound"
+    attempt = env.task()["attempts"][-1]
+    assert attempt["outcome"] == "escalated", attempt
+    link = attempt["validator_report"]
+    stored = json.loads(Path(link).read_text()) if link and Path(link).is_file() else None
+    run_id = attempt["run_id"]
+    trace = env.root / "trace" / "fixture" / f"{run_id}.jsonl"
+    progress = env.root / "progress" / "fixture" / f"{result.task_id}.jsonl"
+    return env, result, attempt, stored, lines_of(trace), lines_of(progress)
+
+
+def test_a_review_parked_as_too_large_hands_the_kept_work_s_url_back(tmp_path, monkeypatch):
+    """F-124 AC-5, the park's result (F-55, S2c): the review was refused as
+    too large and the implementer's work was kept as an escalation draft.
+    The result hands that draft's url back to the caller, who reports it.
+
+    Found pinned by nothing on 2026-12-12: with the url dropped from the
+    result no test failed. test_f124 asserts the work was kept; nothing
+    asserted the run's own answer says where."""
+    env, result, _attempt, _stored, _events, _entries = _parked_round(tmp_path, monkeypatch)
+    assert len(env.prs) == 1 and env.prs[0].draft, "the work was not kept as a draft PR"
+    assert result.pr == "https://github.com/fixture/fixture/pull/1", result.pr
+
+
+def test_a_review_parked_as_too_large_puts_the_url_on_the_attempt(tmp_path, monkeypatch):
+    """F-124 AC-5, the park's attempt record (F-55, S2c): the attempt the park
+    lands carries the kept work's url — the human reads the attempt, and the
+    draft is where the work is.
+
+    Found pinned by nothing on 2026-12-12: with the url left off the attempt
+    record no test failed."""
+    _env, result, attempt, _stored, _events, _entries = _parked_round(tmp_path, monkeypatch)
+    assert attempt["pr"] == result.pr == "https://github.com/fixture/fixture/pull/1", attempt
+
+
+def test_a_review_parked_as_too_large_leaves_a_trace_event(tmp_path, monkeypatch):
+    """F-124 AC-5, the park's trace (F-55, S2c): the refusal is one event of
+    the run's trace, ``review_too_large``, carrying the measured size against
+    the bound — the reason no seat ran, for whoever reads the run.
+
+    Found pinned by nothing on 2026-12-12: with the event dropped no test
+    failed."""
+    _env, _result, attempt, _stored, events, _entries = _parked_round(tmp_path, monkeypatch)
+    parked = [event for event in events if event.get("type") == "review_too_large"]
+    assert [event["note"] for event in parked] == [attempt["note"]], events[-3:]
+
+
+def test_a_review_parked_as_too_large_carries_the_sentinels_on_the_attempt(tmp_path, monkeypatch):
+    """F-124 AC-5, the park's attempt record (F-55, S2c): L0 ran before the
+    review was refused, and its sentinel results ride onto the attempt the park
+    lands — the same results the stored report holds for L0.
+
+    Found pinned by nothing on 2026-12-12: with the sentinels left off the
+    attempt no test failed."""
+    _env, _result, attempt, stored, _events, _entries = _parked_round(tmp_path, monkeypatch)
+    assert stored is not None and stored["L0"]["sentinel_results"], (
+        "the fixture's L0 ran no sentinel")
+    assert attempt["sentinels"] == stored["L0"]["sentinel_results"], attempt["sentinels"]
+
+
+def test_a_review_parked_as_too_large_stores_its_report_and_links_it(tmp_path, monkeypatch):
+    """F-124 AC-5, the park's report (F-55, S2c): the round's validator report
+    is stored under the factory root before the park lands, and the attempt
+    links it — the L0 and L1 that passed are on record for the human.
+
+    Found pinned by nothing on 2026-12-12: with the report not stored no test
+    failed."""
+    _env, _result, attempt, stored, _events, _entries = _parked_round(tmp_path, monkeypatch)
+    assert stored is not None, attempt.get("validator_report")
+    assert stored["L1"]["verdict"] == "pass" and stored["L2"] is None, stored
+    assert stored["judged_tree"], stored
+
+
+def test_a_review_parked_as_too_large_lands_the_note_as_its_finding(tmp_path, monkeypatch):
+    """F-124 AC-5, the park's progress entry (F-55, S2c): the attempt the park
+    lands enters the task's progress log as escalated, with the measured size
+    against the bound as its one finding — ``factory status`` prints it.
+
+    Found pinned by nothing on 2026-12-12: with the finding line dropped no
+    test failed."""
+    _env, _result, attempt, _stored, _events, entries = _parked_round(tmp_path, monkeypatch)
+    landed = [entry for entry in entries if entry.get("outcome") == "escalated"]
+    assert len(landed) == 1, entries
+    assert landed[0]["findings"] == [f"1. {attempt['note']}"], landed[0]
+    assert landed[0]["escalation"] == "contract_ambiguous", landed[0]
+
+
+#: the repair helpers' inputs, built from their own classes
+_PLANTED_FINDING = dict(id="U-1", text="the defect", file="impl.py", line=2, axis="spec")
+_MALFORMED_VERDICT = (
+    '{"verdict": "fail", "findings": [{"id": "U-1", "severity": "major", '
+    '"file": "nowhere.py", "line": 99, "text": "t"}]}')
+_VERDICT_WITHOUT_ONE = (
+    '{"findings": [{"id": "U-1", "severity": "major", "file": "nowhere.py", '
+    '"line": 99, "text": "t"}]}')
+_MALFORMED_VOTE = ('{"votes": [{"id": "U-1", "keep": false, "reason": "not real",'
+                   ' "tag": "important"}]}')
+_DROPPED = [{"finding": {"id": "U-1"}, "reason": "r"}]
+_NO_VOTES = "I could not produce a vote."
+
+
+def test_a_repaired_verdict_that_drops_a_finding_is_not_used():
+    """F-85 AC-2, the verdict's repair (F-55, S2c): a repair is told to re-emit
+    the verdict and change no finding. A repaired verdict that no longer
+    carries a finding the malformed text had is a shrink, and is not used.
+
+    Found pinned by nothing on 2026-12-12: with a dropped finding accepted no
+    test failed."""
+    from factory import l2
+    from factory.pipeline import reviewrun
+
+    major = l2.L2Finding(severity="major", **_PLANTED_FINDING)
+    same = l2.L2Report(verdict="fail", findings=[major], declared="fail")
+    without = l2.L2Report(verdict="fail", findings=[], declared="fail")
+    assert reviewrun._repair_verdict_usable(_MALFORMED_VERDICT, same) == (True, False)
+    assert reviewrun._repair_verdict_usable(_MALFORMED_VERDICT, without) == (False, True)
+
+
+def test_a_repaired_verdict_that_re_rates_a_finding_is_not_used():
+    """F-85 AC-2, the verdict's repair (F-55, S2c): every ``(id, severity)``
+    mark must survive — a blocking finding softened is a shrink as much as a
+    blocker gone.
+
+    Found pinned by nothing on 2026-12-12: with a re-rated finding accepted
+    no test failed."""
+    from factory import l2
+    from factory.pipeline import reviewrun
+
+    minor = l2.L2Finding(severity="minor", **_PLANTED_FINDING)
+    re_rated = l2.L2Report(verdict="fail", findings=[minor], declared="fail")
+    assert reviewrun._repair_verdict_usable(_MALFORMED_VERDICT, re_rated) == (False, True)
+
+
+def test_a_malformed_verdict_that_stated_no_verdict_constrains_only_its_findings():
+    """F-85 AC-2, the verdict's repair (F-55, S2c): a text that stated no
+    verdict imposes none — the repair's verdict is the seat's first parseable
+    one — while the finding marks it carried still must survive.
+
+    Found pinned by nothing on 2026-12-12: with such a text made to constrain
+    the verdict no test failed."""
+    from factory import l2
+    from factory.pipeline import reviewrun
+
+    assert l2.extract_verdict_marks(_VERDICT_WITHOUT_ONE) == ({("U-1", "major")}, None)
+    major = l2.L2Finding(severity="major", **_PLANTED_FINDING)
+    keeps = l2.L2Report(verdict="pass", findings=[major], declared="pass")
+    drops = l2.L2Report(verdict="pass", findings=[], declared="pass")
+    assert reviewrun._repair_verdict_usable(_VERDICT_WITHOUT_ONE, keeps) == (True, False)
+    assert reviewrun._repair_verdict_usable(_VERDICT_WITHOUT_ONE, drops) == (False, True)
+
+
+def test_a_repaired_vote_that_turns_a_drop_into_a_keep_is_not_used():
+    """F-85 AC-2, the vote's repair (F-55, S2c): every ``(id, keep)`` mark must
+    be unchanged. A drop that became a keep un-drops a finding the verifier
+    had evidence against, and is not used.
+
+    Found pinned by nothing on 2026-12-12: with such a flip accepted no test
+    failed."""
+    from factory import l2
+    from factory.pipeline import reviewrun
+
+    assert l2.extract_vote_marks(_MALFORMED_VOTE) == {"U-1": False}
+    finding = l2.L2Finding(severity="major", **_PLANTED_FINDING)
+    stays = l2.VerifierOutcome(kept=[], dropped=_DROPPED, error=None)
+    flips = l2.VerifierOutcome(kept=[finding], dropped=[], error=None)
+    assert reviewrun._repair_vote_usable(_MALFORMED_VOTE, stays) is True
+    assert reviewrun._repair_vote_usable(_MALFORMED_VOTE, flips) is False
+
+
+def test_a_malformed_vote_that_carried_no_votes_constrains_nothing():
+    """F-85 AC-2, the vote's repair (F-55, S2c): a vote that carried nothing
+    comparable — prose — constrains nothing: the repaired vote is judged by the
+    parser alone, whatever it keeps or drops.
+
+    Found pinned by nothing on 2026-12-12: with such a text refused no test
+    failed."""
+    from factory import l2
+    from factory.pipeline import reviewrun
+
+    assert l2.extract_vote_marks(_NO_VOTES) == {}
+    finding = l2.L2Finding(severity="major", **_PLANTED_FINDING)
+    keeps = l2.VerifierOutcome(kept=[finding], dropped=[], error=None)
+    drops = l2.VerifierOutcome(kept=[], dropped=_DROPPED, error=None)
+    assert reviewrun._repair_vote_usable(_NO_VOTES, keeps) is True
+    assert reviewrun._repair_vote_usable(_NO_VOTES, drops) is True
+
+
 def _planted_repo(tmp_path: Path) -> tuple:
     """A git repository with one committed file under ``factory/``: its
     path and the commit the goldens would call the base."""
