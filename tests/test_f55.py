@@ -1810,8 +1810,12 @@ def test_the_bench_s_run_context_carries_the_late_bound_clock(tmp_path, monkeypa
     f104's scripted seats: nothing here talks to a model or a network, and
     nothing is paid. The commands the item runs go through a plain runner
     (``bench.sandboxed_runner``, replaced as test_f104 replaces it), not
-    the sandbox.
+    the sandbox. The bench tests' peak-window seam is stood as well
+    (``_no_peak_window`` there): inside the owner's default window the
+    bench refuses every replay, whatever the clock carries.
     """
+    import dataclasses
+
     from _support import f104
 
     import factory.bench as bench
@@ -1833,6 +1837,14 @@ def test_the_bench_s_run_context_carries_the_late_bound_clock(tmp_path, monkeypa
 
         return _run
 
+    # The bench tests' own seam (tests/test_f104.py, ``_no_peak_window``): with
+    # the owner's default peak window — weekday mornings, Stockholm — a replay
+    # is refused whenever the suite runs inside it, and this proof would go
+    # red with the clock, not with the plant.
+    monkeypatch.setattr(
+        bench, "load_config",
+        lambda path, _real=bench.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
     monkeypatch.setattr(bench, "sandboxed_runner", plain_runner)
     monkeypatch.setattr(orchestrator, "_Ctx", _Kept)
     env = f104.Env104(tmp_path)
