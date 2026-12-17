@@ -412,10 +412,13 @@ def test_ac_2(tmp_path):
         return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
 
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
+    prompts_per_module: dict = {}
     # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one
-    # parse; the orchestrator keeps the other two.
+    # parse; the orchestrator keeps the other two. S2c-3: the round's and the final
+    # review's sites moved to factory/pipeline/reviewrun.py; the pin follows them.
     for relative, expected in (("factory/orchestrator.py", 2),
                                ("factory/pipeline/diffwindow.py", 1),
+                               ("factory/pipeline/reviewrun.py", 2),
                                ("factory/eval.py", 1)):
         tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
         # the one parse that accepts nothing: F-124's probe of a seat's
@@ -436,13 +439,25 @@ def test_ac_2(tmp_path):
                 # strict parse, so behaviour cannot isolate them — pinned
                 assert "checklist" in keywords, (
                     f"{relative}:{node.lineno}: parse_verdict without checklist=")
+            if name == "parse_reviews_with_retry":
+                # F-55 S2c-3 (a thin oracle, found 2026-12-16): the parse judged a
+                # seat's verdict without the matched items and nothing failed — the
+                # ids it was to answer were asked by nobody. The files alone were
+                # pinned. The keyword, and not a literal [].
+                assert "checklist" in keywords, (
+                    f"{relative}:{node.lineno}: parse_reviews_with_retry without checklist=")
+                assert not (isinstance(keywords["checklist"], ast.List)
+                           and not keywords["checklist"].elts), (
+                    f"{relative}:{node.lineno}: parse_reviews_with_retry passed []")
             if name == "review_prompt":
                 assert "checklist" in keywords, f"{relative}:{node.lineno}: no checklist="
                 value = keywords["checklist"]
                 assert not (isinstance(value, ast.List) and not value.elts), (
                     f"{relative}:{node.lineno}: review_prompt passed []")
                 sites[name] += 1
+                prompts_per_module[relative] = prompts_per_module.get(relative, 0) + 1
     assert sites["review_prompt"] == 4, sites      # round, final, accept, eval
+    assert prompts_per_module.get("factory/pipeline/reviewrun.py") == 2, prompts_per_module
     # …and the probe itself stays the one parse that accepts nothing: F-124's
     # check of a seat's ``.uncovered`` passes the files and no checklist.
     probe_tree = ast.parse((REPO / "factory/pipeline/diffwindow.py").read_text(encoding="utf-8"))

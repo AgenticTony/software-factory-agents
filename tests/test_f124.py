@@ -1460,15 +1460,24 @@ def test_every_review_site_hands_over_the_files():
 
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
     # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one parse of
-    # a seat's verdict — the pin follows it there.
+    # a seat's verdict — the pin follows it there. S2c-3: the round's and the final
+    # review's sites moved to factory/pipeline/reviewrun.py; the pin follows them and
+    # holds what it finds there, so a home it scans and finds nothing in fails.
+    found: dict = {}
     for relative in ("factory/orchestrator.py", "factory/eval.py",
-                    "factory/pipeline/diffwindow.py"):
+                    "factory/pipeline/diffwindow.py",
+                    "factory/pipeline/reviewrun.py"):
         for name in sites:
             for node in calls(relative, (name,)):
                 assert any(kw.arg == "files" for kw in node.keywords), (
                     f"{relative}:{node.lineno}: {name}(...) without files=")
                 sites[name] += 1
+                found[relative, name] = found.get((relative, name), 0) + 1
     assert sites["review_prompt"] == 4, sites      # round, final, accept, eval
+    # the round's and the final's, in their new home
+    assert found.get(("factory/pipeline/reviewrun.py", "review_prompt")) == 2, found
+    assert found.get(
+        ("factory/pipeline/reviewrun.py", "parse_reviews_with_retry")) == 1, found
     assert sites["parse_reviews_with_retry"] == 3  # round+final, accept, eval
     assert sites["parse_verdict"] >= 2             # the repair turns
 

@@ -1664,8 +1664,9 @@ def test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls():
         except BaseException:
             sys.modules.pop(name, None)
             raise
-        for cache in ("_FACTORY_FILES", "_THROUGH", "_BASE_MODULE_PATHS", "_TREES", "_SURFACES",
-                     "_READ_MAPS", "_INDEXES", "_BASE_TREES", "_BASE_READ_MAPS"):
+        for cache in ("_FACTORY_FILES", "_FACTORY_FILES_OF", "_THROUGH", "_BASE_MODULE_PATHS",
+                      "_TREES", "_SURFACES", "_READ_MAPS", "_INDEXES", "_BASE_TREES",
+                      "_BASE_READ_MAPS"):
             setattr(module, cache, getattr(f55, cache))
         return module
 
@@ -2187,6 +2188,506 @@ def test_a_malformed_vote_that_carried_no_votes_constrains_nothing():
     assert reviewrun._repair_vote_usable(_NO_VOTES, drops) is True
 
 
+def _noting(real, seen: list):
+    """A wrapper for a binding of the orchestrator: it notes, for every call,
+    the modules of the three frames above it, and delegates to the real one.
+    (S2c-3: what a seam on the orchestrator still reaches.) The seam itself
+    is written at each call site with its literal name — the seam guard
+    resolves no other."""
+    def wrapper(*args, **kwargs):
+        frame, above = sys._getframe(1), []
+        for _ in range(3):
+            above.append(frame.f_globals.get("__name__", "?") if frame else None)
+            frame = frame.f_back if frame else None
+        seen.append(tuple(above))
+        return real(*args, **kwargs)
+
+    return wrapper
+
+
+def _from_the_moved_review(seen: list) -> bool:
+    """Whether a noted call came through the moved review code: its frame is
+    the wrapper's caller, or one below it — the transition's own wrapper in
+    the orchestrator stands between the two."""
+    return any("factory.pipeline.reviewrun" in above[:3] for above in seen)
+
+
+def test_the_moved_review_code_calls_finish_through_the_orchestrator_s_binding(
+        tmp_path, monkeypatch):
+    """S2c-3: the review code that moved to the pipeline calls ``finish``
+    through the run transitions it is handed, and a transition's field reads
+    the orchestrator's binding at CALL time. So a seam on
+    ``orchestrator.finish`` is obeyed by the moved code, as it was when the
+    code lived beside it (ruling D2). The round is the too-large park: the
+    moved ``_park_review_too_large`` finishes the attempt itself. With the
+    field taking the function when the object is built, the moved code calls
+    that one and the seam is never reached — this goes red."""
+    import factory.orchestrator as orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "finish", _noting(orchestrator.finish, seen))
+    _parked_round(tmp_path, monkeypatch)
+    assert _from_the_moved_review(seen), (
+        "no call of `finish` came through the moved review code", seen)
+
+
+def test_the_moved_review_code_calls_result_through_the_orchestrator_s_binding(
+        tmp_path, monkeypatch):
+    """S2c-3, the second transition (``_result``): the same proof on the same
+    round — the moved park builds the run's result through the handed
+    transition, which reads ``orchestrator._result`` when it is called."""
+    import factory.orchestrator as orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "_result", _noting(orchestrator._result, seen))
+    _parked_round(tmp_path, monkeypatch)
+    assert _from_the_moved_review(seen), (
+        "no call of `_result` came through the moved review code", seen)
+
+
+def test_the_moved_review_code_calls_keep_work_through_the_orchestrator_s_binding(
+        tmp_path, monkeypatch):
+    """S2c-3, the third transition (``_keep_work``): the same proof on the
+    same round — the park keeps the change's work through the handed
+    transition."""
+    import factory.orchestrator as orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "_keep_work", _noting(orchestrator._keep_work, seen))
+    _parked_round(tmp_path, monkeypatch)
+    assert _from_the_moved_review(seen), (
+        "no call of `_keep_work` came through the moved review code", seen)
+
+
+def test_the_moved_review_code_calls_quota_exhausted_through_the_orchestrator_s_binding(
+        tmp_path, monkeypatch):
+    """S2c-3, the fourth transition (``_quota_exhausted``): a reviewer seat
+    that dies on the provider's quota stops the round through the handed
+    transition — called from the moved ``review_round``, which reads the
+    records the seats left. Nothing is patched but the orchestrator's own
+    binding: the quota record is a real one (the classifier's own reason),
+    so the round ends ``quota_exhausted`` whether or not the seam is
+    reached; the note of calls is what the eager field fails."""
+    import dataclasses
+
+    from _support import f23
+
+    scripted = f23.Scripted(impls=f23.Scripted.MOVING)
+
+    def quota_on_the_review(seat, prompt, run_dir, profile, **kwargs):
+        record = scripted(seat, prompt, run_dir, profile, **kwargs)
+        if seat == "reviewer":
+            return dataclasses.replace(record, status="failed",
+                                       reason="api_error_429: usage quota exceeded")
+        return record
+
+    import factory.orchestrator as orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "_quota_exhausted",
+                        _noting(orchestrator._quota_exhausted, seen))
+    result = f23.Env(tmp_path / "round").run(quota_on_the_review)
+    assert result.outcome == "quota_exhausted", result
+    assert _from_the_moved_review(seen), (
+        "no call of `_quota_exhausted` came through the moved review code", seen)
+
+
+def test_the_round_review_is_entered_through_the_orchestrator_s_name(
+        tmp_path, monkeypatch):
+    """S2c-3: ``_layer_l2`` enters the moved round review through the
+    module-global ``_review_round`` — the shim that hands the moved code its
+    transitions and its registry — so a seam on
+    ``orchestrator._review_round`` still wraps it, in its own call shape
+    (f128's spy takes ``(ctx, st)``). A call of the moved function from
+    ``_layer_l2`` goes round the shim, and the seam is entered by nothing —
+    this goes red."""
+    import factory.orchestrator as orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "_review_round", _noting(orchestrator._review_round, seen))
+    _stage, missed = f55.run_scenario("pass", tmp_path, monkeypatch)
+    assert not missed, missed
+    assert len(seen) == 1, seen       # one round, one round review
+
+
+def test_the_final_review_is_entered_through_the_orchestrator_s_name(
+        tmp_path, monkeypatch):
+    """S2c-3: the same for ``_review_final`` — the fix-round scenario is the
+    one that owes a final review (its second round's review is a delta), and
+    the final review is entered once, through the orchestrator's name."""
+    import factory.orchestrator as orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "_review_final", _noting(orchestrator._review_final, seen))
+    _stage, missed = f55.run_scenario("fix_round", tmp_path, monkeypatch)
+    assert not missed, missed
+    assert len(seen) == 1, seen       # the one delta round owes one final review
+
+
+def _renamed_reader_faults(table: dict) -> list:
+    """Why ``table`` — a base reader's name and the name its move gave it —
+    is not true of the tree: one line per fault, none when it is. An entry
+    names itself; a name is not a function of exactly one factory module; the
+    base function's whole body is not one return of a call to the new name
+    (the entry shim a seam keeps its call shape through); or the two do not
+    take the context in the same place."""
+    import ast
+
+    import factory.orchestrator as orchestrator
+
+    where: dict = {}
+    for path in sorted(Path(orchestrator.__file__).parent.rglob("*.py")):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.FunctionDef):
+                where.setdefault(node.name, []).append(node)
+    faults: list = []
+    for base, new in sorted(table.items()):
+        if base == new:
+            faults.append(f"{base} is mapped to itself")
+            continue
+        before = len(faults)
+        for name in (base, new):
+            if len(where.get(name, [])) != 1:
+                faults.append(f"{name} is a function of "
+                              f"{len(where.get(name, []))} factory modules, not one")
+        if len(faults) > before:
+            continue
+        body = [stmt for stmt in where[base][0].body
+                if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))]
+        if not (len(body) == 1 and isinstance(body[0], ast.Return)
+                and isinstance(body[0].value, ast.Call)
+                and isinstance(body[0].value.func, ast.Name)
+                and body[0].value.func.id == new):
+            faults.append(f"{base} does not hand everything on to {new}")
+            continue
+        firsts = [[arg.arg for arg in node.args.posonlyargs + node.args.args][:1]
+                  for node in (where[base][0], where[new][0])]
+        if not firsts[0] or firsts[0] != firsts[1]:
+            faults.append(f"{base} and {new} do not take the context in the same place")
+    return faults
+
+
+def test_the_renamed_readers_table_names_real_shims():
+    """S2c-3: the reach check follows a base reader by NAME, and a move that
+    renames one is told so in ``RENAMED_READERS``. The table is held true
+    here, so it cannot drift: every entry's base name is a function of
+    exactly one factory module whose whole body is one return of a call to
+    the new name — the shim the seam keeps its shape through — and the new
+    name is a function of exactly one factory module that takes the context
+    where the shim does. A table that maps a name to itself, points an entry
+    at a function the shim does not call, or names a function that is not a
+    shim (or is nowhere) is refused."""
+    assert f55.RENAMED_READERS, "no renamed reader is followed"
+    faults = _renamed_reader_faults(f55.RENAMED_READERS)
+    assert faults == [], faults
+    real = dict(f55.RENAMED_READERS)
+    for name, table, fault in [
+        ("an entry mapping a base name to itself",
+         {"_review_round": "_review_round"}, "is mapped to itself"),
+        ("an entry pointing at a function the shim does not call",
+         {"_review_round": "review_final"}, "does not hand everything on to"),
+        ("an extra entry naming a function that is not a shim",
+         {**real, "_layer_l2": "review_round"}, "does not hand everything on to"),
+        ("an entry naming a function that is nowhere",
+         {"_review_round": "review_round_gone"}, "is a function of 0 factory modules"),
+    ]:
+        found = _renamed_reader_faults(table)
+        assert found and any(fault in line for line in found), (name, found)
+
+
+PLANTED_ENTRY_LIBRARY = (PLANTED_CLOCK_HEAD
+                         + "\n\n\ndef run_once():\n"
+                           "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
+                           "    return _review_round(ctx, None)\n"
+                         + "\n\n\ndef _review_round(ctx, st):\n"
+                           "    return review_round(ctx, st)\n")
+PLANTED_ENTRY_READER = "def review_round(ctx, st):\n    return ctx.monotonic()\n"
+PLANTED_ENTRY_AT_BASE = ("import time\n\n\ndef _review_round(ctx, st):\n"
+                         "    return time.monotonic()\n")
+PLANTED_ENTRY_NOTHING = (
+    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
+    "longer reaches nothing (gone, or split out of reach):_review_round — it read "
+    "`time` through factory.planted_library at the base")
+PLANTED_ENTRY_ELSEWHERE = (
+    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
+    "longer reaches factory.planted_reader_1:_review_round — it read `time` through "
+    "factory.planted_library at the base")
+
+
+def test_a_seam_is_followed_through_a_renamed_reader_to_the_context_clock(monkeypatch):
+    """S2c-3: the reach check follows a renamed reader through the table to
+    the context's clock — and only through the table. The planted world is
+    the move in little: the library (the orchestrator's stand-in) builds the
+    context late-bound and keeps the entry shim ``_review_round``, which at
+    the base read ``time`` itself; the reader module holds the moved
+    ``review_round``, which reads ``ctx.monotonic()``. The seam on the
+    library's ``time`` reaches it. With the table emptied the seam is
+    partial — the table is what follows it; with the moved reader reading a
+    module's ``time`` it is partial again, naming where the read went."""
+    def violations(reader: str) -> list:
+        return _planted_clock(PLANTED_CLOCK_SEAM, modules={
+            "factory.planted_library": PLANTED_ENTRY_LIBRARY,
+            "factory.planted_reader_1": reader,
+        }, base={"factory.planted_library": PLANTED_ENTRY_AT_BASE})
+
+    assert violations(PLANTED_ENTRY_READER) == []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "RENAMED_READERS", {})
+        assert violations(PLANTED_ENTRY_READER) == [PLANTED_ENTRY_NOTHING], (
+            "the table is what follows the renamed reader")
+    reading = violations("import time\n\n\ndef review_round(ctx, st):\n"
+                         "    return time.monotonic()\n")
+    assert reading == [PLANTED_ENTRY_ELSEWHERE], reading
+
+
+def _window_stop(env) -> str:
+    """The note of the attempt a window stop left, or '' when none did."""
+    notes = [str(attempt.get("note", "")) for attempt in env.task()["attempts"]]
+    return next((note for note in notes if note.startswith("peak window before the")), "")
+
+
+def test_the_review_s_window_stops_read_the_run_s_wall_clock(tmp_path, monkeypatch):
+    """S2c-3: the two review stops judge the peak window on the run's wall
+    clock — ``ctx.now()``, the clock ``run_once`` was handed — read in the
+    pipeline module where the stops now live. Three real rounds (the golden
+    stage's own scenarios, with the run's clock injected): with the clock
+    outside the window the round publishes and nothing stops; with the
+    window open once the implementer's session is done, the ROUND review's
+    stop aborts the attempt; with it open once the second round's review
+    has answered (a fix round owes a final review), the FINAL review's stop
+    does. The run's clock is the only one any of the three sets: a stop
+    reading any other clock fails one of the three whichever the hour the
+    suite runs in."""
+    from datetime import datetime
+
+    from _support.f72 import OFF_PEAK, STOCKHOLM
+
+    from factory.config import DEFAULT_PEAK_WINDOW, in_peak_window
+
+    inside = datetime(2026, 10, 19, 9, 0, tzinfo=STOCKHOLM)      # a Monday morning
+    assert in_peak_window(inside, DEFAULT_PEAK_WINDOW), "the default window moved"
+    assert not in_peak_window(OFF_PEAK, DEFAULT_PEAK_WINDOW), "the default window moved"
+    real_run = f55.Stage.run
+
+    def scenario(name: str, opens_after: str, round_no: int = 1):
+        """One golden scenario whose run's clock opens the window once the
+        seat ``opens_after`` has answered in round ``round_no`` — or never."""
+        clock = {"inside": False}
+        answered = {"implementer": 0}
+
+        def run_with_the_run_s_clock(stage, env, seats, **overrides):
+            def runner(seat, prompt, run_dir, profile, **kwargs):
+                record = seats(seat, prompt, run_dir, profile, **kwargs)
+                answered["implementer"] += seat == "implementer"
+                if (seat, answered["implementer"]) == (opens_after, round_no):
+                    clock["inside"] = True
+                return record
+
+            overrides.setdefault("now", lambda: inside if clock["inside"] else OFF_PEAK)
+            return real_run(stage, env, runner, **overrides)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(f55.Stage, "run", run_with_the_run_s_clock)
+            # the scenario's own list of entries is not asserted here: a run the window
+            # stops enters fewer of them by design (its goldens are compared elsewhere)
+            stage, _missed = f55.run_scenario(name, tmp_path / f"{name}-{opens_after}", mp)
+        return stage.results[-1][2], _window_stop(stage.envs[-1][1])      # (label, run, result)
+
+    result, note = scenario("pass", "never")
+    assert result.outcome == "pr_opened" and not note, (result, note)
+    result, note = scenario("pass", "implementer")
+    assert result.outcome == "peak_window", result
+    assert note.startswith("peak window before the L2 review"), note
+    result, note = scenario("fix_round", "reviewer", round_no=2)
+    assert result.outcome == "peak_window", result
+    assert note.startswith("peak window before the final review"), note
+
+def test_the_review_stops_module_imports_neither_the_review_code_nor_the_orchestrator():
+    """S2c-3: the import direction is a chain. ``factory/pipeline/reviewstops.py``
+    imports nothing from ``factory.pipeline.reviewrun`` and nothing from the
+    orchestrator, and ``factory/pipeline/reviewrun.py`` nothing from the
+    orchestrator — at import time, deferred, or under TYPE_CHECKING: the
+    review code may import the stops, never the other way round. (A cycle at
+    import time is named by ``test_the_package_stays_below_the_orchestrator``
+    too; a deferred import of the review code into the stops is seen here
+    only.) The last line is the control: the chain is read on the modules
+    that are in use."""
+    assert f55.moved(), "no function has moved yet: nothing to judge"
+    assert f55.imports_between("factory.pipeline.reviewstops",
+                               "factory.pipeline.reviewrun") == []
+    assert f55.imports_between("factory.pipeline.reviewstops",
+                               "factory.orchestrator") == []
+    assert f55.imports_between("factory.pipeline.reviewrun",
+                               "factory.orchestrator") == []
+    assert f55.imports_between("factory.pipeline.reviewrun",
+                               "factory.pipeline.reviewstops"), (
+        "the review code does not reach its stops: a module named here is not one in use")
+
+def test_the_reader_registry_follows_a_renamed_reader_through_the_one_table(monkeypatch):
+    """S2c-3: the source readers' registry finds a move by NAME, and this
+    slice's rename hid two functions from it — their entry shims keep the base
+    names in the orchestrator. The registry follows ``RENAMED_READERS``, the
+    seam guard's own table (one source): a reader that pins ``_review_round``
+    is held to reading reviewrun, where the code lives, and to recording a
+    mutant there. An entry hidden from the registry is a problem of the
+    registry's own, not only of whichever reader happens to show it; and with
+    the table emptied the registry loses the entry with it — it reads that
+    table and no other."""
+    assert f55.RENAMED_READERS, "no renamed reader is followed"
+    assert {base: f55.reader_moved().get(base) for base in f55.RENAMED_READERS} == {
+        "_review_round": "factory/pipeline/reviewrun.py",
+        "_review_final": "factory/pipeline/reviewrun.py"}, f55.reader_moved()
+    assert not [problem for problem in f55.source_reader_violations()
+                if "RENAMED_READERS" in problem]
+    # the lookup is not cached: a planted table reaches it, and nothing is cleared by hand
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "RENAMED_READERS", {})
+        assert "_review_round" not in f55.reader_moved()
+    assert f55.reader_moved()["_review_round"] == "factory/pipeline/reviewrun.py"
+    # … and so does a planted split — `PIPELINE_DIR`, which `split_modules()` reads:
+    # with no pipeline directory the renamed names stand in the orchestrator
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "PIPELINE_DIR", "factory/nowhere")
+        assert {base: f55.reader_moved().get(base) for base in f55.RENAMED_READERS} == {
+            "_review_round": None, "_review_final": None}, f55.reader_moved()
+    assert f55.reader_moved()["_review_round"] == "factory/pipeline/reviewrun.py"
+
+PLANTED_HAND_SEAM = (
+    "import factory.planted_library as library\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "finish", _Fake())\n'
+)
+PLANTED_HAND_LIBRARY = (
+    "class RunTransitions:\n"
+    "    finish: object\n"
+    "\n"
+    "\n"
+    "def finish():\n"
+    "    return 1\n"
+    "\n"
+    "\n"
+    "RUN_TRANSITIONS = RunTransitions(\n"
+    "    finish=lambda *a, **k: finish(*a, **k))\n"
+    "\n"
+    "\n"
+    "def _entry(ctx, st):\n"
+    "    return review(ctx, st, transitions=RUN_TRANSITIONS)\n"
+)
+PLANTED_HAND_AT_BASE = ("def finish():\n    return 1\n\n\n"
+                         "def review(ctx, st):\n    return finish()\n")
+PLANTED_HAND_READER = "def review(ctx, st, *, transitions):\n    return transitions.finish()\n"
+PLANTED_HAND_NOTHING = (
+    "tests/_planted_f55.py:5: violation factory.planted_library.finish: partial: no "
+    "longer reaches nothing (gone, or split out of reach):review — it read `finish` "
+    "through factory.planted_library at the base"
+)
+
+
+def test_the_seam_guard_follows_the_transitions_a_review_is_handed():
+    """S2c-3, ruling D2: the moved review code calls the orchestrator's
+    transitions through the object it is handed, each field a wrapper that
+    reads the orchestrator's binding at call time — so a seam on the
+    orchestrator's ``finish`` still reaches a reader that now lives in another
+    module and reads ``transitions.finish``. The reach check follows it there
+    only while the tree says all three things (:func:`f55._transition_world`),
+    and refuses otherwise — fail closed, as the clock seams are judged:
+
+    * (i)   one ``RunTransitions(...)`` built by a module's own top-level
+      assignment, every field a lambda whose whole body is one call of a name
+      of that module — not the function itself, and no second object built
+      inside a function;
+    * (ii)  every read of ``transitions.<field>`` inside a function that has
+      a ``transitions`` parameter;
+    * (iii) every call that passes ``transitions=`` passing that one binding
+      or the caller's own parameter.
+
+    The planted world is the move in little: the library keeps ``finish`` and
+    the object and an entry that hands the object on; the reader module holds
+    the reader that read ``finish`` through the library at the base. The seam
+    on the library's ``finish`` reaches it. Each condition broken, the seam
+    reads partial again, naming the reader it no longer reaches.
+    """
+    def violations(library: str = PLANTED_HAND_LIBRARY,
+                   reader: str = PLANTED_HAND_READER) -> list:
+        return _planted_clock(PLANTED_HAND_SEAM, modules={
+            "factory.planted_library": library,
+            "factory.planted_reader_1": reader,
+        }, base={"factory.planted_library": PLANTED_HAND_AT_BASE})
+
+    assert violations() == []
+    for name, library, reader in [
+        ("(i) a field that is the function itself, not a wrapper",
+         PLANTED_HAND_LIBRARY.replace("finish=lambda *a, **k: finish(*a, **k)",
+                                     "finish=finish"), PLANTED_HAND_READER),
+        ("(i) a second object built inside a function",
+         PLANTED_HAND_LIBRARY + "\n\n\ndef _other():\n"
+         "    return RunTransitions(finish=lambda *a, **k: finish(*a, **k))\n",
+         PLANTED_HAND_READER),
+        ("(ii) a read of transitions.finish in a function without the parameter",
+         PLANTED_HAND_LIBRARY,
+         PLANTED_HAND_READER + "\n\n\ndef _probe():\n    return transitions.finish()\n"),
+        ("(iii) a hand-off passing something else",
+         PLANTED_HAND_LIBRARY + "\n\n\ndef _elsewhere(ctx, st):\n"
+         "    return review(ctx, st, transitions=None)\n", PLANTED_HAND_READER),
+    ]:
+        assert violations(library, reader) == [PLANTED_HAND_NOTHING], name
+
+
+def test_a_cached_read_follows_what_a_test_plants(tmp_path):
+    """S2c-3, the reviewer's audit of the caches (2026-12-16): ``moved()``,
+    ``moved_bindings()`` and the shared world are read at call time from what
+    a test can plant — the repo, the base and the split — and the cache
+    behind each is keyed on exactly that. A cache with no key holds the first
+    answer the process saw: a call made under a plant fills it for every
+    later test in the worker, and whether it does depends on the order xdist
+    happens to run them in (the un-planted baseline's sixth failure was one).
+
+    Two plants. The split: with no pipeline directory nothing has moved out
+    of the orchestrator; with the real one back, the move is the move again.
+    The repo: a package of one module, read in place of this one, and gone
+    again. A no-key cache fails one of each pair whether it was warm or cold
+    going in — warm, it answers the first assertion with the real tree's;
+    cold, it answers the second with the plant's."""
+    import ast
+
+    real, bindings = f55.moved(), f55.moved_bindings()
+    assert real and bindings, "the tree has moved code"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "PIPELINE_DIR", "factory/nowhere")
+        assert f55.moved() == {} and f55.moved_bindings() == {}, (
+            "nothing has moved out of the orchestrator")
+        assert "_review_round" not in f55.reader_moved()
+    assert f55.moved() == real, "and the move is the move again"
+    assert f55.moved_bindings() == bindings
+
+    repo = tmp_path / "repo"
+    (repo / "factory").mkdir(parents=True)
+    (repo / "factory" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "factory" / "orchestrator.py").write_text(
+        "def planted_marker():\n    return 1\n", encoding="utf-8")
+    identity = ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@t"]
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(repo), *identity, *args],
+                              check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "a package of one module")
+    base = git("rev-parse", "HEAD")
+
+    def functions() -> list:
+        tree = f55._shared_world()._tree("factory.orchestrator")
+        return [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", repo)
+        mp.setattr(f55, "BASE_COMMIT", base)
+        assert functions() == ["planted_marker"], "the world reads the planted repo"
+    assert "planted_marker" not in functions(), "and this package again, not the one a test planted"
 def _planted_repo(tmp_path: Path) -> tuple:
     """A git repository with one committed file under ``factory/``: its
     path and the commit the goldens would call the base."""

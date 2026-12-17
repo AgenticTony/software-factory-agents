@@ -421,6 +421,9 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     spies["review_prompt"] = spy("review_prompt", seatprompts.review_prompt)
     monkeypatch.setattr(seatprompts, "review_prompt", spies["review_prompt"])
     monkeypatch.setattr(orch, "review_prompt", spies["review_prompt"])
+    # F-55 S2c-3: the round's and the final review's prompt build moved to reviewrun
+    # and reads `review_prompt` there — the same spy on that home.
+    monkeypatch.setattr(reviewrun, "review_prompt", spies["review_prompt"])
     # F-55: `is_quota`, `verifier_parallel`, `outside_diff` and `review_prompt`
     # live in factory.pipeline and eval reads each there, so each spy sits on
     # its module beside the orchestrator's own seam.
@@ -432,6 +435,9 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     spies["verifier_parallel"] = spy("verifier_parallel", gatesandbox.verifier_parallel)
     monkeypatch.setattr(gatesandbox, "verifier_parallel", spies["verifier_parallel"])
     monkeypatch.setattr(orch, "verifier_parallel", spies["verifier_parallel"])
+    # F-55 S2c-3: the review's verifier fan-out moved to reviewrun and reads
+    # `verifier_parallel` there — the same spy on that home.
+    monkeypatch.setattr(reviewrun, "verifier_parallel", spies["verifier_parallel"])
     spies["outside_diff"] = spy("outside_diff", diffwindow.outside_diff)
     monkeypatch.setattr(diffwindow, "outside_diff", spies["outside_diff"])
     monkeypatch.setattr(orch, "outside_diff", spies["outside_diff"])

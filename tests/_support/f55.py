@@ -475,6 +475,7 @@ _BINDERS: dict = {}
 _READ_MAPS: dict = {}
 _INDEXES: dict = {}
 _FACTORY_FILES: dict | None = None
+_FACTORY_FILES_OF: dict = {}   # each repo's package, by repo (a test plants REPO; S2c-3)
 _THROUGH: dict | None = None
 _BASE_MODULE_PATHS: dict | None = None
 
@@ -578,17 +579,19 @@ class _World:
         self._defined: dict = {}
         self._clock_world: tuple | None = None   # the context's clock, once per world (S2c-2)
         self._clock_uncalled: tuple = ()         # carriers credited with no call site (reported)
+        self._transition_world: tuple | None = None   # the transitions handed to the review code
 
     def _planted(self, key: str) -> bool:
         return key in self._planted_tests or key in self._planted_modules
 
     # ------------------------------------------------------------ sources --
     def factory_modules(self) -> dict[str, Path]:
-        global _FACTORY_FILES
-        if _FACTORY_FILES is None:
-            _FACTORY_FILES = {_dotted_name(path): path
-                              for path in sorted((REPO / FACTORY).rglob("*.py"))}
-        return _FACTORY_FILES
+        if _FACTORY_FILES is not None:      # planted whole: a test's own package layout
+            return _FACTORY_FILES
+        if REPO not in _FACTORY_FILES_OF:
+            _FACTORY_FILES_OF[REPO] = {_dotted_name(path): path
+                                       for path in sorted((REPO / FACTORY).rglob("*.py"))}
+        return _FACTORY_FILES_OF[REPO]
 
     def is_factory_module(self, dotted_name: str) -> bool:
         return (dotted_name in self.factory_modules()
@@ -1473,6 +1476,102 @@ def _context_clock(world: "_World") -> tuple:
     return world._clock_world
 
 
+#: Base readers a move RENAMED (F-55 S2c-3): the name a function read under at the
+#: base -> the name the same function carries now. The reach check below follows a
+#: base reader by name; for a reader in this table the name it reads is looked up
+#: under both. Each entry is held true by test_the_renamed_readers_table_names_real_shims
+#: (tests/test_f55.py): the base name is still a function of exactly one factory module
+#: and that function's whole body is one return of a call to the new name — the entry
+#: shim through which a seam keeps its call shape. An entry that maps a name to itself,
+#: or one whose base name is not such a shim, is refused there. Retires with the reach
+#: check (S4).
+RENAMED_READERS: dict = {"_review_round": "review_round", "_review_final": "review_final"}
+
+
+_TRANSITION_PARAMETER = "transitions"
+
+
+def _scope_nodes(scope) -> "Iterable[ast.AST]":
+    """What a function (or a module) holds that is not inside a nested scope."""
+    stack = list(scope.body)
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            yield node
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _is_a_handoff(node) -> bool:
+    """A read of ``transitions.<field>`` — the name, then the attribute."""
+    return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.value.id == _TRANSITION_PARAMETER)
+
+
+def _transition_world(world: _World) -> tuple:
+    """``(target by field, the target's module by reader and target name)``
+    for the run-outcome transitions the review code is handed (F-55 S2c-3,
+    ruling D2) — two empty mappings unless the tree holds all of it:
+    (i) one ``RunTransitions(...)`` built by a module's own top-level
+    assignment, the class's own fields each a lambda whose whole body is one
+    call of a name of that module; (ii) every read of ``transitions.<field>``
+    under ``factory/`` inside a function that has a ``transitions``
+    parameter; (iii) every call that passes ``transitions=`` passing that one
+    binding or the caller's own parameter. Fail closed: a seam on a
+    transition's name reaches the moved readers only while all three are read
+    off the tree. Retires with the reach check (S4)."""
+    kept = getattr(world, "_transition_world", None)
+    if kept is not None:
+        return kept
+    builds: list = []
+    hands: list = []
+    stray: list = []
+    reads: list = []
+    fields_of: dict = {}
+    for dotted in _scan_order(set(world.factory_modules()) | set(world._planted_modules)):
+        tree = world._tree(dotted)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == "RunTransitions":
+                fields_of[dotted] = sorted(t.target.id for t in node.body
+                                          if isinstance(t, ast.AnnAssign))
+            if not isinstance(node, ast.Call):
+                continue
+            if _callee(node)[0] == "RunTransitions":
+                top = next((s for s in tree.body if isinstance(s, ast.Assign)
+                            and s.value is node), None)
+                builds.append((dotted, node, top if isinstance(top, ast.Assign)
+                               and top.value is node else None))
+            hands += [kw.value for kw in node.keywords if kw.arg == _TRANSITION_PARAMETER]
+        scopes = [fn for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)]
+        for scope in [*scopes, tree]:
+            held = [n for n in _scope_nodes(scope) if _is_a_handoff(n)]
+            takes = scope is not tree and any(
+                a.arg == _TRANSITION_PARAMETER for a in _parameters(scope))
+            stray += held if held and not takes else []
+            reads += [(scope.name, n.attr) for n in held] if takes else []
+    targets: dict = {}
+    if len(builds) == 1 and builds[0][2] is not None and len(fields_of) == 1 and not stray:
+        dotted, call, assign = builds[0]
+        binding = assign.targets[0].id if len(assign.targets) == 1 and isinstance(
+            assign.targets[0], ast.Name) else ""
+        for kw in call.keywords:
+            body = kw.value.body if isinstance(kw.value, ast.Lambda) else None
+            if (isinstance(body, ast.Call) and isinstance(body.func, ast.Name)
+                    and len(body.args) == 1 and isinstance(body.args[0], ast.Starred)
+                    and len(body.keywords) == 1 and body.keywords[0].arg is None):
+                targets[kw.arg] = f"{dotted}.{body.func.id}"
+        if sorted(targets) != next(iter(fields_of.values())) or not all(
+                isinstance(h, ast.Name) and h.id in (binding, _TRANSITION_PARAMETER)
+                for h in hands):
+            targets = {}
+    through: dict = {}
+    for function, field in reads:
+        if field in targets:
+            through[function, targets[field].rsplit(".", 1)[1]] = {
+                targets[field].rsplit(".", 1)[0]}
+    world._transition_world = (targets, through)
+    return world._transition_world
+
+
 def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str | None":
     """Why the seams of ONE test on ``name`` — on every module in
     ``modules`` — no longer reach every reader they reached at the base,
@@ -1519,8 +1618,16 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
             return (f"the clock rules credited a function no call site names: "
                     f"{', '.join(world._clock_uncalled)}")
     clock = _context_clock(world)[1] if name == "time" else {}
+    # a seam on a transition's name reaches the moved readers through the object they hold
+    handed = _transition_world(world)[1]
     for function, home in sorted(need.items()):
-        homes = world.reading_modules(function, name) | clock.get(function, frozenset())
+        homes = (world.reading_modules(function, name) | clock.get(function, frozenset())
+                 | handed.get((function, name), frozenset()))
+        if function in RENAMED_READERS:
+            # the same reader under the name its move gave it (F-55 S2c-3)
+            moved = RENAMED_READERS[function]
+            homes = (homes | world.reading_modules(moved, name) | clock.get(moved, frozenset())
+                      | handed.get((moved, name), frozenset()))
         if not homes & modules:
             where = ", ".join(sorted(homes)) or "nothing (gone, or split out of reach)"
             if len(modules) == 1:
@@ -1737,8 +1844,12 @@ def _count_entries(monkeypatch, entered: dict) -> None:
         return wrapper
 
     monkeypatch.setattr(orch, "run_once", counted("run_once", orch.run_once))
-    monkeypatch.setattr(orch, "run_verifier_fanout",
-                        counted("run_verifier_fanout", reviewrun.run_verifier_fanout))
+    # F-55 S2c-3: the round's and the final review's verifier fan-out moved to reviewrun
+    # and reads the fan-out through ITS binding; the accept recovery still reads the
+    # orchestrator's. One count, on both.
+    fanout_count = counted("run_verifier_fanout", reviewrun.run_verifier_fanout)
+    monkeypatch.setattr(reviewrun, "run_verifier_fanout", fanout_count)
+    monkeypatch.setattr(orch, "run_verifier_fanout", fanout_count)
     monkeypatch.setattr(orch, "_sweep_stale_prs",
                         counted("_sweep_stale_prs", orch._sweep_stale_prs))
     monkeypatch.setattr(orch, "_recover_accept_leased",
@@ -2632,17 +2743,24 @@ def move_violations(now: dict | None = None, at_base: dict | None = None,
     return problems
 
 
-@functools.lru_cache(maxsize=1)
 def moved() -> dict:
     """``function -> its module path`` for every BASE-orchestrator function
     that now lives outside ``orchestrator.py`` — read off history and the
     tree, never kept by hand. Empty until S2a moves the first function. The
     docs check and the source readers follow it; the re-export check and
     the second-hand read check are held against :func:`moved_bindings`,
-    which has these functions with the classes and the constants."""
+    which has these functions with the classes and the constants. Not
+    cached here: ``REPO``, ``BASE_COMMIT`` and the split are read at call
+    time — a test plants the first two (F-55 S2c-3) — and :func:`_moved_of`
+    holds the answer per repo, base and split."""
+    return _moved_of(REPO, BASE_COMMIT, tuple(sorted(split_modules())))
+
+
+@functools.lru_cache(maxsize=4)
+def _moved_of(repo: Path, base: str, split: tuple) -> dict:
     born = definitions_at_base().get(ORCHESTRATOR, {})
     now = definitions_now()
-    split = set(split_modules())
+    split = set(split)
     homes = {}
     for name, kind in born.items():
         if kind != "function":
@@ -2650,6 +2768,35 @@ def moved() -> dict:
         kept = sorted(path for path, names in now.items() if path in split and name in names)
         if kept and kept[0] != ORCHESTRATOR:
             homes[name] = kept[0]
+    return homes
+
+
+def reader_moved() -> dict:
+    """Not cached: ``moved()`` is read at call time, as the registry always
+    has — a test plants that name (F-55 S2c-3, the sixth failure of the
+    un-planted baseline: a cache here outlived the plant)."""
+    table = tuple(sorted(RENAMED_READERS.items()))
+    return {**moved(), **_renamed_homes(table, tuple(sorted(split_modules())))}
+
+
+@functools.lru_cache(maxsize=1)
+def _renamed_homes(table: tuple, split: tuple) -> dict:
+    """The base names a move RENAMED, and where each stands now —
+    ``RENAMED_READERS``, the table the seam guard's reach check reads (one
+    source, not a copy). An entry's home is where the name it carries now is
+    made, when that is a module of the split other than the orchestrator; the
+    entry shim that keeps the base name there is not, as far as the readers
+    are concerned, where its code lives. (F-55 S2c-3: the slice whose rename
+    made the table.) The cache is keyed on the table AND on the split — the
+    two things a test plants (``RENAMED_READERS``; ``split_dotted`` and
+    ``split_paths``): a planted one misses it by construction."""
+    now = definitions_now()
+    split = set(split)
+    homes: dict = {}
+    for base, new in table:
+        kept = sorted(path for path, names in now.items() if path in split and new in names)
+        if kept and kept[0] != ORCHESTRATOR:
+            homes[base] = kept[0]
     return homes
 
 
@@ -2663,7 +2810,6 @@ def _own_bindings(tree: ast.Module) -> frozenset:
                      | scope.aliases.keys() | scope.classes) - scope.imports.keys()
 
 
-@functools.lru_cache(maxsize=1)
 def moved_bindings() -> dict:
     """``name -> its module path`` for every module-level binding the BASE
     orchestrator made by its own statement — a function, a class or an
@@ -2672,9 +2818,16 @@ def moved_bindings() -> dict:
     about code; this is every name a reader can reach, a constant's
     included, and is what the second-hand read check
     (:func:`secondhand_read_violations`) and the re-export check
-    (:func:`reexport_violations`) are held against."""
+    (:func:`reexport_violations`) are held against. Not cached here, for the
+    reason :func:`moved` gives; :func:`_moved_bindings_of` holds the answer
+    per repo, base and split."""
+    return _moved_bindings_of(REPO, BASE_COMMIT, tuple(sorted(split_modules())))
+
+
+@functools.lru_cache(maxsize=4)
+def _moved_bindings_of(repo: Path, base: str, split: tuple) -> dict:
     born = _own_bindings(ast.parse(base_source(ORCHESTRATOR)))
-    now = {path: _own_bindings(_file_tree(REPO / path)) for path in split_modules()}
+    now = {path: _own_bindings(_file_tree(REPO / path)) for path in split}
     homes = {}
     for name in sorted(born):
         kept = sorted(path for path, names in now.items() if name in names)
@@ -3204,6 +3357,12 @@ class Mutant:
 #: pinned property; when one of them moves, the reader must read its new
 #: home and carry a mutant that still dies there. Filled at the base.
 SOURCE_READERS: dict = {
+    # F-55 S2c-3: the test that holds the registry to RENAMED_READERS names reviewrun's source.
+    "tests/test_f55.py::test_the_reader_registry_follows_a_renamed_reader_"
+    "through_the_one_table": Reader(reads=("factory/pipeline/reviewrun.py",)),
+    # … and the one that holds the caches to what a test plants names the orchestrator's.
+    "tests/test_f55.py::test_a_cached_read_follows_what_a_test_plants": Reader(
+        reads=("factory/orchestrator.py",)),
     "tests/_support/f55.py::<module>": Reader(),  # the path constant
     "tests/_support/f55.py::named_move_violations": Reader(),  # the package's path, as a prefix
     "tests/test_f28.py::<module>": Reader(),  # JUDGE_MODULES: a protected-path list
@@ -3232,8 +3391,13 @@ SOURCE_READERS: dict = {
     "tests/test_f43.py::test_review3": Reader(  # the run-secrets line under the lease
         reads=(ORCHESTRATOR,), about=("_run_task",)),
     "tests/test_f100.py::test_every_seat_call_passes_the_registry_config": Reader(
-        reads=(ORCHESTRATOR,),
-        about=("_recover_accept_leased", "_review_final", "_review_round")),
+        # F-55 S2c-3: the round's and the final review's seat calls moved to reviewrun.
+        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
+
+        about=("_recover_accept_leased", "_review_final", "_review_round"),
+        # F-55 S2c-3: the registry follows the two renamed entries — their property's
+        # mutant is recorded at the home they moved to.
+        mutants=("f100-review-seat-call-without-config",)),
     "tests/test_f100.py::test_r2_the_fanout_repair_carries_role_and_config": Reader(
         reads=(ORCHESTRATOR,), about=("_recover_accept_leased",)),
     "tests/test_f100.py::test_r5_run_secrets_refuses_none_config": Reader(
@@ -3245,25 +3409,35 @@ SOURCE_READERS: dict = {
         reads=("factory/pipeline/accounting.py",), about=("is_quota",),
         mutants=("f122-quota-fallback-narrowed",)),
     "tests/test_f124.py::test_every_review_site_hands_over_the_files": Reader(
-        reads=(ORCHESTRATOR, DIFFWINDOW),
+        # F-55 S2c-3: the round's and the final review's sites moved to reviewrun.
+        reads=(ORCHESTRATOR, DIFFWINDOW, "factory/pipeline/reviewrun.py"),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
                "_recover_accept_leased", "_repair_review_seat", "_review_final",
                "_review_round"),
-        mutants=("f124-missed-the-cut-without-files",)),
+        mutants=("f124-missed-the-cut-without-files", "f124-review-parse-without-files",
+                 "f124-accept-parse-without-files")),
     "tests/test_f126.py::test_every_stored_report_hands_the_records_over": Reader(
-        reads=(ORCHESTRATOR,),
+        # F-55 S2c-3: the review's six store sites moved — two to reviewrun, the
+        # four of the window stops to reviewstops.
+        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
+               "factory/pipeline/reviewstops.py"),
         about=("_arbiter_contract_park", "_arbiter_error_park", "_gates_l0_escalation",
                "_park_review_too_large", "_phase_implement", "_phase_round_error",
                "_phase_verdict", "_quota_exhausted", "_recover_accept_leased",
-               "_review_final_stops", "_review_round_stops", "_verifier_fanout")),
+               "_review_final_stops", "_review_round_stops", "_verifier_fanout"),
+        # F-55 S2c-3: the park and the stops moved — the property's mutant is recorded at
+        # the home they moved to.
+        mutants=("f126-park-store-without-the-records",)),
     "tests/test_f126.py::test_the_accept_round_binds_what_its_failure_report_reads": (
         Reader(reads=(ORCHESTRATOR,), about=("_recover_accept_leased",))),
     "tests/test_f127.py::test_ac_2": Reader(
-        reads=(ORCHESTRATOR, DIFFWINDOW),
+        # F-55 S2c-3: the round's and the final review's sites moved to reviewrun.
+        reads=(ORCHESTRATOR, DIFFWINDOW, "factory/pipeline/reviewrun.py"),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
                "_recover_accept_leased", "_repair_review_seat", "_review_final",
                "_review_round"),
-        mutants=("f127-missed-the-cut-accepts-a-checklist",)),
+        mutants=("f127-missed-the-cut-accepts-a-checklist",
+                 "f127-review-parse-without-checklist")),
     "tests/test_f45.py::test_ac_1": Reader(  # every run dir under the run lease
         reads=(ORCHESTRATOR,),
         about=("_gates_lint_repair", "_recover_accept_leased", "_revalidate_gate_pass",
@@ -3273,13 +3447,15 @@ SOURCE_READERS: dict = {
         Reader(reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
                about=("_collect_verdicts", "_recover_accept_leased", "_rerun_review_seat"),
                # F-55 S2c-2: the `reviewer_retry` event moved with `_rerun_review_seat`.
-               mutants=("l2-retry-event-renamed",)),
+               mutants=("l2-retry-event-renamed",
+                        "l2-retry-event-left-in-the-orchestrator")),
     # F-55 S2c-2: F-43's egress tripwire must watch every module holding the orchestrator's
     # code, each allowed name one a flow needs — the property is the whole split's.
     "tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split":
         Reader(everywhere=True,
                mutants=("f43-egress-glob-narrowed", "f43-egress-flow-unguarded",
-                        "f43-egress-name-unneeded")),
+                        "f43-egress-name-unneeded",
+                        "f43-egress-flow-unguarded-in-the-stops")),
 }
 
 #: The recorded mutants (``id -> Mutant``): one per reader whose code has
@@ -3309,6 +3485,116 @@ MUTANTS: dict = {
         new='                and parse_verdict(session.result, files=files, '
             'checklist=[]).uncovered)\n',
         killers=("tests/test_f127.py::test_ac_2",)),
+    # F-55 S2c-3: the reviews' parse, the too-large park's store, the retry event and two
+    # unguarded flows are recorded at the homes their code moved to — reviewrun and
+    # reviewstops — and the parse's old pattern again in the orchestrator, where a copy
+    # could be left. The same strings are rows of the mutation battery.
+    "f124-review-parse-without-files": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, files=st.review_files,\n'
+             '        checklist=st.review_checklist)\n'),
+        new=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota,\n'
+             '        checklist=st.review_checklist)\n'),
+        killers=('tests/test_f124.py::test_every_review_site_hands_over_the_files',)),
+    "f127-review-parse-without-checklist": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, files=st.review_files,\n'
+             '        checklist=st.review_checklist)\n'),
+        new=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, files=st.review_files)\n'),
+        killers=('tests/test_f127.py::test_ac_2',)),
+    "f124-accept-parse-without-files": Mutant(
+        file='factory/orchestrator.py',
+        old=('            verdicts, _ = parse_reviews_with_retry(\n'
+             '                reviews, rerun, stop=is_quota, files=files, checklist=matched_cl)\n'),
+        new=('            verdicts, _ = parse_reviews_with_retry(\n'
+             '                reviews, rerun, stop=is_quota, checklist=matched_cl)\n'),
+        killers=('tests/test_f124.py::test_every_review_site_hands_over_the_files',)),
+    "f127-review-parse-passes-an-empty-checklist": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, files=st.review_files,\n'
+             '        checklist=st.review_checklist)\n'),
+        new=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, files=st.review_files, checklist=[])\n'),
+        killers=('tests/test_f127.py::test_ac_2',)),
+    "f100-review-seat-call-without-config": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old=('            factory_root=ctx.factory_root,\n'
+             '            config=ctx.config,\n'
+             '            max_turns=REVIEWER_TURN_CAP,\n'
+             '            timeout_min=remaining_review,\n'),
+        new=('            factory_root=ctx.factory_root,\n'
+             '            max_turns=REVIEWER_TURN_CAP,\n'
+             '            timeout_min=remaining_review,\n'),
+        killers=('tests/test_f100.py::test_every_seat_call_passes_the_registry_config',)),
+    "f126-park-store-without-the-records": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old=('    st.path = _store(st.reports_dir, st.work.run_id,\n'
+             '                     st.attempt_no, st.reports, would_refuse=st.would_refuse,\n'
+             '                     judged_tree=_judged_tree(st.work.root,\n'
+             '                                              st.head_sha), builtin_runs=builtin_run'
+             's)\n'),
+        new=('    st.path = _store(st.reports_dir, st.work.run_id,\n'
+             '                     st.attempt_no, st.reports,\n'
+             '                     judged_tree=_judged_tree(st.work.root,\n'
+             '                                              st.head_sha), builtin_runs=builtin_run'
+             's)\n'),
+        killers=('tests/test_f126.py::test_every_stored_report_hands_the_records_over',)),
+    "f43-egress-flow-unguarded-in-the-stops": Mutant(
+        file='factory/pipeline/reviewstops.py',
+        old=('        return transitions.result(st, "peak_window", st.task_id,\n'
+             '                       reports=st.reports)\n'
+             '    if remaining_review <= 0:\n'),
+        new=('        print(st.records[0].result)\n'
+             '        return transitions.result(st, "peak_window", st.task_id,\n'
+             '                       reports=st.reports)\n'
+             '    if remaining_review <= 0:\n'),
+        killers=('tests/test_f43.py::test_ac_6',
+                 'tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split',)),
+    "f43-vent-flush-without-secrets": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old='                    seat=seat, secrets=secrets)\n',
+        new='                    seat=seat)\n',
+        killers=('tests/test_f43.py::test_ac_6',)),
+    "l2-retry-event-renamed": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old='        "type": "reviewer_retry",\n',
+        new='        "type": "reviewer_retry_again",\n',
+        killers=('tests/test_f85.py::test_ac_1',
+                 ('tests/test_l2_retry_budgets.py::test_a_rescued_seat'
+                 '_leaves_no_session_ended_note'),
+                 ('tests/test_l2_review_fanout.py::test_orchestrator_wires'
+                 '_the_retry_into_both_fan_outs'),)),
+    "l2-retry-event-left-in-the-orchestrator": Mutant(
+        file='factory/orchestrator.py',
+        old='    parse_reviews_with_retry,\n',
+        new='    parse_reviews_with_retry,  # "reviewer_retry"\n',
+        killers=(('tests/test_l2_review_fanout.py::test_orchestrator_wires'
+                 '_the_retry_into_both_fan_outs'),)),
+    "f43-egress-glob-narrowed": Mutant(
+        file='tests/test_f43.py',
+        old='for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):\n',
+        new='for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("g*.py")):\n',
+        killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'],)),
+    "f43-egress-flow-unguarded": Mutant(
+        file='factory/pipeline/reviewrun.py',
+        old='        repaired = parse_verifier_vote(record.result, findings)\n',
+        new=('        repaired = (parse_verifier_vote(record.result, findings) if id(record.result'
+             ')\n'
+             '                    else None)\n'),
+        killers=('tests/test_f43.py::test_ac_6',
+                 'tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split',)),
+    "f43-egress-name-unneeded": Mutant(
+        file='tests/test_f43.py',
+        old=('        "result", "run_verifier_fanout",\n'
+             '    },\n'),
+        new=('        "result", "run_verifier_fanout", "id",\n'
+             '    },\n'),
+        killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'],)),
 }
 
 
@@ -3489,7 +3775,7 @@ def source_reader_violations(test_ids: "set | None" = None) -> list:
                 problems.append(f"{key} is registered as reading {path} but no longer "
                                 "names it: correct the entry")
         for function in reader.about:
-            home = moved().get(function, ORCHESTRATOR)
+            home = reader_moved().get(function, ORCHESTRATOR)
             if dotted_of.get(home) not in named:
                 problems.append(f"{key} pins `{function}` but does not read its home "
                                 f"{home}: it is reading a name's old home")
@@ -3498,9 +3784,9 @@ def source_reader_violations(test_ids: "set | None" = None) -> list:
                 if dotted not in named:
                     problems.append(f"{key} pins a property of the whole split but "
                                     f"does not read {dotted}")
-        if named and set(reader.about) & set(moved()) and not reader.mutants:
+        if named and set(reader.about) & set(reader_moved()) and not reader.mutants:
             problems.append(f"{key} pins code that has moved "
-                            f"({sorted(set(reader.about) & set(moved()))}) but records no "
+                            f"({sorted(set(reader.about) & set(reader_moved()))}) but records no "
                             "mutant of its property at the new home")
         for mutant_id in reader.mutants:
             if mutant_id not in MUTANTS:
@@ -3523,6 +3809,14 @@ def source_reader_violations(test_ids: "set | None" = None) -> list:
                            for item in test_ids):
                     problems.append(f"mutant {mutant_id}: its killer `{killer}` is "
                                     "not a collected test")
+    # RENAMED_READERS and this registry are read together: an entry the registry
+    # does not follow (F-55 S2c-3 — the slice whose rename made the table) is a
+    # problem of the registry's own, whether or not a reader happens to show it.
+    followed = reader_moved()
+    for base, new in sorted(RENAMED_READERS.items()):
+        if followed.get(base) in (None, ORCHESTRATOR):
+            problems.append(f"RENAMED_READERS names `{base}` (now `{new}`) but the registry "
+                            "does not follow it to a home outside the orchestrator")
     return problems
 
 

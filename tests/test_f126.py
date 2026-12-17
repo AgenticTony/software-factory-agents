@@ -463,16 +463,29 @@ def test_every_stored_report_hands_the_records_over():
     would-refuse records beside the layers — except the two that run
     before any gate could observe one (the implementer's quota abort and
     a scope request). A new store site that forgets them is named here."""
-    tree = ast.parse((REPO / "factory" / "orchestrator.py").read_text(encoding="utf-8"))
     sites: dict = {}
-    for function in (node for node in ast.walk(tree)
-                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
-        for call in ast.walk(function):
-            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                    and call.func.id == "_store"):
-                sites[call.lineno] = (
-                    function.name,
-                    any(keyword.arg == "would_refuse" for keyword in call.keywords))
+    per_module: dict = {}
+    # F-55 S2c-3: the review's six store sites moved out of the orchestrator — the
+    # verifier fan-out's starved wave and the too-large park to
+    # factory/pipeline/reviewrun.py, and each review's two window stops to
+    # factory/pipeline/reviewstops.py. The pin reads each home and holds the count
+    # it finds there.
+    for relative in ("factory/orchestrator.py", "factory/pipeline/reviewrun.py",
+                    "factory/pipeline/reviewstops.py"):
+        tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
+        per_module[relative] = 0
+        for function in (node for node in ast.walk(tree)
+                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for call in ast.walk(function):
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == "_store"):
+                    per_module[relative] += (relative, call.lineno) not in sites
+                    sites[relative, call.lineno] = (
+                        function.name,
+                        any(keyword.arg == "would_refuse" for keyword in call.keywords))
+    assert per_module == {"factory/orchestrator.py": 9,
+                          "factory/pipeline/reviewrun.py": 2,
+                          "factory/pipeline/reviewstops.py": 4}, per_module
     assert len(sites) >= 15, sorted(sites)
     exempt = sorted(name for name, hands in sites.values() if not hands)
     assert exempt == ["_phase_implement", "_phase_implement"], sites

@@ -685,7 +685,9 @@ def test_every_seat_call_passes_the_registry_config():
              "run_verifier_fanout", "run_secrets", "_run_prepared"}
     ATTRS = {"session_runner"}  # ctx.session_runner — the orchestrator seam
     offenders: list[str] = []
-    for path in sorted((REPO_ROOT / "factory").glob("*.py")):
+    # F-55 S2c-3: the round's and the final review's seat calls moved to
+    # factory/pipeline/reviewrun.py — the scan covers the package.
+    for path in sorted((REPO_ROOT / "factory").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -718,12 +720,19 @@ def test_every_seat_call_passes_the_registry_config():
     # The reviewer fan-outs thread each seat's lens role (AC-2): the
     # orchestrator's two review fan-outs carry seat_roles beside the
     # per-seat prompts.
+    # F-55 S2c-3: the round's and the final review's fan-outs moved to
+    # factory/pipeline/reviewrun.py; the accept round's stays in the orchestrator.
+    # Each home is held on its own, so a home that holds none fails.
+    reviewrun = (REPO_ROOT / "factory" / "pipeline" / "reviewrun.py").read_text()
+    assert (reviewrun.count("seat_system_prompts=reviewer_systems") == 2
+            and reviewrun.count("seat_roles=reviewer_roles") == 2), \
+        "the round's and the final review's fan-outs lost their lens or their role"
     orch = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
     fanouts = orch.count("seat_system_prompts=reviewer_systems")
     roles = (orch.count("seat_roles=reviewer_roles")
              + orch.count("seat_roles=[reviewer_seat_role("))
-    # three fan-outs (round, final, accept), each with its seat roles
-    assert fanouts == 3 and roles >= 3, (fanouts, roles)
+    # the accept fan-out, with its seat roles
+    assert fanouts == 1 and roles >= 1, (fanouts, roles)
 
 
 def test_r1_secrets_follow_the_owners_registry(tmp_path: Path, monkeypatch):

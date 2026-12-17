@@ -686,7 +686,21 @@ _PIPELINE_ALLOW = {
     "factory/pipeline/reviewrun.py": {
         "flush_vents", "parse_verdict", "parse_verifier_vote",
         "_repair_verdict_usable", "_repair_vote_usable",
+        # F-55 S2c-3, with the review code that moved here from the orchestrator:
+        # `run_verifier_fanout` — _verifier_fanout's one call, which hands the
+        # diff and the findings to the fan-out (it was allowed there for the same call);
+        # `result` — the run's result the moved code builds with session text in it
+        # (the escalation's note, the kept work's url): transitions.result(...) in
+        # _verifier_fanout, _park_review_too_large, _review_round_stops and
+        # _review_final_stops (there it was called `_result`, and allowed).
+        "result", "run_verifier_fanout",
     },
+    # F-55 S2c-3: the two window stops moved here. `result` — each stop's two
+    # `transitions.result(...)` calls build the run's result with the reports
+    # beside it (in the orchestrator they were called `_result`, and allowed):
+    # _review_round_stops's "peak_window" and "needs_human" results, and
+    # _review_final_stops's two.
+    "factory/pipeline/reviewstops.py": {"result"},
 }
 for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):
     _relative = _module.relative_to(REPO_ROOT).as_posix()

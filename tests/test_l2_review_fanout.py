@@ -267,11 +267,17 @@ def test_orchestrator_wires_the_retry_into_both_fan_outs():
     F-55: the re-run closure, and the ``reviewer_retry`` event it leaves,
     moved with the fan-out machinery into factory/pipeline/reviewrun.py. The
     two fan-out sites stay in the orchestrator until the review itself
-    moves. The event is defined once, there; the policy in neither."""
+    moves — and with S2c-3 they have: their one shared parse site is read
+    in reviewrun now, and the orchestrator's count is the accept round's
+    own. The event is defined once, there; the policy in neither."""
     source = Path("factory/orchestrator.py").read_text()
     moved = Path("factory/pipeline/reviewrun.py").read_text()
-    # import + the two fan-out sites
-    assert source.count("parse_reviews_with_retry") >= 3
+    # F-55 S2c-3: the round's and the final review's parse — one site, shared by both —
+    # moved into reviewrun with the reviews; the orchestrator keeps the accept round's
+    # own. Each home is held on its own, so a home that holds no site fails.
+    assert moved.count("parse_reviews_with_retry") >= 2, (
+        "the reviews' parse site is not where this pin reads")
+    assert source.count("parse_reviews_with_retry") >= 2
     assert '"reviewer_retry"' in moved
     assert '"reviewer_retry"' not in source
     assert "def parse_reviews_with_retry" not in source + moved
