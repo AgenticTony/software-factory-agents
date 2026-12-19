@@ -751,7 +751,9 @@ class _World:
 
     def base_definers(self, function: str) -> frozenset:
         """The base modules that defined ``function`` (a top-level function,
-        or ``Class.method``)."""
+        or ``Class.method``). Filled on its first call and kept. When the
+        base defines nothing the table stays empty, so each call reads it
+        again — time only, and never a wrong answer (F-55 S2c-4)."""
         if not self._defined:
             for dotted, path in base_module_paths(self._repo, self._base).items():
                 for key in _top_level_functions(base_module_tree(path, self._repo, self._base)):

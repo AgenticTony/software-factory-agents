@@ -2741,7 +2741,7 @@ def test_the_base_caches_follow_what_a_test_plants(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", asked)
     # the real world carries the real base — a commit, never an empty one — before anything asks git
     # for it; and it is the base that stands, not one a cache was first filled with
-    real_world_base = getattr(f55._shared_world(), "_base", f55.BASE_COMMIT)
+    real_world_base = f55._shared_world()._base      # read directly: a world without it fails here
     assert real_world_base not in ("", None), (
         "the real world's base is a real commit, never an empty one")
     assert real_world_base == f55.BASE_COMMIT, (
@@ -2803,7 +2803,7 @@ def test_the_base_caches_follow_what_a_test_plants(tmp_path, monkeypatch):
         mp.setattr(f55, "BASE_COMMIT", first)
         # the world carries its base — the commit planted, never an empty one — before
         # anything asks git
-        assert getattr(f55._shared_world(), "_base", f55.BASE_COMMIT) == first, (
+        assert f55._shared_world()._base == first, (
             "the world built for the first commit carries that commit as its base")
         assert f55.base_module_paths() == at_first, "the base's module paths, at the first commit"
         assert functions(f55.base_module_tree("factory/orchestrator.py")) == ["first_marker"], (
@@ -3242,7 +3242,9 @@ def test_no_rule_fills_an_attribute_of_a_world():
     (1) the attributes a world carries are exactly ``PARSED``, each with
     what fills it — the constructor's own arguments, or parsing;
     (2) no function but the constructor binds an attribute of a world: a
-    method of ``_World`` may fill its tables item by item, never rebind;
+    method of ``_World`` may fill its tables item by item, never rebind —
+    not by assignment, and not through ``setattr``, ``delattr`` or their
+    ``object.__setattr__`` / ``__delattr__`` kin;
     (3) no function outside the class writes into a world's tables.
     A world reached through an alias of its parameter is not seen. A new
     field needs its line here, saying what parses it."""
@@ -3290,6 +3292,19 @@ def test_no_rule_fills_an_attribute_of_a_world():
                 for target in (n.targets if isinstance(n, ast.Assign) else [n.target]):
                     yield target
 
+    def writes_by_call(node: ast.AST, names: set) -> str:
+        """The callee of a call that writes an attribute of a world by name — `setattr`,
+        `delattr`, `object.__setattr__`, `object.__delattr__` — or an empty string."""
+        first = node.args[0] if isinstance(node, ast.Call) and node.args else None
+        if not (isinstance(first, ast.Name) and first.id in names):
+            return ""
+        if isinstance(node.func, ast.Name) and node.func.id in ("setattr", "delattr"):
+            return node.func.id
+        if (isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("__setattr__", "__delattr__")):
+            return ast.unparse(node.func)
+        return ""
+
     written: list = []
     for node in [*ast.walk(cls), *module.body]:
         if not isinstance(node, ast.FunctionDef) or node is init:
@@ -3307,6 +3322,10 @@ def test_no_rule_fills_an_attribute_of_a_world():
                         and leaf.value.value.id in names)
                 if into and node not in cls.body:
                     written.append(f"{node.name}: .{leaf.value.attr}[…] is filled by a rule")
+        for call in (n for n in ast.walk(node) if isinstance(n, ast.Call)):
+            callee = writes_by_call(call, names)
+            if callee:
+                written.append(f"{node.name}: a world is written through {callee}")
     assert not written, f"a world is written after its constructor: {sorted(set(written))}"
 
 
