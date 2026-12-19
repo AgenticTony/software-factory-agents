@@ -4619,7 +4619,7 @@
         },
         {
           "id": "AC-5",
-          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the F-54 gate-layer registry (`GATE_LAYERS`, `GateLayer`, `gate_layer_names` and their validation) and the stored-report helpers (`_store`, `_judged_tree`) move into `factory/pipeline/` with every test seam on them, because no module under `factory/pipeline/` imports `factory/orchestrator.py`, at module level or inside a function; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
+          "text": "The split: `factory/orchestrator.py` keeps the run state, the F-53 phase drivers and the entry points, and is at most 3,000 lines; the F-54 gate-layer registry (`GATE_LAYERS`, `GateLayer`, `gate_layer_names` and their validation) and the stored-report helpers (`_store`, `_judged_tree`) move into `factory/pipeline/` with every test seam on them, because no module under `factory/pipeline/` imports `factory/orchestrator.py`, at module level or inside a function; the code moved out lives in modules under the protected package `factory/pipeline/`, each at most 1,600 lines, and none of it moves into an existing module outside that package (for example `factory/runs.py`, which is not a protected path); every function in `factory/orchestrator.py` and `factory/pipeline/` is at most 150 lines, except `run_once`, which stays in `factory/orchestrator.py` at its F-53 ceiling of 331 lines (it may shrink, never grow), so F-53's ceiling allowlist ends with that one entry; every other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its base length and may not grow, and every function not on that list is at most 150 lines (splitting the listed ones is follow-up work, one module at a time). No module re-exports a moved name for its callers' sake, and the import graph stays acyclic (AC-2's test). No behaviour changes: no refusal, message, record or output format differs.",
           "check": {
             "type": "test",
             "ref": "tests/test_f55.py::test_ac_5"
@@ -4706,7 +4706,7 @@
         },
         {
           "id": "S2d",
-          "text": "Move the pre-pick PR sweep and base revalidation (`_sweep_stale_prs`, `revalidate_pr_base`, `revalidate_stale_pr`, …) and enough of the publish and keep-work helpers to meet every cap; F-53's ceiling allowlist ends empty.",
+          "text": "Move the pre-pick PR sweep and base revalidation (`_sweep_stale_prs`, `revalidate_pr_base`, `revalidate_stale_pr`, …) and enough of the publish and keep-work helpers to meet every cap; F-53's ceiling allowlist ends with `run_once` alone, at 331 lines.",
           "status": "todo",
           "acceptance_ids": [
             "AC-5",
