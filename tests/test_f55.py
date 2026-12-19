@@ -542,8 +542,9 @@ def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
     world.update(modules or {})
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f55, "_FACTORY_FILES", {})
-        mp.setattr(f55, "_file_read_through", lambda: {})
-        mp.setattr(f55, "base_module_paths", lambda: {})
+        # it takes a world's own repo and base now (F-55 S2c-4). The read-through map needs no plant
+        # under a planted package layout `_file_read_through` answers from the world's own package
+        mp.setattr(f55, "base_module_paths", lambda *args, **kwargs: {})
         assert not f55._World().factory_modules(), (
             "a planted seam world holds real modules: "
             f"{sorted(f55._World().factory_modules())[:3]}")
@@ -1652,10 +1653,11 @@ def test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls():
     def built_from(text: str, name: str):
         """The support module's source, built as a module of its own. Registered
         in ``sys.modules`` while it is built: its dataclasses resolve through
-        it. It is lent the module's parsed data — the trees, the read-through
-        maps, the base trees — since what is under test is the copy's RULES,
-        and the control below says what the copy reports. Unregistered when
-        the test ends."""
+        it. It is lent nothing the module computes (F-55 S2c-4): a lent world
+        is an instance of the module's own ``_World``, and a plant in any of
+        its methods would never run in the copy — so the copy builds its own,
+        with its own rules, and the control below says what the copy reports.
+        Unregistered when the test ends."""
         module = types.ModuleType(name)
         module.__file__ = f55.__file__
         sys.modules[name] = module
@@ -1664,9 +1666,7 @@ def test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls():
         except BaseException:
             sys.modules.pop(name, None)
             raise
-        for cache in ("_FACTORY_FILES", "_FACTORY_FILES_OF", "_THROUGH", "_BASE_MODULE_PATHS",
-                      "_TREES", "_SURFACES", "_READ_MAPS", "_INDEXES", "_BASE_TREES",
-                      "_BASE_READ_MAPS"):
+        for cache in ("_FACTORY_FILES",):   # the layout a test plants — the only thing lent (S2c-4)
             setattr(module, cache, getattr(f55, cache))
         return module
 
@@ -2654,6 +2654,11 @@ def test_a_cached_read_follows_what_a_test_plants(tmp_path):
 
     real, bindings = f55.moved(), f55.moved_bindings()
     assert real and bindings, "the tree has moved code"
+    # F-55 S2c-4: the registry's lookup is warmed HERE, on the real tree, before anything is
+    # planted. A cache of it with no key (row RR8) is then warm when the plant below stands,
+    # and this test kills it whether it runs alone or after the whole file.
+    followed = f55.reader_moved()
+    assert followed, "the registry's lookup follows the move"
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f55, "PIPELINE_DIR", "factory/nowhere")
         assert f55.moved() == {} and f55.moved_bindings() == {}, (
@@ -2688,6 +2693,665 @@ def test_a_cached_read_follows_what_a_test_plants(tmp_path):
         mp.setattr(f55, "BASE_COMMIT", base)
         assert functions() == ["planted_marker"], "the world reads the planted repo"
     assert "planted_marker" not in functions(), "and this package again, not the one a test planted"
+def test_the_base_caches_follow_what_a_test_plants(tmp_path, monkeypatch):
+    """S2c-4 "cache keys" (2026-12-17): the base readers' caches are read at
+    call time from what a test can plant — the repo and the base — and the
+    cache behind each is keyed on exactly that: the shared world (whose own
+    tables are filled from whatever stands at their first call), the
+    package's read-through map, the base's module paths, a base module's
+    tree, and that tree's read map. Before, each held the first answer the
+    process saw: a read made in a clone that ``_in_the_clone`` points at
+    stood for the worker's.
+
+    The plant is a package of two commits, built here — no commit of this
+    branch is pinned, since a squash or a rebase would break that on main.
+    Its base signals stand in ``factory/orchestrator.py``, a path the real
+    repo has too, so each pair is warm going in; the read-through map comes
+    from a reader of ``factory.writer``.
+    The real answers are read first, so every cache is warm going in; then
+    the repo at its first commit, the same repo at its second, and the real
+    answers again. A cache that keeps no key, or keeps a key it should drop,
+    fails its own pair: the first, warm; the second, cold. The first commit
+    ends on the orchestrator's tree and read map and the second begins on
+    them, so a cache of ONE slot keyed by the path alone is caught too —
+    a guard's own walk over every module would otherwise evict its answer."""
+    import ast
+
+    def functions(tree: ast.AST) -> list:
+        return [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+
+    def readers_of(module: str, name: str) -> set:
+        return {function for function, reads in f55.base_module_read_map(module)[1].items()
+                if name in reads}
+
+    def definers(function: str) -> frozenset:
+        return f55._shared_world().base_definers(function)
+
+    real_run = subprocess.run
+
+    def asked(*args, **kwargs) -> subprocess.CompletedProcess:
+        """git is asked for a revision: never the empty one. A cache that dropped
+        its base would ask for it."""
+        command = args[0] if args else kwargs["args"]
+        revision = command[-1] if command[:1] == ["git"] else "not a git call"
+        assert revision not in ("", None) and not revision.startswith(":"), (
+            f"git asked for the revision {revision!r}: a cache dropped the base it was keyed on")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", asked)
+    # the real world carries the real base — a commit, never an empty one — before anything asks git
+    # for it; and it is the base that stands, not one a cache was first filled with
+    real_world_base = getattr(f55._shared_world(), "_base", f55.BASE_COMMIT)
+    assert real_world_base not in ("", None), (
+        "the real world's base is a real commit, never an empty one")
+    assert real_world_base == f55.BASE_COMMIT, (
+        "the real world carries the base that stands")
+
+    real_paths = f55.base_module_paths()
+    real_tree = functions(f55.base_module_tree("factory/orchestrator.py"))
+    real_map = readers_of("factory/orchestrator.py", "TOKEN")
+    real_through = f55._file_read_through()
+    real_definers = definers("second_marker")
+    real_readers = f55._shared_world().base_readers_of_name("TOKEN")
+    real_world_through = f55._shared_world().read_through()
+    assert real_paths and real_through, "the real repo has base modules and a read-through map"
+    # … and both wrappers once more with no arguments: what a one-slot cache on a wrapper's raw
+    # arguments holds when the plant stands
+    assert f55.base_module_paths() == real_paths, (
+        "the base's module paths, read last with no arguments")
+    assert f55._file_read_through() == real_through, (
+        "the read-through map, read last with no arguments")
+
+    files = {"factory/__init__.py": "", "factory/added.py": "",
+             "factory/orchestrator.py": "TOKEN = 1\n\n\ndef first_marker():\n    return 1\n",
+             "factory/reader.py": "import factory.writer as writer\n\n\ndef reads():\n"
+                                  "    return writer.TOKEN\n",
+             "factory/writer.py": "TOKEN = 1\n"}
+    repo = tmp_path / "repo"
+    identity = ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@t"]
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(repo), *identity, *args],
+                              check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def write(change: dict) -> None:
+        for rel, text in change.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    repo.mkdir()
+    git("init", "-q")
+    write({rel: text for rel, text in files.items() if rel != "factory/added.py"})
+    git("add", "-A")
+    git("commit", "-q", "-m", "the first commit")
+    first = git("rev-parse", "HEAD")
+    grown = files["factory/orchestrator.py"] + "\n\ndef second_marker():\n    return TOKEN\n"
+    write({"factory/added.py": "", "factory/orchestrator.py": grown})
+    git("add", "-A")
+    git("commit", "-q", "-m", "the second commit")
+    second = git("rev-parse", "HEAD")
+    assert first != second
+
+    at_first = {"factory.__init__": "factory/__init__.py",
+                "factory.orchestrator": "factory/orchestrator.py",
+                "factory.reader": "factory/reader.py", "factory.writer": "factory/writer.py"}
+    through = {"factory.writer": frozenset({"TOKEN"})}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", repo)
+        mp.setattr(f55, "BASE_COMMIT", first)
+        # the world carries its base — the commit planted, never an empty one — before
+        # anything asks git
+        assert getattr(f55._shared_world(), "_base", f55.BASE_COMMIT) == first, (
+            "the world built for the first commit carries that commit as its base")
+        assert f55.base_module_paths() == at_first, "the base's module paths, at the first commit"
+        assert functions(f55.base_module_tree("factory/orchestrator.py")) == ["first_marker"], (
+            "a base module's tree, at the first commit")
+        assert readers_of("factory/reader.py", "writer") == {"reads"}, (
+            "a base module's read map: the function that reads the alias, at the first commit")
+        assert readers_of("factory/orchestrator.py", "TOKEN") == set(), (
+            "a base module's read map, at the first commit")
+        assert f55._file_read_through() == through, "the read-through map, at the first commit"
+        assert definers("second_marker") == frozenset(), "the world's definers, at the first commit"
+        # … and the orchestrator's tree and read map close the block: what a one-slot cache holds
+        assert functions(f55.base_module_tree("factory/orchestrator.py")) == ["first_marker"], (
+            "a base module's tree, read last at the first commit")
+        assert readers_of("factory/orchestrator.py", "TOKEN") == set(), (
+            "a base module's read map, read last at the first commit")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", repo)
+        mp.setattr(f55, "BASE_COMMIT", second)
+        assert f55.base_module_paths() == {**at_first, "factory.added": "factory/added.py"}, (
+            "the base's module paths, at the second commit")
+        assert functions(f55.base_module_tree("factory/orchestrator.py")) == [
+            "first_marker", "second_marker"], "a base module's tree, at the second commit"
+        assert readers_of("factory/orchestrator.py", "TOKEN") == {"second_marker"}, (
+            "a base module's read map, at the second commit")
+        assert f55._file_read_through() == through, "the read-through map, at the second commit"
+        assert definers("second_marker") == frozenset({"factory.orchestrator"}), (
+            "the world's definers, at the second commit")
+        assert f55._shared_world().base_readers_of_name("TOKEN") == {
+            "second_marker": frozenset({"factory.orchestrator"})}, (
+            "the world's readers of a name, at the second commit")
+    assert f55.base_module_paths() == real_paths, "the base's module paths, back on the real repo"
+    assert functions(f55.base_module_tree("factory/orchestrator.py")) == real_tree, (
+        "a base module's tree, back on the real repo")
+    assert readers_of("factory/orchestrator.py", "TOKEN") == real_map, (
+        "a base module's read map, back on the real repo")
+    assert f55._file_read_through() == real_through, "the read-through map, back on the real repo"
+    assert definers("second_marker") == real_definers, "the world's definers, back on the real repo"
+    assert f55._shared_world().base_readers_of_name("TOKEN") == real_readers, (
+        "the world's readers of a name, back on the real repo")
+    assert f55._shared_world().read_through() == real_world_through, (
+        "the world's read-through map, back on the real repo")
+
+
+def test_the_module_copy_lends_every_cache_by_name():
+    """S2c-4 (2026-12-17; rewritten 2026-12-18), a mechanical rule. A copy of
+    the support module is lent BY NAME what no rule, function or method of
+    the module fills, and builds the rest for itself. A lent world is an
+    instance of the module's own ``_World``: a plant in any of its methods
+    never runs in a copy lent one. So every cache the module keeps — every
+    function behind an ``lru_cache``, and every module-level table that
+    starts empty — is in ``LENT`` or in ``NOT_LENT``, each with its reason,
+    and nothing else is; and every lending loop of every copy lends exactly
+    ``LENT``. A name that no longer exists would fail a copy outright."""
+    import ast
+    from pathlib import Path
+
+    def is_empty(value: ast.AST) -> bool:
+        """`{}`, `set()`, `[]`, a bare `dict()` / `set()` / `list()`, or `None`."""
+        if isinstance(value, (ast.Dict, ast.Set, ast.List)):
+            return not (getattr(value, "keys", None) or getattr(value, "elts", None))
+        if isinstance(value, ast.Constant):
+            return value.value is None
+        return (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and value.func.id in ("dict", "set", "list") and not value.args)
+
+    module = ast.parse(Path(f55.__file__).read_text(encoding="utf-8"))
+    cached = {node.name for node in module.body if isinstance(node, ast.FunctionDef)
+              and any(isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute)
+                      and decorator.func.attr == "lru_cache" for decorator in node.decorator_list)}
+    tables: set = set()
+    for node in module.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        tables |= {target.id for target in targets
+                   if isinstance(target, ast.Name) and target.id.startswith("_")
+                   and is_empty(node.value)}
+    LENT = {
+        "_FACTORY_FILES": "a test's plant of the package layout; the module never computes it",
+    }
+    NOT_LENT = {
+        "_PREFETCHED": "work done, keyed on repo and base: a copy's own only re-checks",
+        "_world_of": "the world: an instance of this module's _World, its methods this module's",
+        "_through_of": "the read-through map over a world, through its binders",
+        "_base_module_paths_of": "the base's module paths, from _base_paths",
+        "_base_module_tree_of": "a base module's tree, from base_source",
+        "_base_module_read_map_of": "a base module's read map, from _read_map",
+        "_renamed_homes": "the renamed readers' homes, from definitions_now",
+        "_moved_of": "the moved functions: definitions_at_base against definitions_now",
+        "_moved_bindings_of": "the moved bindings, from base_source and _own_bindings",
+        "_context_clock": "a rule's result: the clock rules' registry, keyed on the world",
+        "_transition_world": "a rule's result: the transitions rule's table, keyed on the world",
+        "_FACTORY_FILES_OF": "filled by _World.factory_modules, a method of the module",
+        "_TREES": "parsed by _file_tree, a function of the module",
+        "_SURFACES": "filled by _World.surface, a method of the module",
+        "_BINDERS": "filled by _World.binder, a method of the module",
+        "_READ_MAPS": "filled by _read_map_of, a function of the module",
+        "_INDEXES": "filled by _index_of_path, a function of the module",
+    }
+    assert cached and tables, (sorted(cached), sorted(tables))
+    lent: set = set()
+    loops: list = []
+    for node in ast.walk(ast.parse(Path(__file__).read_text(encoding="utf-8"))):
+        if (isinstance(node, ast.For) and isinstance(node.target, ast.Name)
+                and node.target.id == "cache" and isinstance(node.iter, ast.Tuple)):
+            names = {constant.value for constant in node.iter.elts}
+            lent |= names
+            loops.append(names)
+    assert loops, "no copy's lending loop was found"
+    unlisted = (cached | tables) - LENT.keys() - NOT_LENT.keys()
+    stale = (LENT.keys() | NOT_LENT.keys()) - (cached | tables)
+    assert not unlisted and not stale, (
+        f"caches that no list names: {sorted(unlisted)}; names that are no cache: {sorted(stale)}")
+    assert lent == LENT.keys(), (
+        f"pure content a copy is not lent: {sorted(LENT.keys() - lent)}; "
+        f"names a copy is lent that the module fills: {sorted(lent - LENT.keys())}")
+    short = [sorted(names ^ LENT.keys()) for names in loops if names != LENT.keys()]
+    assert not short, f"a copy's lending loop does not lend exactly the pure content: {short}"
+
+def test_the_renamed_homes_follow_the_repo_a_test_plants(tmp_path):
+    """S2c-4 "cache keys" (2026-12-17): the renamed readers' homes were
+    cached on the table and the split alone. The split is a list of paths,
+    and two repos can share it — a clone of this repo at another commit
+    does — so the first repo's answer stood for the second's. The repo is
+    read at call time and is part of the key.
+
+    Two packages of one split, each a repo of one commit, built here — the
+    seam ``_in_the_clone`` opens: the repo and the base both planted. The
+    first defines ``review_round`` where the table says it stands, the
+    second does not. The real answer is read first, so every cache is warm
+    going in."""
+    import subprocess
+
+    real = f55.reader_moved()
+    assert real, "the real repo has moved and renamed code"
+    # the paths sit in the test's own body: the census credits whoever holds the literal
+    common = {"factory/__init__.py": "", "factory/orchestrator.py": "",
+              "factory/pipeline/__init__.py": ""}
+    home = "factory/pipeline/reviewrun.py"
+
+    def package(root: Path, reviewrun: str) -> str:
+        files = {**common, home: reviewrun}
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+
+        def git(*args: str) -> str:
+            done = subprocess.run(["git", "-C", str(root), *identity, *args],
+                                  check=True, capture_output=True, text=True)
+            return done.stdout.strip()
+
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-q", "-m", "the package")
+        return git("rev-parse", "HEAD")
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    at_first = package(first, "def review_round():\n    return 1\n")
+    at_second = package(second, "def other():\n    return 1\n")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", first)
+        mp.setattr(f55, "BASE_COMMIT", at_first)
+        split = f55.split_modules()
+        assert f55.reader_moved() == {"_review_round": "factory/pipeline/reviewrun.py"}, (
+            "the renamed readers' homes, in the first package")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", second)
+        mp.setattr(f55, "BASE_COMMIT", at_second)
+        assert f55.split_modules() == split, "the two packages share the split"
+        assert f55.reader_moved() == {}, (
+            "the renamed readers' homes, in the second package: "
+            "a cache keyed without the repo still holds the first's")
+    assert f55.reader_moved() == real, "the renamed readers' homes, back on the real repo"
+
+def test_the_read_through_map_follows_the_repo_and_not_the_base(tmp_path):
+    """S2c-4 "cache keys" (2026-12-17): the package's read-through map is a
+    fact of the files on disk. Its cache is keyed on the repo alone — the
+    base is no part of the key — and this test is the PIN for that choice.
+    A reading of the binder and of the read-through pass (neither reads the
+    base) would otherwise stand unpinned: the next edit to either could
+    start reading the base, and nothing would go red.
+
+    A package of two commits, built here, whose reader and writer differ
+    between the commits; its HEAD is the first commit while the files on
+    disk are the second's. The real map is read first, so the cache is warm
+    going in: under the package's repo, the map is the package's. Then the
+    map is built cold — nothing cached — under each commit as the base,
+    and the two must be equal. The second commit is not an ancestor of the
+    package's HEAD, so a map that quietly asked "is the base in this
+    repo's history" would differ here and nowhere else. Last: a package
+    layout a test plants whole (``_FACTORY_FILES``) is read as no map and
+    leaves nothing in the cache."""
+    import subprocess
+
+    real = f55._file_read_through()
+    assert real, "the real repo has a read-through map"
+    common = {"factory/__init__.py": "", "factory/orchestrator.py": ""}
+    reader, writer = "factory/reader.py", "factory/writer.py"
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                               *args], check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    def write(reader_text: str, writer_text: str) -> None:
+        files = {**common, reader: reader_text, writer: writer_text}
+        for rel, text in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    reads = "import factory.writer as writer\n\n\ndef reads():\n    return writer.TOKEN\n"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q")
+    write(reads, "TOKEN = 1\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "the first commit")
+    first = git("rev-parse", "HEAD")
+    write(reads + "\n\ndef reads_more():\n    return writer.OTHER\n", "TOKEN = 1\nOTHER = 2\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "the second commit")
+    second = git("rev-parse", "HEAD")
+    git("reset", "-q", "--soft", first)     # HEAD: the first commit; on disk: the second's files
+    wanted = {"factory.writer": frozenset({"TOKEN", "OTHER"})}
+
+    def cold() -> dict:
+        f55._through_of.cache_clear()      # keyed on the repo alone
+        return f55._file_read_through()
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", repo)
+        mp.setattr(f55, "BASE_COMMIT", first)
+        assert f55._file_read_through() == wanted, "the read-through map, under the planted repo"
+        at_first = cold()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "REPO", repo)
+        mp.setattr(f55, "BASE_COMMIT", second)
+        at_second = cold()
+    assert at_first == at_second == wanted, (
+        "the map built cold under each base: a fact of the files on disk, the same under both")
+    assert f55._file_read_through() == real, "the read-through map, back on the real repo"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "_FACTORY_FILES", {})
+        assert f55._file_read_through() == {}, "a planted package layout reads as no map"
+    assert f55._file_read_through() == real, "… and nothing of that plant is cached"
+
+def test_the_keyed_caches_read_the_arguments_they_are_keyed_on(tmp_path):
+    """S2c-4 (2026-12-17, the reviewer's blocking finding): a cached reader
+    is keyed on the repo and the base it is GIVEN — and must read those,
+    never the module's globals. ``_base_module_tree_of(repo, base, path)``
+    read its source through ``base_source(path)``, which read the globals:
+    a call with another base would have cached the global base's tree under
+    that base's key. The same hole sat behind every keyed cache, and behind
+    the world itself — keyed on the repo and the base, and filling its own
+    tables from whatever stood. Nothing broke only because every caller
+    passed the globals.
+
+    No name is planted here. First the real repo: each keyed cache is asked
+    about the repo's own HEAD, a base that is not ``BASE_COMMIT``, and must
+    answer with HEAD's; the wrappers keep answering with the base's. Then a
+    package built here, with its base commit and its working files: a world
+    built for the two must read the package — its modules, its tests, its
+    read-through map, its base's trees — and the keyed caches asked about it
+    must answer for it."""
+    import ast
+    import subprocess
+
+    def functions(tree: ast.AST) -> list:
+        return [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(f55.REPO), *args],
+                              check=True, capture_output=True, text=True)
+        return done.stdout
+
+    def at(commit: str, path: str) -> list:
+        return functions(ast.parse(git("show", f"{commit}:{path}")))
+
+    head = git("rev-parse", "HEAD").strip()
+    assert head != f55.BASE_COMMIT, "HEAD must not be the base for this test to say anything"
+    engine = "factory/orchestrator.py"
+    assert at(head, engine) != at(f55.BASE_COMMIT, engine), "the orchestrator differs between them"
+    split = tuple(sorted(f55.split_modules()))
+    assert functions(f55._base_module_tree_of(f55.REPO, head, engine)) == at(head, engine), (
+        "a base module's tree, keyed on a base that is not the global one")
+    theirs = f55._read_map(ast.parse(git("show", f"{head}:{engine}")))
+    assert f55._base_module_read_map_of(f55.REPO, head, engine) == theirs, (
+        "a base module's read map, keyed on a base that is not the global one")
+    assert theirs != f55._read_map(ast.parse(git("show", f"{f55.BASE_COMMIT}:{engine}"))), (
+        "… and that is not the base's")
+    listed = git("ls-tree", "-r", "--name-only", head).split("\n")
+    mine = {".".join(p[:-3].split("/")): p for p in listed
+            if p.startswith("factory/") and p.endswith(".py")}
+    assert f55._base_module_paths_of(f55.REPO, head) == mine, (
+        "the base's module paths, keyed on a base that is not the global one")
+    assert mine != f55.base_module_paths(), "HEAD's package differs from the base's"
+    assert f55._moved_of(f55.REPO, head, split) == {}, (
+        "at HEAD the orchestrator defines everything it defines: nothing has moved")
+    assert f55._moved_bindings_of(f55.REPO, head, split) == {}, "… and no binding of its has"
+    assert functions(f55.base_module_tree(engine)) == at(f55.BASE_COMMIT, engine), (
+        "and the wrapper still answers with the base's tree")
+
+    common = {"factory/__init__.py": "", "factory/pipeline/__init__.py": ""}
+    home, reader, writer = "factory/pipeline/reviewrun.py", "factory/reader.py", "factory/writer.py"
+    reads = "import factory.writer as writer\n\n\ndef reads():\n    return writer.TOKEN\n"
+    born = ("TOKEN = 1\n\n\ndef second_marker():\n    return TOKEN\n"
+            "\n\ndef local_marker():\n    return 2\n")
+    moved = "def review_round():\n    return 1\n\n\ndef local_marker():\n    return 2\n"
+    probe = "def test_probe():\n    return 1\n"
+
+    def package(root: Path, reviewrun: str) -> str:
+        files = {**common, home: reviewrun, reader: reads, writer: "TOKEN = 1\n",
+                 engine: born, "tests/probe.py": probe}
+        for rel, text in files.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+
+        def git2(*args: str) -> str:
+            done = subprocess.run(["git", "-C", str(root), *identity, *args],
+                                  check=True, capture_output=True, text=True)
+            return done.stdout.strip()
+
+        git2("init", "-q")
+        git2("add", "-A")
+        git2("commit", "-q", "-m", "the base of the package")
+        commit = git2("rev-parse", "HEAD")
+        # on disk, uncommitted: `local_marker` has left the orchestrator for reviewrun
+        left = born.rsplit("\n\n\ndef local_marker", 1)[0] + "\n"
+        (root / engine).write_text(left, encoding="utf-8")
+        return commit
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    at_first = package(first, moved)
+    package(second, "def other():\n    return 1\n")
+    their_split = (engine, "factory/pipeline/__init__.py", home)
+    table = tuple(sorted(f55.RENAMED_READERS.items()))
+    world = f55._world_of(first, at_first)
+    assert sorted(world.factory_modules()) == [
+        "factory", "factory.orchestrator", "factory.pipeline", "factory.pipeline.reviewrun",
+        "factory.reader", "factory.writer"], "the package's modules, for the world built for it"
+    assert world.test_sources() == {"tests/probe.py": probe}, "the package's tests, for that world"
+    assert world._path_of("tests/probe.py") == first / "tests/probe.py", (
+        "a test file's path, for that world")
+    assert world.read_through() == {"factory.writer": frozenset({"TOKEN"})}, (
+        "the package's read-through map, for that world")
+    assert list(f55._reads_through("factory.reader", world.binder("factory.reader"))) == [
+        ("factory.writer", "TOKEN")], "a binder that knows the package's modules"
+    tree = world.base_tree("factory.orchestrator")
+    assert functions(tree) == ["second_marker", "local_marker"], (
+        "the base's tree of a module, for that world")
+    assert world.base_readers("factory.orchestrator", "TOKEN") == frozenset({"second_marker"}), (
+        "the base's readers of a name in a module, for that world")
+    assert world.base_readers_of_name("TOKEN") == {
+        "second_marker": frozenset({"factory.orchestrator"})}, (
+        "the base's readers of a name, for that world")
+    assert world.base_definers("review_round") == frozenset({"factory.pipeline.reviewrun"}), (
+        "the base's definers of a function, for that world")
+    assert f55._renamed_homes(second, table, their_split) == {}, (
+        "the renamed readers' homes, keyed on a repo that is not the global one")
+    assert f55._renamed_homes(first, table, their_split) == {
+        "_review_round": home}, "… and for the other"
+    assert f55._moved_of(first, at_first, their_split) == {"local_marker": home}, (
+        "the moved functions, keyed on a repo and base that are not the global ones")
+    assert f55._moved_bindings_of(first, at_first, their_split) == {"local_marker": home}, (
+        "the moved bindings, keyed on a repo and base that are not the global ones")
+    assert functions(f55.base_module_tree(engine)) == at(f55.BASE_COMMIT, engine), (
+        "and the wrappers still answer with the globals'")
+
+
+def test_a_copy_s_world_is_the_copy_s_own():
+    """S2c-4 (2026-12-18): a copy of the support module built from other
+    source builds its world, and keeps its rule tables, through its own
+    code. The copy was lent the module's cached world until the whole
+    battery read CG1 surviving: a world is an instance of the module's own
+    class, so a plant in any of its methods never ran in the copy — and the
+    clock table a rule kept on that world was read as another module's rules
+    had filled it.
+
+    The copy here has one method of its own ``_World`` planted: its worlds
+    list no module. Asked for its world, the copy must hand back an instance
+    of its own class, and the plant must show in it; its two rule caches
+    must be its own — empty while the real module's hold an entry; and the
+    real module's world must still list the package."""
+    import types
+
+    anchor = "    def factory_modules(self) -> dict[str, Path]:\n"
+    source = Path(f55.__file__).read_text(encoding="utf-8")
+    assert source.count(anchor) == 1, (
+        f"_World.factory_modules is not where this test plants it: {source.count(anchor)} anchors")
+    planted = anchor + "        return {}      # planted: no module in this copy's worlds\n"
+    module = types.ModuleType("f55_a_copy_with_a_world_of_its_own")
+    module.__file__ = f55.__file__
+    sys.modules[module.__name__] = module
+    try:
+        exec(compile(source.replace(anchor, planted), f55.__file__, "exec"), module.__dict__)
+        for cache in ("_FACTORY_FILES",):
+            setattr(module, cache, getattr(f55, cache))
+        world = module._world_of(f55.REPO, f55.BASE_COMMIT)
+        assert isinstance(world, module._World), (
+            "the copy's world is not built by the copy's own _World")
+        assert not isinstance(world, f55._World), (
+            "the copy was lent a world of the real module's class")
+        assert world.factory_modules() == {}, (
+            "a method planted in the copy's _World did not run in its world")
+        real_world = f55._world_of(f55.REPO, f55.BASE_COMMIT)
+        assert real_world.factory_modules(), "the real module's world lists no module"
+        f55._context_clock(real_world)
+        f55._transition_world(real_world)
+        for rule in ("_context_clock", "_transition_world"):
+            assert getattr(module, rule) is not getattr(f55, rule), (
+                f"the copy's {rule} is the module's")
+            assert getattr(f55, rule).cache_info().currsize >= 1, (
+                f"the module's {rule} cache was not filled")
+            assert getattr(module, rule).cache_info().currsize == 0, (
+                f"the copy's {rule} cache is the module's")
+    finally:
+        sys.modules.pop(module.__name__, None)
+
+
+def test_no_rule_fills_an_attribute_of_a_world():
+    """S2c-4 (2026-12-18), a mechanical rule: a world holds parsed data only
+    and is never written after its constructor. Nothing a rule computes
+    lives on it. The clock rules' registry and the transitions rule's table
+    were kept on the world, once per world — and a copy of the module lent
+    that world read tables another module's rules had filled first (CG1
+    survived the whole battery that way). Each is a cache of the module that
+    owns the rule now, keyed on the world — which is sound only while the
+    world cannot change.
+
+    Three things are read off the module's source, and all must hold:
+    (1) the attributes a world carries are exactly ``PARSED``, each with
+    what fills it — the constructor's own arguments, or parsing;
+    (2) no function but the constructor binds an attribute of a world: a
+    method of ``_World`` may fill its tables item by item, never rebind;
+    (3) no function outside the class writes into a world's tables.
+    A world reached through an alias of its parameter is not seen. A new
+    field needs its line here, saying what parses it."""
+    import ast
+    from pathlib import Path
+
+    PARSED = {
+        "_repo": "the constructor",
+        "_base": "the constructor",
+        "_planted_tests": "the constructor",
+        "_planted_modules": "the constructor",
+        "_planted_base": "the constructor",
+        "_base_definers": "the constructor",
+        "_trees": "parsed: _World._tree and base_tree",
+        "_surfaces": "parsed: _World.surface",
+        "_binders": "parsed: _World.binder",
+        "_read_maps": "parsed: _World.read_map and base_readers",
+        "_base_by_name": "parsed: _World.base_readers_of_name",
+        "_defined": "parsed: _World.base_definers",
+        "_indexes": "parsed: _World.index",
+    }
+    module = ast.parse(Path(f55.__file__).read_text(encoding="utf-8"))
+    cls = next(node for node in module.body
+               if isinstance(node, ast.ClassDef) and node.name == "_World")
+    init = next(node for node in cls.body
+                if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+    own = {leaf.attr for n in ast.walk(init) if isinstance(n, (ast.Assign, ast.AnnAssign))
+           for target in (n.targets if isinstance(n, ast.Assign) else [n.target])
+           for leaf in ast.walk(target)
+           if isinstance(leaf, ast.Attribute) and isinstance(leaf.ctx, ast.Store)}
+    assert own == PARSED.keys(), (
+        f"fields of a world that no line names: {sorted(own - PARSED.keys())}; "
+        f"lines that name no field: {sorted(PARSED.keys() - own)}")
+
+    def worlds_handed(rule: ast.FunctionDef) -> set:
+        """The parameters of ``rule`` that are a world: named so, or annotated."""
+        return {arg.arg for arg in [*rule.args.args, *rule.args.kwonlyargs]
+                if arg.arg == "world" or (arg.annotation is not None
+                                          and ast.unparse(arg.annotation).strip('"') == "_World")}
+
+    def stores(node: ast.AST):
+        """Every assignment target of ``node``, with the function's own body walked."""
+        for n in ast.walk(node):
+            if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                for target in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                    yield target
+
+    written: list = []
+    for node in [*ast.walk(cls), *module.body]:
+        if not isinstance(node, ast.FunctionDef) or node is init:
+            continue
+        names = worlds_handed(node) | ({"self"} if node in cls.body else set())
+        for target in stores(node):
+            for leaf in ast.walk(target):
+                on_world = (isinstance(leaf, ast.Attribute) and isinstance(leaf.value, ast.Name)
+                            and leaf.value.id in names)
+                if on_world and isinstance(leaf.ctx, ast.Store):
+                    written.append(f"{node.name}: .{leaf.attr} is bound again")
+                into = (isinstance(leaf, ast.Subscript) and isinstance(leaf.ctx, ast.Store)
+                        and isinstance(leaf.value, ast.Attribute)
+                        and isinstance(leaf.value.value, ast.Name)
+                        and leaf.value.value.id in names)
+                if into and node not in cls.body:
+                    written.append(f"{node.name}: .{leaf.value.attr}[…] is filled by a rule")
+    assert not written, f"a world is written after its constructor: {sorted(set(written))}"
+
+
+def test_the_clock_rules_say_when_they_credit_a_function_nobody_calls():
+    """S2c-4 (2026-12-18). The clock rules report their own inconsistency: a
+    carrier credited with no call site is named on every seam that depends
+    on the registry (S2c-2). The list of those names travelled on the world
+    until the world stopped keeping what a rule computes; it is the third
+    thing the rule's answer carries now, and a rule stood off with two
+    mappings credits nothing.
+
+    A copy of the module is built here with the rule's own registered plant
+    — a function nobody calls is credited — and asked for the real tree's
+    report: it must name ``factory.ci.settle``, which takes a ``clock`` and
+    is called nowhere under factory/. The real module's report must name no
+    such thing."""
+    import types
+
+    source = Path(f55.__file__).read_text(encoding="utf-8")
+    for old, new in (
+            ("                if name in carriers or not sites.get(name):\n",
+             "                if name in carriers:\n"),
+            ("                if modules:\n"
+             "                    carriers[name] = frozenset(modules)\n",
+             "                if modules is not None:\n"
+             "                    carriers[name] = frozenset(modules) or built\n")):
+        assert source.count(old) == 1, (source.count(old), old[:60])
+        source = source.replace(old, new, 1)
+    module = types.ModuleType("f55_a_function_nobody_calls_is_credited")
+    module.__file__ = f55.__file__
+    sys.modules[module.__name__] = module
+    try:
+        exec(compile(source, f55.__file__, "exec"), module.__dict__)
+        for cache in ("_FACTORY_FILES",):
+            setattr(module, cache, getattr(f55, cache))
+        said = "the clock rules credited a function no call site names: settle"
+        assert any(said in line for line in module.seam_violations()), (
+            "the clock rules credited a function no call site names, and the report did not say so")
+        assert not any("credited a function no call site names" in line
+                       for line in f55.seam_violations()), (
+            "the real clock rules credited a function no call site names")
+    finally:
+        sys.modules.pop(module.__name__, None)
+
+
 def _planted_repo(tmp_path: Path) -> tuple:
     """A git repository with one committed file under ``factory/``: its
     path and the commit the goldens would call the base."""

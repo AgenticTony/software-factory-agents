@@ -466,9 +466,13 @@ def _top_level_functions(tree: ast.Module) -> frozenset:
 
 
 # What a process never sees change mid-run: the parsed tree, the surface
-# and the binder of every file on disk, and the package's read-through
-# map. A mutation run is a fresh process, and so is each xdist worker.
-# Only PLANTED sources are held per world.
+# and the binder of every file on disk. A mutation run is a fresh process, and
+# so is each xdist worker. Only PLANTED sources are held per world. What a
+# test CAN plant — REPO and BASE_COMMIT — is never cached without its key
+# (F-55 S2c-4): the package's files per repo (`_FACTORY_FILES_OF`), the world,
+# the read-through map, the base's module paths, trees and read maps per repo
+# and base (`_world_of`, `_through_of`, `_base_module_paths_of`,
+# `_base_module_tree_of`, `_base_module_read_map_of`).
 _TREES: dict = {}
 _SURFACES: dict = {}
 _BINDERS: dict = {}
@@ -476,8 +480,6 @@ _READ_MAPS: dict = {}
 _INDEXES: dict = {}
 _FACTORY_FILES: dict | None = None
 _FACTORY_FILES_OF: dict = {}   # each repo's package, by repo (a test plants REPO; S2c-3)
-_THROUGH: dict | None = None
-_BASE_MODULE_PATHS: dict | None = None
 
 
 def _read_map_of(path: Path) -> tuple:
@@ -545,17 +547,42 @@ def _reads_through(source: str, binder: _Binder) -> list:
     return pairs
 
 
-def _file_read_through() -> dict:
-    """The read-through map of the package as it sits on disk."""
-    global _THROUGH
-    if _THROUGH is None:
-        world = _shared_world()
-        through: dict = {}
-        for dotted in sorted(world.factory_modules()):
-            for module, name in _reads_through(dotted, world.binder(dotted)):
-                through.setdefault(module, set()).add(name)
-        _THROUGH = {name: frozenset(names) for name, names in through.items()}
-    return _THROUGH
+def _now(repo: Path | None, base: str | None) -> tuple:
+    """The repo and the base a reader is for: those it was given, else the
+    globals AS THEY STAND NOW (F-55 S2c-4: a test plants them — never a
+    default bound at import)."""
+    return (REPO if repo is None else repo), (BASE_COMMIT if base is None else base)
+
+
+def _file_read_through(repo: Path | None = None, base: str | None = None) -> dict:
+    """The read-through map of the package as it sits on disk — of the repo
+    that are ``REPO`` and ``BASE_COMMIT`` now unless a world hands its own
+    (F-55 S2c-4: a test plants them); :func:`_through_of` holds the answer
+    per repo and base, and a planted package layout is never cached."""
+    repo, base = _now(repo, base)
+    if _FACTORY_FILES is not None:      # a planted package layout: nothing of a plant is cached
+        return _read_through_over(_world_of(repo, base))
+    return _through_of(repo, base)
+
+
+def _read_through_over(world: _World) -> dict:
+    """The map itself, read now — of the package the world lists, through the
+    world's binders. Not cached: the caches either side of it are keyed on
+    what the world is keyed on, or nothing (a planted layout)."""
+    through: dict = {}
+    for dotted in sorted(world.factory_modules()):
+        for module, name in _reads_through(dotted, world.binder(dotted)):
+            through.setdefault(module, set()).add(name)
+    return {name: frozenset(names) for name, names in through.items()}
+
+
+@functools.lru_cache(maxsize=4)
+def _through_of(repo: Path, base: str) -> dict:
+    """The map is a fact of the files on disk — the base is in the key only
+    because the world it is read through is keyed on both (S2c-4); that the
+    base changes nothing here is pinned by
+    ``test_the_read_through_map_follows_the_repo_and_not_the_base``."""
+    return _read_through_over(_world_of(repo, base))
 
 
 class _World:
@@ -564,7 +591,13 @@ class _World:
 
     def __init__(self, planted_tests: dict[str, str] | None = None,
                  planted_modules: dict[str, str] | None = None,
-                 planted_base: dict[str, str] | None = None) -> None:
+                 planted_base: dict[str, str] | None = None,
+                 repo: Path | None = None, base: str | None = None) -> None:
+        # The repo and the base this world reads: the globals as they stand now,
+        # unless the caller names them (F-55 S2c-4: a world is keyed on the two,
+        # and what it is keyed on is what it reads).
+        self._repo = REPO if repo is None else repo
+        self._base = BASE_COMMIT if base is None else base
         self._planted_tests = dict(planted_tests or {})
         self._planted_modules = dict(planted_modules or {})
         self._planted_base = dict(planted_base or {})  # a planted module's source AT THE BASE
@@ -572,14 +605,12 @@ class _World:
         self._binders: dict = {}
         self._surfaces: dict = {}
         self._read_maps: dict = {}
-        self._through: dict | None = None
         self._base_by_name: dict = {}
         self._base_definers: dict = {}
         self._indexes: dict = {}
         self._defined: dict = {}
-        self._clock_world: tuple | None = None   # the context's clock, once per world (S2c-2)
-        self._clock_uncalled: tuple = ()         # carriers credited with no call site (reported)
-        self._transition_world: tuple | None = None   # the transitions handed to the review code
+        # Nothing a rule computes is kept on a world (F-55 S2c-4): the clock rules' registry and the
+        # transitions rule's table are caches of the module that owns the rule, keyed on the world.
 
     def _planted(self, key: str) -> bool:
         return key in self._planted_tests or key in self._planted_modules
@@ -588,10 +619,11 @@ class _World:
     def factory_modules(self) -> dict[str, Path]:
         if _FACTORY_FILES is not None:      # planted whole: a test's own package layout
             return _FACTORY_FILES
-        if REPO not in _FACTORY_FILES_OF:
-            _FACTORY_FILES_OF[REPO] = {_dotted_name(path): path
-                                       for path in sorted((REPO / FACTORY).rglob("*.py"))}
-        return _FACTORY_FILES_OF[REPO]
+        if self._repo not in _FACTORY_FILES_OF:
+            package = sorted((self._repo / FACTORY).rglob("*.py"))
+            _FACTORY_FILES_OF[self._repo] = {_dotted_name(path, self._repo): path
+                                             for path in package}
+        return _FACTORY_FILES_OF[self._repo]
 
     def is_factory_module(self, dotted_name: str) -> bool:
         return (dotted_name in self.factory_modules()
@@ -599,13 +631,13 @@ class _World:
 
     def _path_of(self, key: str) -> Path:
         """The file a key names: a factory module's, or a test file's."""
-        path = self.factory_modules().get(key, REPO / key)
+        path = self.factory_modules().get(key, self._repo / key)
         assert path.is_file(), f"{key} is neither a factory module nor a test file"
         return path
 
     def test_sources(self) -> dict[str, str]:
-        texts = {path.relative_to(REPO).as_posix(): path.read_text(encoding="utf-8")
-                 for path in sorted((REPO / "tests").rglob("*.py"))}
+        texts = {path.relative_to(self._repo).as_posix(): path.read_text(encoding="utf-8")
+                 for path in sorted((self._repo / "tests").rglob("*.py"))}
         texts.update(self._planted_tests)
         return texts
 
@@ -628,7 +660,7 @@ class _World:
             return self._binders[key]
         path = self._path_of(key)
         if path not in _BINDERS:
-            _BINDERS[path] = _Binder(_shared_world(), _file_tree(path))
+            _BINDERS[path] = _Binder(_world_of(self._repo, self._base), _file_tree(path))
         return _BINDERS[path]
 
     def surface(self, dotted_name: str) -> _Surface:
@@ -646,16 +678,16 @@ class _World:
         as ``<alias>.<name>`` where the alias is that module (AC-4a's
         reading, module docstring). On disk it is one pass over the
         package; a planted reader adds to it, and nothing on disk can read
-        through a module that was not there when it was written."""
-        if self._through is None:
-            if not self._planted_modules:
-                return _file_read_through()
-            through = {name: set(names) for name, names in _file_read_through().items()}
-            for other in sorted(self._planted_modules):
-                for module, name in _reads_through(other, self.binder(other)):
-                    through.setdefault(module, set()).add(name)
-            self._through = {name: frozenset(names) for name, names in through.items()}
-        return self._through
+        through a module that was not there when it was written. Computed on
+        each call: a world is never written after its constructor (F-55 S2c-4)."""
+        if not self._planted_modules:
+            return _file_read_through(self._repo, self._base)
+        through = {name: set(names)
+                   for name, names in _file_read_through(self._repo, self._base).items()}
+        for other in sorted(self._planted_modules):
+            for module, name in _reads_through(other, self.binder(other)):
+                through.setdefault(module, set()).add(name)
+        return {name: frozenset(names) for name, names in through.items()}
 
     # ------------------------------------------------------- what reads what --
     def read_map(self, dotted_name: str) -> tuple:
@@ -678,8 +710,8 @@ class _World:
             return self._trees[key]
         if dotted_name in self._planted_modules:
             return None
-        path = base_module_paths().get(dotted_name)
-        return None if path is None else base_module_tree(path)
+        path = base_module_paths(self._repo, self._base).get(dotted_name)
+        return None if path is None else base_module_tree(path, self._repo, self._base)
 
     def base_readers(self, dotted_name: str, name: str) -> frozenset:
         """The functions of the module AT THE BASE whose code reads ``name``
@@ -696,7 +728,8 @@ class _World:
                 self._read_maps[("base", dotted_name)] = _read_map(tree)
             by_function = self._read_maps[("base", dotted_name)][1]
         else:
-            by_function = base_module_read_map(base_module_paths()[dotted_name])[1]
+            paths = base_module_paths(self._repo, self._base)
+            by_function = base_module_read_map(paths[dotted_name], self._repo, self._base)[1]
         return frozenset(f for f, reads in by_function.items() if name in reads)
 
     def base_readers_of_name(self, name: str) -> dict:
@@ -704,8 +737,9 @@ class _World:
         module global``, over every module at the base."""
         if name not in self._base_by_name:
             found: dict = {}
-            for dotted, path in base_module_paths().items():
-                for function, reads in base_module_read_map(path)[1].items():
+            for dotted, path in base_module_paths(self._repo, self._base).items():
+                read_map = base_module_read_map(path, self._repo, self._base)[1]
+                for function, reads in read_map.items():
                     if name in reads:
                         found.setdefault(function, set()).add(dotted)
             for dotted in sorted(self._planted_base):
@@ -719,14 +753,13 @@ class _World:
         """The base modules that defined ``function`` (a top-level function,
         or ``Class.method``)."""
         if not self._defined:
-            for dotted, path in base_module_paths().items():
-                for key in _top_level_functions(base_module_tree(path)):
+            for dotted, path in base_module_paths(self._repo, self._base).items():
+                for key in _top_level_functions(base_module_tree(path, self._repo, self._base)):
                     self._defined.setdefault(key, set()).add(dotted)
             for dotted in sorted(self._planted_base):
                 for key in _top_level_functions(self.base_tree(dotted)):
                     self._defined.setdefault(key, set()).add(dotted)
-            self._defined = {key: frozenset(homes) for key, homes in self._defined.items()}
-        return self._defined.get(function, frozenset())
+        return frozenset(self._defined.get(function, ()))
 
     def index(self, dotted_name: str) -> dict:
         """``readers``: for every module-global name, the function keys that
@@ -765,27 +798,44 @@ class _World:
         return current if self.is_factory_module(current) else None
 
 
-def base_module_paths() -> dict:
+def base_module_paths(repo: Path | None = None, base: str | None = None) -> dict:
     """``dotted name -> repo-relative path`` for every factory module at the
-    base."""
-    global _BASE_MODULE_PATHS
-    if _BASE_MODULE_PATHS is None:
-        _BASE_MODULE_PATHS = {
-            ".".join(path[:-3].split("/")): path
-            for path in _base_paths()
+    base — of the repo and the base that stand now (F-55 S2c-4: a test
+    plants both); :func:`_base_module_paths_of` holds the answer per repo
+    and base."""
+    repo, base = _now(repo, base)
+    return _base_module_paths_of(repo, base)
+
+
+@functools.lru_cache(maxsize=4)
+def _base_module_paths_of(repo: Path, base: str) -> dict:
+    return {".".join(path[:-3].split("/")): path
+            for path in _base_paths(repo, base)
             if path.startswith(FACTORY + "/") and path.endswith(".py")}
-    return _BASE_MODULE_PATHS
 
 
-@functools.lru_cache(maxsize=1)
 def _shared_world() -> _World:
     """One parsed view of the package for every read-only check (a fresh
-    process sees fresh files; a mutation run is a fresh process)."""
-    return _World()
+    process sees fresh files; a mutation run is a fresh process). Not
+    cached here: a test plants ``REPO`` and ``BASE_COMMIT`` (F-55 S2c-4),
+    and the world's own tables — the read-through map, the base's definers
+    and readers — are filled from whatever stands at their first call.
+    :func:`_world_of` holds one world per repo and base."""
+    return _world_of(REPO, BASE_COMMIT)
 
 
-def _dotted_name(path: Path) -> str:
-    parts = list(path.relative_to(REPO).with_suffix("").parts)
+@functools.lru_cache(maxsize=4)
+def _world_of(repo: Path, base: str) -> _World:
+    """One world per repo and base, built to read exactly those (F-55 S2c-4):
+    the package, the tests, the read-through map and the base's trees are
+    the arguments', never the globals."""
+    return _World(repo=repo, base=base)
+
+
+def _dotted_name(path: Path, repo: Path | None = None) -> str:
+    """The module's dotted name — relative to ``repo`` (the globals' ``REPO``
+    unless a world names its own; F-55 S2c-4)."""
+    parts = list(path.relative_to(REPO if repo is None else repo).with_suffix("").parts)
     if parts[-1] == "__init__":
         parts = parts[:-1]
     return ".".join(parts)
@@ -1251,9 +1301,16 @@ def _constructed_class(world: "_World", dotted: str, node: ast.Call,
     return frozenset(homes) if place in homes else None
 
 
+@functools.lru_cache(maxsize=None)
 def _context_clock(world: "_World") -> tuple:
-    """``(classes, readers)`` for the run context's clock (S2c-2). Computed
-    once per world and kept on it: the reach check asks at every seam.
+    """``(classes, readers, uncalled)`` for the run context's clock (S2c-2).
+    Computed once per world — the reach check asks at every seam — and kept
+    by the module that owns the rule, keyed on the world (F-55 S2c-4): never
+    on the world, which holds parsed data only and is never written after its
+    constructor, so a copy of this module built from other source computes
+    its own with its own rules. One entry per world, for the process's life:
+    a world is made for a repo and base, or for a plant. A rule that stands
+    this one off hands back two mappings, and credits nothing.
 
     ``classes``: every factory class with a ``monotonic`` field, and the
     modules whose ``time`` its clock is bound through. The class is one of
@@ -1297,9 +1354,6 @@ def _context_clock(world: "_World") -> tuple:
     (S4); the late binding itself is held by its own behaviour test in
     ``tests/test_f55.py``.
     """
-    kept = world._clock_world
-    if kept is not None:
-        return kept
     everywhere = _scan_order(set(world.factory_modules()) | set(world._planted_modules))
     # every context class first, over every module: a construction is judged wherever it stands
     class_homes: dict = {}
@@ -1471,9 +1525,7 @@ def _context_clock(world: "_World") -> tuple:
                     grew = True
             if not grew:
                 break
-    world._clock_world = (classes, readers)
-    world._clock_uncalled = tuple(sorted(set(uncalled)))
-    return world._clock_world
+    return classes, readers, tuple(sorted(set(uncalled)))
 
 
 #: Base readers a move RENAMED (F-55 S2c-3): the name a function read under at the
@@ -1507,6 +1559,7 @@ def _is_a_handoff(node) -> bool:
             and node.value.id == _TRANSITION_PARAMETER)
 
 
+@functools.lru_cache(maxsize=None)
 def _transition_world(world: _World) -> tuple:
     """``(target by field, the target's module by reader and target name)``
     for the run-outcome transitions the review code is handed (F-55 S2c-3,
@@ -1518,10 +1571,8 @@ def _transition_world(world: _World) -> tuple:
     parameter; (iii) every call that passes ``transitions=`` passing that one
     binding or the caller's own parameter. Fail closed: a seam on a
     transition's name reaches the moved readers only while all three are read
-    off the tree. Retires with the reach check (S4)."""
-    kept = getattr(world, "_transition_world", None)
-    if kept is not None:
-        return kept
+    off the tree. Retires with the reach check (S4). Kept by the module that
+    owns the rule, keyed on the world (F-55 S2c-4) — never on the world."""
     builds: list = []
     hands: list = []
     stray: list = []
@@ -1568,8 +1619,7 @@ def _transition_world(world: _World) -> tuple:
         if field in targets:
             through[function, targets[field].rsplit(".", 1)[1]] = {
                 targets[field].rsplit(".", 1)[0]}
-    world._transition_world = (targets, through)
-    return world._transition_world
+    return targets, through
 
 
 def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str | None":
@@ -1612,11 +1662,11 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
                 for other in world.base_readers(home, name):
                     need.setdefault(other, home)
     if name == "time":
-        _context_clock(world)
-        if world._clock_uncalled:
+        noted = _context_clock(world)[2:]
+        if noted and noted[0]:
             # the rule's own inconsistency, on every seam that depends on its registry
             return (f"the clock rules credited a function no call site names: "
-                    f"{', '.join(world._clock_uncalled)}")
+                    f"{', '.join(noted[0])}")
     clock = _context_clock(world)[1] if name == "time" else {}
     # a seam on a transition's name reaches the moved readers through the object they hold
     handed = _transition_world(world)[1]
@@ -2472,34 +2522,42 @@ def _f53_ceilings() -> dict:
 # --------------------------------------------------------------------------
 
 
-def base_source(path: str) -> bytes:
+def base_source(path: str, repo: Path | None = None, base: str | None = None) -> bytes:
     """A file as committed at the F-55 base."""
-    _prefetch_base(REPO, BASE_COMMIT)
-    return subprocess.run(["git", "-C", str(REPO), "show", f"{BASE_COMMIT}:{path}"],
+    repo, base = _now(repo, base)
+    _prefetch_base(repo, base)
+    return subprocess.run(["git", "-C", str(repo), "show", f"{base}:{path}"],
                           check=True, capture_output=True).stdout
 
 
-_BASE_TREES: dict = {}
-_BASE_READ_MAPS: dict = {}
-
-
-def base_module_tree(path: str) -> ast.Module:
+def base_module_tree(path: str, repo: Path | None = None, base: str | None = None) -> ast.Module:
     """A base module's tree: parsed once per process from its base source —
     or, when the file on disk is still byte for byte the base's (every
-    module until the first move), that file's tree, already parsed."""
-    if path not in _BASE_TREES:
-        source = base_source(path)
-        live = REPO / path
-        _BASE_TREES[path] = (_file_tree(live) if live.is_file()
-                             and live.read_bytes() == source else ast.parse(source))
-    return _BASE_TREES[path]
+    module until the first move), that file's tree, already parsed — for
+    the repo and the base that stand now (F-55 S2c-4: a test plants both).
+    :func:`_base_module_tree_of` holds it per repo, base and path."""
+    repo, base = _now(repo, base)
+    return _base_module_tree_of(repo, base, path)
 
 
-def base_module_read_map(path: str) -> tuple:
-    """:func:`_read_map` of a base module, once per process."""
-    if path not in _BASE_READ_MAPS:
-        _BASE_READ_MAPS[path] = _read_map(base_module_tree(path))
-    return _BASE_READ_MAPS[path]
+@functools.lru_cache(maxsize=None)
+def _base_module_tree_of(repo: Path, base: str, path: str) -> ast.Module:
+    source = base_source(path, repo, base)
+    live = repo / path
+    return (_file_tree(live) if live.is_file()
+            and live.read_bytes() == source else ast.parse(source))
+
+
+def base_module_read_map(path: str, repo: Path | None = None, base: str | None = None) -> tuple:
+    """:func:`_read_map` of a base module, once per process (F-55 S2c-4: per
+    repo, base and path — :func:`_base_module_read_map_of`)."""
+    repo, base = _now(repo, base)
+    return _base_module_read_map_of(repo, base, path)
+
+
+@functools.lru_cache(maxsize=None)
+def _base_module_read_map_of(repo: Path, base: str, path: str) -> tuple:
+    return _read_map(_base_module_tree_of(repo, base, path))
 
 
 def _is_partial_clone(repo: Path = REPO) -> bool:
@@ -2693,21 +2751,22 @@ def _module_level_defs(tree: ast.Module) -> dict:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
 
 
-def definitions_at_base() -> dict:
+def definitions_at_base(repo: Path | None = None, base: str | None = None) -> dict:
     """``module path -> {name: kind}`` for every factory module at the base,
     read from history."""
     out = {}
-    for path in _base_paths():
+    for path in _base_paths(repo, base):
         if path.startswith(FACTORY + "/") and path.endswith(".py"):
-            out[path] = _module_level_defs(ast.parse(base_source(path)))
+            out[path] = _module_level_defs(ast.parse(base_source(path, repo, base)))
     return out
 
 
-def definitions_now() -> dict:
+def definitions_now(repo: Path | None = None) -> dict:
     """``module path -> {name: kind}`` for every factory module as it sits."""
     out = {}
-    for path in sorted((REPO / FACTORY).rglob("*.py")):
-        out[path.relative_to(REPO).as_posix()] = _module_level_defs(_file_tree(path))
+    repo = REPO if repo is None else repo
+    for path in sorted((repo / FACTORY).rglob("*.py")):
+        out[path.relative_to(repo).as_posix()] = _module_level_defs(_file_tree(path))
     return out
 
 
@@ -2758,8 +2817,8 @@ def moved() -> dict:
 
 @functools.lru_cache(maxsize=4)
 def _moved_of(repo: Path, base: str, split: tuple) -> dict:
-    born = definitions_at_base().get(ORCHESTRATOR, {})
-    now = definitions_now()
+    born = definitions_at_base(repo, base).get(ORCHESTRATOR, {})
+    now = definitions_now(repo)
     split = set(split)
     homes = {}
     for name, kind in born.items():
@@ -2776,21 +2835,23 @@ def reader_moved() -> dict:
     has — a test plants that name (F-55 S2c-3, the sixth failure of the
     un-planted baseline: a cache here outlived the plant)."""
     table = tuple(sorted(RENAMED_READERS.items()))
-    return {**moved(), **_renamed_homes(table, tuple(sorted(split_modules())))}
+    return {**moved(), **_renamed_homes(REPO, table, tuple(sorted(split_modules())))}
 
 
 @functools.lru_cache(maxsize=1)
-def _renamed_homes(table: tuple, split: tuple) -> dict:
+def _renamed_homes(repo: Path, table: tuple, split: tuple) -> dict:
     """The base names a move RENAMED, and where each stands now —
     ``RENAMED_READERS``, the table the seam guard's reach check reads (one
     source, not a copy). An entry's home is where the name it carries now is
     made, when that is a module of the split other than the orchestrator; the
     entry shim that keeps the base name there is not, as far as the readers
     are concerned, where its code lives. (F-55 S2c-3: the slice whose rename
-    made the table.) The cache is keyed on the table AND on the split — the
-    two things a test plants (``RENAMED_READERS``; ``split_dotted`` and
-    ``split_paths``): a planted one misses it by construction."""
-    now = definitions_now()
+    made the table.) The cache is keyed on the repo, the table AND on the
+    split (F-55 S2c-4): the repo, because the split is a list of paths that two
+    repos can share; the table and the split, the two things a test plants
+    (``RENAMED_READERS``; the pipeline directory). A planted one misses the
+    cache by construction."""
+    now = definitions_now(repo)
     split = set(split)
     homes: dict = {}
     for base, new in table:
@@ -2826,8 +2887,8 @@ def moved_bindings() -> dict:
 
 @functools.lru_cache(maxsize=4)
 def _moved_bindings_of(repo: Path, base: str, split: tuple) -> dict:
-    born = _own_bindings(ast.parse(base_source(ORCHESTRATOR)))
-    now = {path: _own_bindings(_file_tree(REPO / path)) for path in split}
+    born = _own_bindings(ast.parse(base_source(ORCHESTRATOR, repo, base)))
+    now = {path: _own_bindings(_file_tree(repo / path)) for path in split}
     homes = {}
     for name in sorted(born):
         kept = sorted(path for path, names in now.items() if name in names)
@@ -3042,9 +3103,12 @@ def historical_violations() -> list:
     return problems
 
 
-def _base_paths() -> list:
-    listed = subprocess.run(["git", "-C", str(REPO), "ls-tree", "-r", "--name-only",
-                             BASE_COMMIT], check=True, capture_output=True, text=True).stdout
+def _base_paths(repo: Path | None = None, base: str | None = None) -> list:
+    """Every path at the base — of ``repo`` at ``base``; the globals unless a
+    cached reader, which is keyed on the two, passes its own (F-55 S2c-4)."""
+    repo, base = _now(repo, base)
+    listed = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only",
+                             base], check=True, capture_output=True, text=True).stdout
     return listed.split("\n")
 
 
@@ -3363,6 +3427,20 @@ SOURCE_READERS: dict = {
     # … and the one that holds the caches to what a test plants names the orchestrator's.
     "tests/test_f55.py::test_a_cached_read_follows_what_a_test_plants": Reader(
         reads=("factory/orchestrator.py",)),
+    # F-55 S2c-4: the test that holds the base caches to a plant names the orchestrator's;
+    # the one that holds the renamed readers' homes to it names reviewrun's.
+    "tests/test_f55.py::test_the_base_caches_follow_what_a_test_plants": Reader(
+        reads=("factory/orchestrator.py",)),
+    "tests/test_f55.py::test_the_renamed_homes_follow_the_repo_a_test_plants": Reader(
+        reads=("factory/orchestrator.py", "factory/pipeline/__init__.py",
+               "factory/pipeline/reviewrun.py")),
+    # … and the pin for the read-through map's key names the orchestrator's.
+    "tests/test_f55.py::test_the_read_through_map_follows_the_repo_and_not_the_base": Reader(
+        reads=("factory/orchestrator.py",)),
+    # … and the one that holds every keyed cache to its arguments names three of their sources.
+    "tests/test_f55.py::test_the_keyed_caches_read_the_arguments_they_are_keyed_on": Reader(
+        reads=("factory/orchestrator.py", "factory/pipeline/__init__.py",
+               "factory/pipeline/reviewrun.py")),
     "tests/_support/f55.py::<module>": Reader(),  # the path constant
     "tests/_support/f55.py::named_move_violations": Reader(),  # the package's path, as a prefix
     "tests/test_f28.py::<module>": Reader(),  # JUDGE_MODULES: a protected-path list
