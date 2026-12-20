@@ -5410,7 +5410,8 @@ def test_ac_3():
 
 
 def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=None,
-                  before_first_clone=None, head_then=None, runner=None):
+                  before_first_clone=None, head_then=None, runner=None,
+                  before_entry=None):
     """The owner's accept round on a task that ended ``needs_human`` on a new
     dependency (F-72's escalation), its two gates replaced by what is given: a
     report, or a callable. ``note`` is filled as the round goes, so a test
@@ -5421,9 +5422,13 @@ def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=Non
     (``entry_title``); the report files before the round (``stored``), and
     their folder (``reports_dir``). ``head_then`` is the PR head read at the
     release when it differs from the accepted one; ``runner``, when given,
-    is the round's own scripted runner (``note["seats"]``). Returns the
-    ``ApprovalError`` the round stopped with and the report it stored beside
-    it; ``(None, None)`` when it released."""
+    is the round's own scripted runner (``note["seats"]``); ``before_entry``,
+    when given, is called with the queue and the fixture just before the
+    owner's entry point, and leaves what the round's own checks then read.
+    The fixture is ``note["env"]``, the queue ``note["queue"]`` and the gh
+    seams ``note["gh"]`` (its ``ready_calls``). Returns the ``ApprovalError``
+    the round stopped with and the report it stored beside it; ``(None,
+    None)`` when it released."""
     import json
     import re
 
@@ -5448,14 +5453,18 @@ def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=Non
                                          "pyproject.toml": f126.PYPROJECT_WITH_DEP}]))
     assert result.outcome == "needs_human" and result.escalation == "new_dependency"
     queue = queue or TaskQueue(env.queue_path)
+    if before_entry is not None:
+        before_entry(queue, env)
     made, pushes = [], []
     reports_dir = env.root / "reports" / "fixture" / "T-1"
     note.update(
         made=made, pushes=pushes, gate_tasks={},
         head=env.remote_branch_sha(env.task()["links"]["branch"]),
         entry_title=queue.get("T-1")["title"], reports_dir=reports_dir,
+        env=env, queue=queue,
         stored=sorted(path.name for path in reports_dir.glob("*")))
     gh = GhSeams([note["head"], head_then] if head_then else [note["head"]])
+    note["gh"] = gh
     real_create, real_push = acceptrecovery.create_run, acceptrecovery.push_branch
 
     def create_run(*args, **kwargs):
@@ -5535,7 +5544,13 @@ def _ran(tmp_path, monkeypatch, **given):
 
 
 def _stamped(report):
-    """The would-refuse records a stored report holds: (rule, attempt, head)."""
+    """The would-refuse records a stored report holds: (rule, attempt, head).
+    A round that ran L0 stamped one, and the report writer keeps the key only
+    when there is something to store — so a report without the key lost the
+    records. Every caller asserts the one record; none expects an empty list."""
+    assert "would_refuse" in report, (
+        "the stored report holds no would-refuse records, though L0 stamped one: "
+        f"the round did not store them (the report's keys: {sorted(report)})")
     return [(entry["rule"], entry["attempt"], entry["head_sha"])
             for entry in report["would_refuse"]]
 
@@ -5546,6 +5561,7 @@ def test_a_failing_l0_stops_the_accept_round_and_leaves_no_clone(tmp_path, monke
     round is left; nothing was pushed; the task stays ``needs_human``."""
     ran = _ran(tmp_path, monkeypatch, l0=_l0("fail"), l1=_l1())
     assert "the accepted re-run FAILED on the PR head" in ran["text"], ran["text"]
+    assert ran["report"] is not None, "the round stored no report: " + ran["text"]
     assert (ran["report"]["L0"] or {}).get("verdict") == "fail", ran["report"]
     assert ran["report"]["L1"] is None and ran["report"]["L2"] is None, ran["report"]
     assert _stamped(ran["report"]) == [(RECORD["rule"], 0, ran["head"])], ran["report"]
@@ -5562,6 +5578,7 @@ def test_a_failing_l1_keeps_what_l0_stamped_and_leaves_no_clone(tmp_path, monkey
     seat of the review ran; no clone is left; nothing was pushed."""
     ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1("fail"))
     assert "the accepted re-run FAILED L1 on the PR head" in ran["text"], ran["text"]
+    assert ran["report"] is not None, "the round stored no report: " + ran["text"]
     assert (ran["report"]["L0"] or {}).get("verdict") == "pass", ran["report"]
     assert (ran["report"]["L1"] or {}).get("verdict") == "fail", ran["report"]
     assert ran["report"]["L2"] is None, ran["report"]
@@ -5578,6 +5595,7 @@ def test_a_refused_review_stops_the_accept_round_and_pushes_nothing(tmp_path, mo
     pushed and the task stays ``needs_human``."""
     ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(), review=_refused())
     assert "the accepted re-run's review FAILED on the PR head" in ran["text"], ran["text"]
+    assert ran["report"] is not None, "the round stored no report: " + ran["text"]
     assert (ran["report"]["L2"] or {}).get("verdict") == "fail", ran["report"]
     assert _stamped(ran["report"]) == [(RECORD["rule"], 0, ran["head"])], ran["report"]
     assert "reviewer" in ran["seats"].seats(), ran["seats"].seats()
@@ -5698,6 +5716,7 @@ def test_a_quota_record_from_a_seat_s_repair_ends_the_round_with_no_re_run(tmp_p
                runner=_quota_runner(calls, resumable=True))
     assert calls == [False, False, True], calls           # two seats and one repair: no re-run
     assert "the accepted re-run's review FAILED on the PR head" in ran["text"], ran["text"]
+    assert ran["report"] is not None, "the round stored no report: " + ran["text"]
     assert (ran["report"]["L2"] or {}).get("verdict") != "pass", ran["report"]
     assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"], ran["status"])
 
@@ -5712,6 +5731,7 @@ def test_a_quota_record_from_a_seat_s_re_run_stops_the_fan_out(tmp_path, monkeyp
                runner=_quota_runner(calls, resumable=False))
     assert calls == [False, False, False], calls         # two seats, one re-run: no second re-run
     assert "the accepted re-run's review FAILED on the PR head" in ran["text"], ran["text"]
+    assert ran["report"] is not None, "the round stored no report: " + ran["text"]
     assert (ran["report"]["L2"] or {}).get("verdict") != "pass", ran["report"]
     assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"], ran["status"])
 
@@ -5751,3 +5771,304 @@ def test_a_repaired_verifier_vote_is_taken_on_the_accept_path(tmp_path):
     assert vote.error is None, vote.error
     assert [f.id for f in vote.kept] == ["U-1"] and not vote.dropped, (vote.kept, vote.dropped)
     assert outcome is None
+
+
+# --------------------------------------------------------------------------
+# AC-5 — what the accept round checks before it acts (F-55 S2d-1a)
+# --------------------------------------------------------------------------
+#
+# A review of slice B planted a fault in each of three checks of the accept
+# round and nothing caught it: a contract the owner never approved, a profile
+# changed after its approval, and a report that does not say which tree it
+# judged. Each is read here through the owner's own entry point, on the
+# fixture the split's tests use.
+
+
+def _tree_of(repo, ref: str) -> str:
+    """The tree a ref points at, read from a repository of the fixture."""
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", ref + "^{tree}"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _ledger(env, project: str = "fixture"):
+    """The fixture project's approval ledger, as the accept path opens it."""
+    from factory.approvals import ApprovalLedger
+
+    return ApprovalLedger.for_project(env.root, project)
+
+
+def _no_waiver(env, queue, head: str) -> bool:
+    """Whether no escalation waiver is on record for the task's contract as the queue holds it."""
+    from factory.contract import contract_hash
+
+    return not _ledger(env).has_escalation_waiver(
+        "T-1", "new_dependency", head, contract_hash_value=contract_hash(queue.get("T-1")))
+
+
+def test_the_accept_round_refuses_a_contract_without_owner_approval(tmp_path, monkeypatch):
+    """The accept runs gates, which is acting on the task: it needs the
+    owner's approval of the contract as it stands. The task's title was
+    edited after its approval, so its current contract has none — the round
+    refuses and names the missing approval; it records no waiver, makes no
+    clone, starts no session, pushes and marks nothing, and the task stays
+    ``needs_human``."""
+    from factory.contract import contract_hash
+
+    sessions, seen = [], {}
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        """A seat that answers a passing verdict and remembers that it ran."""
+        from _support.f72 import _verdict
+
+        sessions.append(seat)
+        return _seat_record(seat, _verdict())
+
+    def edited(queue, env):
+        """The owner's approval covers the contract as it was; the task is edited after it."""
+        seen["approved_before"] = _ledger(env).has_contract(
+            "T-1", contract_hash(queue.get("T-1")))
+        queue.save()                                   # the queue's records are replaced by copies
+        queue.get("T-1")["title"] += " (edited after the approval)"
+        seen["approved_after"] = _ledger(env).has_contract(
+            "T-1", contract_hash(queue.get("T-1")))
+
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(), runner=runner,
+               before_entry=edited)
+    assert seen == {"approved_before": True, "approved_after": False}, seen
+    chash = contract_hash(ran["queue"].get("T-1"))
+    assert ran["error"] is not None, "the accept round ran on a contract the owner never approved"
+    assert "has no owner approval" in ran["text"] and chash[:12] in ran["text"], ran["text"]
+    assert _no_waiver(ran["env"], ran["queue"], ran["head"])
+    assert ran["made"] == [] and ran["pushes"] == [] and ran["gh"].ready_calls == [], (
+        len(ran["made"]), ran["pushes"], ran["gh"].ready_calls)
+    assert sessions == []
+    assert ran["status"] == "needs_human", ran["status"]
+
+
+def test_the_accept_round_refuses_a_profile_changed_after_its_approval(tmp_path, monkeypatch):
+    """The profile is approved as it stood. Changed after that, no session
+    and no gate may run under it: the accept round refuses before anything is
+    made, as it does for a missing contract approval — no waiver, no clone,
+    no session, no push, no ready mark — and the task stays ``needs_human``."""
+    from factory.approvals import ApprovalLedgerError, changed_groups
+    from factory.contract import load_profile
+
+    sessions, seen, note = [], {}, {}
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        """A seat that answers a passing verdict and remembers that it ran."""
+        from _support.f72 import _verdict
+
+        sessions.append(seat)
+        return _seat_record(seat, _verdict())
+
+    def changed(queue, env):
+        """One security group of the profile is widened after the owner approved it."""
+        path = Path(queue.path).parent / "project.yaml"
+        profile = yaml.safe_load(path.read_text())
+        profile["docs_allowlist"] = ["docs.example.com"]
+        path.write_text(yaml.safe_dump(profile))
+        seen["changed"] = changed_groups(load_profile(path), _ledger(env).latest_profile_approval())
+
+    refused = []
+    try:
+        _accept_round(tmp_path, monkeypatch, note, l0=_l0("pass"), l1=_l1(), runner=runner,
+                      before_entry=changed)
+    except ApprovalLedgerError as stopped:
+        refused.append(str(stopped))
+    assert seen.get("changed") == ["docs_allowlist"], seen
+    assert refused, "the accept round ran under a profile changed after its approval"
+    assert "the profile changed since its owner approval" in refused[0], refused[0]
+    assert "changed: docs_allowlist" in refused[0], refused[0]
+    assert _no_waiver(note["env"], note["queue"], note["head"])
+    assert note["made"] == [] and note["pushes"] == [] and note["gh"].ready_calls == [], (
+        len(note["made"]), note["pushes"], note["gh"].ready_calls)
+    assert sessions == []
+    assert note["status"] == "needs_human", note["status"]
+
+
+def test_a_failed_accept_round_s_report_names_the_tree_it_judged(tmp_path, monkeypatch):
+    """The report a failed accept round stores says which tree it judged: the
+    PR head's tree — the object L0 and L1 checked out and the review diffed —
+    never the tree of whatever the clone's HEAD holds, which is the default
+    branch's."""
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("fail"), l1=_l1())
+    remote = ran["env"].remote
+    head_tree = _tree_of(remote, ran["head"])
+    default_tree = _tree_of(remote, "refs/heads/" + ran["env"].profile["repo"]["default_branch"])
+    assert head_tree != default_tree, "the PR head must change the tree for this reading to tell"
+    assert ran["report"] is not None, "the round stored no report: " + ran["text"]
+    assert ran["report"]["judged_tree"] == head_tree, ran["report"]["judged_tree"]
+
+
+# --------------------------------------------------------------------------
+# AC-5 — the sweep's trace sink scrubs the stack's tokens (F-55 S2d-1a)
+# --------------------------------------------------------------------------
+#
+# Two rows on `_sweep_trace_sink` itself (the reviewer's B5): it resolves
+# no secrets, or hands its writer none. The sink's scrub was unasserted
+# before. The test stands in this file because the AC-6 guard refuses a
+# test added anywhere else.
+
+
+def test_r5_sweep_sink_scrubs_the_stack_s_token_from_an_escapee_event(tmp_path: Path, monkeypatch):
+    """An escapee's event carries the stack's tokens in one
+    of its fields. The trace the sink writes holds the event's other text
+    and none of the tokens — the writer is built with the tokens the run
+    would hold (:func:`factory.provider.run_secrets`, resolved under the
+    config) as its extra secrets. The tokens are plain words here, not
+    shaped like credentials: one of credential shape would be removed by
+    shape alone, and this reading would pass with no extra secret handed
+    over. A None config on the sink still refuses."""
+    from factory.config import FactoryConfig
+    from factory.pipeline.runsupport import _sweep_trace_sink
+    from factory.provider import ProviderError, run_secrets
+
+    monkeypatch.setattr(
+        "factory.provider._keychain_token",
+        lambda service: {"factory-zai": "TOKEN-zai",
+                         "factory-anthropic": "TOKEN-anth"}.get(service))
+    profile = {"name": "p", "providers_allowed": ["anthropic"],
+               "model_stack": "standard-plus"}
+    cfg = FactoryConfig()
+    tokens = [secret for secret in run_secrets(profile, config=cfg) if secret]
+    assert tokens, "the stack's run holds tokens (the fixture's keychain answers)"
+    other = "the model printed a key in its output"
+    sink = _sweep_trace_sink(tmp_path, "p", "r1", "T-1", profile=profile, config=cfg)
+    sink({"type": "sandbox_escapee", "label": "x",
+          "detail": other + ": " + " ".join(tokens)})
+    traces = list((tmp_path / "trace" / "p").rglob("*.jsonl"))
+    assert traces, "the sink built a trace writer"
+    written = traces[0].read_text()
+    assert other in written and "sandbox_escapee" in written, written
+    assert not [token for token in tokens if token in written], (
+        "the stack's token is in the escapee's trace: " + written[:300])
+    refused = []
+    try:
+        _sweep_trace_sink(tmp_path, "p", "r2", "T-1", profile=None, config=None)
+    except ProviderError as exc:
+        refused.append(str(exc))
+    assert refused and "missed call site" in refused[0], refused
+
+
+# --------------------------------------------------------------------------
+# AC-5 — the tree a parked round's report says it judged (F-55 S2d-1a)
+# --------------------------------------------------------------------------
+#
+# A round parked for the owner — L0's escalation, an arbiter that could
+# not settle the review, an arbiter that ruled the contract at fault —
+# stores its report, and the report says which tree it judged: the head
+# the round committed and the gates checked out. Not the base's tree,
+# and not wherever the work clone's HEAD points when the report is
+# stored. The arbiter's session runs in that clone after the gates, and
+# on every fixture the clone's HEAD IS the judged head there — so the
+# two arbiter tests stand a commit in the clone before the park. The
+# stand-in separates the clone's HEAD from the judged head, and only
+# then can a test tell the two readings apart. In production no arbiter
+# can make that commit: it is a guard seat (GUARD_SEATS, session.py) —
+# read-only, under a workspace guard on branch, HEAD and refs, writing
+# only its scratch and record dirs.
+
+
+def _parked_report(env):
+    """The last attempt's stored report and that attempt's record."""
+    attempt = env.task()["attempts"][-1]
+    assert attempt.get("validator_report"), attempt
+    return json.loads(Path(attempt["validator_report"]).read_text()), attempt
+
+
+def _pushed_tree(env) -> str:
+    """The tree of the run's branch at the remote — which must differ
+    from the default branch's tree, or this reading would not tell."""
+    branch = env.task()["links"]["branch"]
+    pushed_tree = _tree_of(env.remote, env.remote_branch_sha(branch))
+    default_tree = _tree_of(
+        env.remote, "refs/heads/" + env.profile["repo"]["default_branch"])
+    assert pushed_tree != default_tree, "the head must change the tree for this reading to tell"
+    return pushed_tree
+
+
+class _ArbiterCommits:
+    """The seats, with a stand-in on the arbiter's turn: a commit of a
+    note in the work clone before the seat answers, so the clone's HEAD
+    points past the head the review judged. The two are the same on
+    every fixture the suite had; the commit is what makes a test able
+    to tell "the judged head" from "the clone's HEAD". A real arbiter
+    cannot write there — a guard seat: read-only, a workspace guard on
+    branch, HEAD and refs. ``judged`` is the judged head's tree, read
+    at the seat's entry; ``moved`` whether the commit changed the
+    clone's HEAD tree."""
+
+    def __init__(self, seats):
+        self.seats = seats
+        self.judged = None
+        self.moved = False
+
+    def __call__(self, seat, prompt, run_dir, profile, **kwargs):
+        if seat == "arbiter":
+            self.judged = _tree_of(run_dir, "HEAD")
+            (Path(run_dir) / "ARBITER-NOTES.md").write_text("working notes\n")
+            subprocess.run(["git", "-C", str(run_dir), "add", "ARBITER-NOTES.md"], check=True)
+            subprocess.run(["git", "-C", str(run_dir), "-c", "user.name=arbiter",
+                            "-c", "user.email=arbiter@example.com",
+                            "commit", "-q", "--no-verify", "-m", "arbiter notes"], check=True)
+            self.moved = _tree_of(run_dir, "HEAD") != self.judged
+        return self.seats(seat, prompt, run_dir, profile, **kwargs)
+
+
+def test_an_l0_escalation_s_report_names_the_tree_it_judged(tmp_path):
+    """L0 escalates at once — the implementation adds a dependency: the
+    round is parked ``needs_human`` and its report is stored for the
+    owner to judge from. The report names the tree L0 judged: the tree
+    pushed with the escalation."""
+    from _support import f126
+    from _support.f72 import Env72, Seats
+
+    env = Env72(tmp_path / "l0-escalation", tasks=[f126.dependency_task()])
+    result = env.run(Seats(impl_files=[{"impl.py": f126.IMPL_TRIP,
+                                         "pyproject.toml": f126.PYPROJECT_WITH_DEP}]))
+    assert result.outcome == "needs_human" and result.escalation == "new_dependency", result
+    report, _attempt = _parked_report(env)
+    assert "new_dependency" in report["L0"]["escalations"], report["L0"]
+    assert report["judged_tree"] == _pushed_tree(env), report["judged_tree"]
+
+
+def test_an_arbiter_error_park_s_report_names_the_tree_it_judged(tmp_path):
+    """The review does not converge and the arbiter's session fails: the
+    round is parked ``review_not_converging`` with its report stored.
+    A stand-in commit moved the work clone's HEAD past the judged head
+    before the park — the report still names the tree the review judged,
+    not the clone's later HEAD."""
+    from _support.f72 import Env72, Seats, _finding, _verdict
+
+    failing = _verdict(_finding())
+    env = Env72(tmp_path / "arbiter-error")
+    runner = _ArbiterCommits(Seats(impl_files=[{}], reviews=(failing, failing),
+                                   arbiter=Seats.SeatError("session died")))
+    result = env.run(runner)
+    assert result.outcome == "needs_human" and result.escalation == "review_not_converging", result
+    report, attempt = _parked_report(env)
+    assert "could not settle it" in (attempt.get("note") or ""), attempt.get("note")
+    assert runner.judged and runner.moved, "the arbiter's commit did not move the work clone's HEAD"
+    assert report["judged_tree"] == runner.judged, (report["judged_tree"], runner.judged)
+
+
+def test_an_arbiter_contract_park_s_report_names_the_tree_it_judged(tmp_path):
+    """The arbiter rules the contract at fault: the round is parked
+    ``review_not_converging`` with its report stored. A stand-in commit
+    moved the work clone's HEAD past the judged head before the park —
+    the report still names the tree the review judged, not the clone's
+    later HEAD."""
+    from _support.f72 import Env72, Seats, _finding, _verdict
+
+    failing = _verdict(_finding())
+    env = Env72(tmp_path / "arbiter-contract")
+    runner = _ArbiterCommits(Seats(
+        impl_files=[{}], reviews=(failing, failing),
+        arbiter={"ruling": "contract", "reason": "criterion is self-contradictory"}))
+    result = env.run(runner)
+    assert result.outcome == "needs_human" and result.escalation == "review_not_converging", result
+    report, attempt = _parked_report(env)
+    assert "ruled the contract at fault" in (attempt.get("note") or ""), attempt.get("note")
+    assert runner.judged and runner.moved, "the arbiter's commit did not move the work clone's HEAD"
+    assert report["judged_tree"] == runner.judged, (report["judged_tree"], runner.judged)
