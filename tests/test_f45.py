@@ -24,6 +24,7 @@ repo's stale run.lock content is cleared" to AC-7; ``.factory/tasks.json``
 and is NOT cleared by this suite or by the fix.
 """
 
+import ast
 import contextlib
 import fcntl
 import json
@@ -351,6 +352,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         return run
 
     monkeypatch.setattr(orch, "create_run", frozen_create_run)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", frozen_create_run)
+
 
     box: dict = {}
 
@@ -408,16 +411,29 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # inside the same begin_run lease _run_task itself runs under
     # (verified by reading: _run_task is called at the begin_run body,
     # and both sites sit in its round loop).
-    assert src.count("create_run(") == 8, (
+    # F-55 S2d, slice B: the accept round moved to factory/pipeline/acceptrecovery.py —
+    # its two clones are counted there, under the same total.
+    accept = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()
+    assert src.count("create_run(") + accept.count("create_run(") == 8, (
         "create_run gained or lost a call site: every writer under runs/ "
         "must hold the run lease (sweep under idle_lease, _run_task under "
         "begin_run, the F-72 accept round under idle_lease)"
     )
-    assert "idle_lease" in src[
-        src.index("def recover_accept_round("):src.index("def _recover_accept_leased(")
-    ], (
-        "the F-72 accept round must hold the run lease around its run dirs"
-    )
+    # F-55 S2d, slice B (the reviewer, ≈11:58): the lease is read from the AST, not from the text —
+    # the word stood in a comment, and a comment satisfied the old pin. Exactly one call
+    # of the leased body, inside the round's one `with`, whose context expression is the call
+    # queue.idle_lease().
+    round_def = next(node for node in ast.parse(accept).body
+                     if isinstance(node, ast.FunctionDef) and node.name == "recover_accept_round")
+    leased = [node for node in ast.walk(round_def) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Name) and node.func.id == "_recover_accept_leased"]
+    assert len(leased) == 1, [node.lineno for node in leased]
+    withs = [node for node in ast.walk(round_def) if isinstance(node, ast.With)]
+    assert len(withs) == 1, [node.lineno for node in withs]
+    assert ast.unparse(withs[0].items[0].context_expr) == "queue.idle_lease()", (
+        "the F-72 accept round must take the run lease, not another lock")
+    assert any(leased[0] is inner for stmt in withs[0].body for inner in ast.walk(stmt)), (
+        "the F-72 accept round must hold the run lease around its run dirs")
     assert "idle_lease" in (REPO_ROOT / "factory" / "importer.py").read_text()
 
 
@@ -650,6 +666,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         return real_remote_call(cmd, **kwargs)
 
     monkeypatch.setattr(orch, "remote_call", remote_call_spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.remote_call", remote_call_spy)
+
     fetched = orch._fetch_sha(repo, str(remote), "main")
     assert _git(remote, "rev-parse", "refs/heads/main") == fetched
     monkeypatch.undo()

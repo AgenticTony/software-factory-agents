@@ -103,3 +103,23 @@ def gate_layer_names(builtin_runs: "Sequence[Callable]") -> "list[str]":
             validation (:func:`_validated_gate_layers`).
     """
     return [layer.name for layer in _validated_gate_layers(builtin_runs)]
+
+
+def _unrun_layer_refusal(path_name: str) -> "str | None":
+    """F-54 review round 1 (A-1): the note that refuses a gate-runner
+    path which runs the built-ins directly — the stale-base
+    re-validation and the owner's accept round — while any layer beyond
+    the built-in L0/L1/L2 is registered. They hold no ``_RunState`` to
+    thread a layer through, and silently skipping one is exactly the
+    decorative seam this WO exists to close: a PR re-validated on a
+    moved base, or accepted through ``factory recover --accept``,
+    would publish without the registered layer ever running. None when
+    only the built-ins are registered (today, always); F-14/F-15 lift
+    the refusal by teaching their paths when they register."""
+    unbuilt = [layer.name for layer in GATE_LAYERS
+               if layer.name not in ("L0", "L1", "L2")]
+    if not unbuilt:
+        return None
+    return ("registered gate layer " + ", ".join(unbuilt)
+            + " is not run on the " + path_name
+            + " — run the task through a normal round")

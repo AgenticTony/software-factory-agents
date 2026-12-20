@@ -1252,13 +1252,19 @@ def _bound_through(world: "_World", dotted: str, value: ast.expr, at: ast.AST,
 def _handed_clock(world: "_World", carriers: dict, built: frozenset, dotted: str,
                  value: ast.expr, at: ast.AST) -> frozenset | None:
     """The factory modules whose ``time`` the clock ``value`` hands a function
-    read through — the three verified shapes of the clock's next hop — or
-    None for anything else.
+    read through — the verified shapes of the clock's next hop — or None for
+    anything else.
 
     (a) ``ctx.monotonic``: the caller's FIRST parameter is the context.
     (b) a lambda, or a function the module defines, whose whole body is
         ``time.monotonic()``, read through a module that builds the context
         (:func:`_through_time`).
+    (b′) F-55 S2d, slice B: the same shape read through the CALLING module's
+        own ``time``, when the caller is no context builder — credited to that
+        module alone. The accept round's fan-out, moved to acceptrecovery, hands
+        such a clock: the fan-out then reads two modules' ``time``, by the call
+        it is called from, and the reach check asks a seam group for every
+        module that hands it the clock (:func:`_partial_seam`).
     (c) the caller's own ``clock`` parameter, the caller being a carrier
     already (verified the same way).
     """
@@ -1271,6 +1277,12 @@ def _handed_clock(world: "_World", carriers: dict, built: frozenset, dotted: str
         through = _through_time(world, dotted, bodies[0], built)
         if through:
             return through
+        # F-55 S2d, slice B: the calling module's own ``time``, by the same strict
+        # shape (nothing but ``time.monotonic()``, through a ``time`` the module
+        # imports and never rebinds) — asked with that module alone in ``built``.
+        own_time = _through_time(world, dotted, bodies[0], frozenset([dotted]))
+        if own_time:
+            return own_time
     own = caller is not None and any(a.arg == _CLOCK_HOP for a in _parameters(caller))
     if isinstance(value, ast.Name) and value.id == _CLOCK_HOP and own:
         return carriers.get(caller.name)
@@ -1349,7 +1361,10 @@ def _context_clock(world: "_World") -> tuple:
       function must be defined at the top level of exactly one factory module —
       a name two modules share is not guessed at. Resolved to a fixed point
       in at most ``_CLOCK_DEPTH`` passes: a chain of callers that never
-      grounds (a cycle) credits nothing.
+      grounds (a cycle) credits nothing. The modules a carrier reads are every
+      module whose clock a call of it hands, one call's among them (F-55 S2d,
+      slice B: shape (b′) of :func:`_handed_clock`); the reach check holds a
+      seam group to all of them (:func:`_partial_seam`).
 
     Nothing else on the context is followed. This is the reach check's one
     way through a callable carried on a parameter. It retires with the check
@@ -1653,6 +1668,14 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
     reaches it, and only while the builder is verified statically
     (:func:`_context_clock`). It is the one callable carried on a parameter
     the check follows.
+
+    A clock seam group must cover EVERY module that hands the clock (F-55
+    S2d, slice B). The clock comes from the builder's context and — when a
+    caller that is no builder hands its own module's clock, shape (b′) of
+    :func:`_handed_clock` — from that module too. A seam on one of them alone
+    leaves the seam partial, naming the module that is missing: one module's
+    seam must never be held to reach a function that another call reads
+    another module's ``time`` through.
     """
     need: dict = {}  # function -> the base module it read the name in
     for module in sorted(modules):
@@ -1688,6 +1711,21 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
             seams = " and ".join(f"`{m}.{name}`" for m in sorted(modules))
             return (f"partial: the seams on {seams} together no longer reach "
                     f"{where}:{function} — it read `{name}` through {home} at the base")
+        # F-55 S2d, slice B: a clock reaches the function through EVERY module whose
+        # clock a call of it hands — the builder's, and (shape (b′) of _handed_clock)
+        # a caller's own. The seams must cover each of them: one module's seam alone
+        # would be held to reach a function that another call reads another module's
+        # `time` through. The missing module is named; the older refusals above keep
+        # their text.
+        handing = (clock.get(function, frozenset())
+                   | clock.get(RENAMED_READERS.get(function, ""), frozenset()))
+        missing = sorted(handing - modules)
+        if missing:
+            gaps = " and ".join(f"`{m}.{name}`" for m in missing)
+            seams = " and ".join(f"`{m}.{name}`" for m in sorted(modules))
+            return (f"partial: the seams on {seams} do not cover every module whose "
+                    f"clock a call of {function} hands — {gaps} is missing — it read "
+                    f"`{name}` through {home} at the base")
     return None
 
 
@@ -1886,7 +1924,7 @@ def _count_entries(monkeypatch, entered: dict) -> None:
     there.
     """
     import factory.orchestrator as orch
-    from factory.pipeline import accounting, reviewrun
+    from factory.pipeline import acceptrecovery, accounting, reviewrun
 
     def counted(key: str, real):
         def wrapper(*args, **kwargs):
@@ -1896,16 +1934,16 @@ def _count_entries(monkeypatch, entered: dict) -> None:
         return wrapper
 
     monkeypatch.setattr(orch, "run_once", counted("run_once", orch.run_once))
-    # F-55 S2c-3: the round's and the final review's verifier fan-out moved to reviewrun
-    # and reads the fan-out through ITS binding; the accept recovery still reads the
-    # orchestrator's. One count, on both.
+    # F-55 S2c-3: the round's and the final review's verifier fan-out moved to reviewrun;
+    # S2d, slice B: the accept round moved to acceptrecovery. Each reads the fan-out
+    # through ITS binding. One count, on both.
     fanout_count = counted("run_verifier_fanout", reviewrun.run_verifier_fanout)
     monkeypatch.setattr(reviewrun, "run_verifier_fanout", fanout_count)
-    monkeypatch.setattr(orch, "run_verifier_fanout", fanout_count)
+    monkeypatch.setattr(acceptrecovery, "run_verifier_fanout", fanout_count)
     monkeypatch.setattr(orch, "_sweep_stale_prs",
                         counted("_sweep_stale_prs", orch._sweep_stale_prs))
-    monkeypatch.setattr(orch, "_recover_accept_leased",
-                        counted("_recover_accept_leased", orch._recover_accept_leased))
+    monkeypatch.setattr(acceptrecovery, "_recover_accept_leased",
+                        counted("_recover_accept_leased", acceptrecovery._recover_accept_leased))
     monkeypatch.setattr(orch, "revalidate_pr_base",
                         counted("revalidate_pr_base", orch.revalidate_pr_base))
     monkeypatch.setattr(orch, "_record_publish_followup",
@@ -3471,26 +3509,34 @@ SOURCE_READERS: dict = {
     "tests/test_f43.py::test_review3": Reader(  # the run-secrets line under the lease
         reads=(ORCHESTRATOR,), about=("_run_task",)),
     "tests/test_f100.py::test_every_seat_call_passes_the_registry_config": Reader(
-        # F-55 S2c-3: the round's and the final review's seat calls moved to reviewrun.
-        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
+        # F-55 S2c-3: the round's and the final review's seat calls moved to reviewrun; S2d,
+        # slice B: the accept round's to acceptrecovery.
+        reads=("factory/pipeline/reviewrun.py", "factory/pipeline/acceptrecovery.py"),
 
         about=("_recover_accept_leased", "_review_final", "_review_round"),
         # F-55 S2c-3: the registry follows the two renamed entries — their property's
         # mutant is recorded at the home they moved to.
         mutants=("f100-review-seat-call-without-config",)),
     "tests/test_f100.py::test_r2_the_fanout_repair_carries_role_and_config": Reader(
-        reads=(ORCHESTRATOR,), about=("_recover_accept_leased",)),
+        # F-55 S2d, slice B: the accept round moved to acceptrecovery.
+        reads=("factory/pipeline/acceptrecovery.py",), about=("_recover_accept_leased",),
+        mutants=("f100-r2-accept-repair-role-dropped",)),
     "tests/test_f100.py::test_r5_run_secrets_refuses_none_config": Reader(
-        reads=(ORCHESTRATOR,), about=("_recover_accept_leased", "_revalidate_gate_pass")),
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
+        about=("_recover_accept_leased", "_revalidate_gate_pass"),
+        mutants=("f100-r5-accept-sink-loses-the-config",)),
     "tests/test_f121.py::test_every_push_names_the_range_it_publishes": Reader(
-        reads=(ORCHESTRATOR,),
-        about=("_keep_work_pr", "_publish_push", "_recover_accept_leased")),
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
+        about=("_keep_work_pr", "_publish_push", "_recover_accept_leased"),
+        # F-55 S2d, slice B: the accept round's push moved with it.
+        mutants=("f121-accept-push-without-base-sha",)),
     "tests/test_f122.py::test_ac_2": Reader(  # the one compiled quota regex
         reads=("factory/pipeline/accounting.py",), about=("is_quota",),
         mutants=("f122-quota-fallback-narrowed",)),
     "tests/test_f124.py::test_every_review_site_hands_over_the_files": Reader(
         # F-55 S2c-3: the round's and the final review's sites moved to reviewrun.
-        reads=(ORCHESTRATOR, DIFFWINDOW, "factory/pipeline/reviewrun.py"),
+        reads=(ORCHESTRATOR, DIFFWINDOW, "factory/pipeline/reviewrun.py",
+               "factory/pipeline/acceptrecovery.py"),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
                "_recover_accept_leased", "_repair_review_seat", "_review_final",
                "_review_round"),
@@ -3500,7 +3546,7 @@ SOURCE_READERS: dict = {
         # F-55 S2c-3: the review's six store sites moved — two to reviewrun, the
         # four of the window stops to reviewstops.
         reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
-               "factory/pipeline/reviewstops.py"),
+               "factory/pipeline/reviewstops.py", "factory/pipeline/acceptrecovery.py"),
         about=("_arbiter_contract_park", "_arbiter_error_park", "_gates_l0_escalation",
                "_park_review_too_large", "_phase_implement", "_phase_round_error",
                "_phase_verdict", "_quota_exhausted", "_recover_accept_leased",
@@ -3509,22 +3555,28 @@ SOURCE_READERS: dict = {
         # the home they moved to.
         mutants=("f126-park-store-without-the-records",)),
     "tests/test_f126.py::test_the_accept_round_binds_what_its_failure_report_reads": (
-        Reader(reads=(ORCHESTRATOR,), about=("_recover_accept_leased",))),
+        # F-55 S2d, slice B: the accept round moved to acceptrecovery.
+        Reader(reads=("factory/pipeline/acceptrecovery.py",), about=("_recover_accept_leased",),
+              mutants=("f126-accept-failure-reads-a-late-binding",))),
     "tests/test_f127.py::test_ac_2": Reader(
         # F-55 S2c-3: the round's and the final review's sites moved to reviewrun.
-        reads=(ORCHESTRATOR, DIFFWINDOW, "factory/pipeline/reviewrun.py"),
+        reads=(ORCHESTRATOR, DIFFWINDOW, "factory/pipeline/reviewrun.py",
+               "factory/pipeline/acceptrecovery.py"),
         about=("_accept_review_context", "_collect_verdicts", "_missed_the_cut",
                "_recover_accept_leased", "_repair_review_seat", "_review_final",
                "_review_round"),
         mutants=("f127-missed-the-cut-accepts-a-checklist",
                  "f127-review-parse-without-checklist")),
     "tests/test_f45.py::test_ac_1": Reader(  # every run dir under the run lease
-        reads=(ORCHESTRATOR,),
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
         about=("_gates_lint_repair", "_recover_accept_leased", "_revalidate_gate_pass",
                "_run_task", "_sweep_stale_prs", "recover_accept_round", "revalidate_stale_pr",
-               "run_once")),
+               "run_once"),
+        # F-55 S2d, slice B: the accept round moved to acceptrecovery.
+        mutants=("f45-accept-round-loses-its-lease", "f45-accept-round-lease-wraps-nothing")),
     "tests/test_l2_review_fanout.py::test_orchestrator_wires_the_retry_into_both_fan_outs":
-        Reader(reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
+        Reader(reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
+                  "factory/pipeline/acceptrecovery.py"),
                about=("_collect_verdicts", "_recover_accept_leased", "_rerun_review_seat"),
                # F-55 S2c-2: the `reviewer_retry` event moved with `_rerun_review_seat`.
                mutants=("l2-retry-event-renamed",
@@ -3586,12 +3638,13 @@ MUTANTS: dict = {
         new=('    verdicts, _ = parse_reviews_with_retry(\n'
              '        reviews, rerun, stop=is_quota, files=st.review_files)\n'),
         killers=('tests/test_f127.py::test_ac_2',)),
+    # F-55 S2d, slice B: the accept round's parse moved to acceptrecovery — the anchor with it.
     "f124-accept-parse-without-files": Mutant(
-        file='factory/orchestrator.py',
-        old=('            verdicts, _ = parse_reviews_with_retry(\n'
-             '                reviews, rerun, stop=is_quota, files=files, checklist=matched_cl)\n'),
-        new=('            verdicts, _ = parse_reviews_with_retry(\n'
-             '                reviews, rerun, stop=is_quota, checklist=matched_cl)\n'),
+        file='factory/pipeline/acceptrecovery.py',
+        old=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, files=files, checklist=matched_cl)\n'),
+        new=('    verdicts, _ = parse_reviews_with_retry(\n'
+             '        reviews, rerun, stop=is_quota, checklist=matched_cl)\n'),
         killers=('tests/test_f124.py::test_every_review_site_hands_over_the_files',)),
     "f127-review-parse-passes-an-empty-checklist": Mutant(
         file='factory/pipeline/reviewrun.py',
@@ -3649,12 +3702,108 @@ MUTANTS: dict = {
                  '_leaves_no_session_ended_note'),
                  ('tests/test_l2_review_fanout.py::test_orchestrator_wires'
                  '_the_retry_into_both_fan_outs'),)),
+    # F-55 S2d, slice B: the accept round's parse import moved to acceptrecovery;
+    # the id keeps its name.
     "l2-retry-event-left-in-the-orchestrator": Mutant(
-        file='factory/orchestrator.py',
+        file='factory/pipeline/acceptrecovery.py',
         old='    parse_reviews_with_retry,\n',
         new='    parse_reviews_with_retry,  # "reviewer_retry"\n',
         killers=(('tests/test_l2_review_fanout.py::test_orchestrator_wires'
                  '_the_retry_into_both_fan_outs'),)),
+    # F-55 S2d, slice B: the accept round moved to factory/pipeline/acceptrecovery.py. Each
+    # source reader that pins it records its property's mutant at the new home (the lanes
+    # read each one RED at its killer). F-55 S2d, step 2: the round is split into helpers on
+    # one record; the five anchors follow their lines into the helpers (f126's onto the record).
+    "f100-r2-accept-repair-role-dropped": Mutant(
+        file='factory/pipeline/acceptrecovery.py',
+        old=(
+            '                role=reviewer_seat_role(seat_no, config.reviewers),\n'
+            ''
+        ),
+        new='',
+        killers=(
+            'tests/test_f100.py::test_r2_the_fanout_repair_carries_role_and_config',
+        ),
+    ),
+    "f100-r5-accept-sink-loses-the-config": Mutant(
+        file='factory/pipeline/acceptrecovery.py',
+        old=(
+            '        factory_root, project, work.run_id, task_id, profile=profile,\n'
+            '        config=config)\n'
+            ''
+        ),
+        new=(
+            '        factory_root, project, work.run_id, task_id, profile=profile,\n'
+            '        config=None)\n'
+            ''
+        ),
+        killers=(
+            'tests/test_f100.py::test_r5_run_secrets_refuses_none_config',
+        ),
+    ),
+    "f121-accept-push-without-base-sha": Mutant(
+        file='factory/pipeline/acceptrecovery.py',
+        old=(
+            '    push_branch(work.root, repo_cfg["remote"], branch, sha=released,\n'
+            '                base_sha=parent, created=frozenset({branch}),\n'
+            ''
+        ),
+        new=(
+            '    push_branch(work.root, repo_cfg["remote"], branch, sha=released,\n'
+            '                created=frozenset({branch}),\n'
+            ''
+        ),
+        killers=(
+            'tests/test_f121.py::test_every_push_names_the_range_it_publishes',
+        ),
+    ),
+    "f126-accept-failure-reads-a-late-binding": Mutant(
+        file='factory/pipeline/acceptrecovery.py',
+        old=(
+            '        self.reports, self.observed = _accept_report_state()\n'
+            ''
+        ),
+        new=(
+            '        self.reports, _observed = _accept_report_state()\n'
+            ''
+        ),
+        killers=(
+            'tests/test_f126.py::test_the_accept_round_binds_what_its_failure_report_reads',
+        ),
+    ),
+    "f45-accept-round-loses-its-lease": Mutant(
+        file='factory/pipeline/acceptrecovery.py',
+        old=(
+            '    with queue.idle_lease():\n'
+            '        return _recover_accept_leased(\n'
+            ''
+        ),
+        new=(
+            '    if True:  # the lease is gone\n'
+            '        return _recover_accept_leased(\n'
+            ''
+        ),
+        killers=(
+            'tests/test_f45.py::test_ac_1',
+        ),
+    ),
+    "f45-accept-round-lease-wraps-nothing": Mutant(
+        file='factory/pipeline/acceptrecovery.py',
+        old=(
+            '    with queue.idle_lease():\n'
+            '        return _recover_accept_leased(\n'
+            ''
+        ),
+        new=(
+            '    with queue.idle_lease():\n'
+            '        pass\n'
+            '    return _recover_accept_leased(\n'
+            ''
+        ),
+        killers=(
+            'tests/test_f45.py::test_ac_1',
+        ),
+    ),
     "f43-egress-glob-narrowed": Mutant(
         file='tests/test_f43.py',
         old='for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):\n',
@@ -3675,6 +3824,16 @@ MUTANTS: dict = {
         new=('        "result", "run_verifier_fanout", "id",\n'
              '    },\n'),
         killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'],)),
+    # F-55 S2d (2026-12-19): the normalisation test built its Stage on a hand-made MonkeyPatch.
+    # Never undone: every later test on that xdist worker ran under the golden counters,
+    # and the reach recorder logged their calls under their own ids. The patch is a
+    # context now; the test after it reads every name back.
+    'f55-golden-stage-patch-outlives-its-test': Mutant(
+        file='tests/test_f55.py',
+        old=('    with pytest.MonkeyPatch.context() as mp:\n'
+             '        stage = f55.Stage(tmp_path, mp)  # no prompts, no fixture\n'),
+        new='    stage = f55.Stage(tmp_path, pytest.MonkeyPatch())  # no prompts, no fixture\n',
+        killers=('tests/test_f55.py::test_the_golden_stage_s_patch_is_undone_with_its_test',)),
 }
 
 

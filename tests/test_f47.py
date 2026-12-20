@@ -706,6 +706,8 @@ def test_run_once_wires_the_gate_runner_to_the_run_trace(tmp_path: Path,
         return run
 
     monkeypatch.setattr(orch, "sandboxed_runner", wrapped)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.sandboxed_runner", wrapped)
+
     env = Env(tmp_path)
     result = env.run(Seats())
     assert result.outcome == "pr_opened", result

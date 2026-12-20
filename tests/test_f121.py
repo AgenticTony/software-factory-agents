@@ -812,17 +812,20 @@ def test_every_push_names_the_range_it_publishes():
     must pass the base its push publishes from — a new push site that
     forgets it fails here, never publishes unscanned. And the fence sits
     inside ``push_branch``, before the push, in one place."""
-    tree = ast.parse((REPO_ROOT / "factory" / "orchestrator.py").read_text())
-    calls = [node for node in ast.walk(tree)
+    # F-55 S2d, slice B: the accept round's one push moved to acceptrecovery — both homes are read.
+    homes = ("factory/orchestrator.py", "factory/pipeline/acceptrecovery.py")
+    trees = [ast.parse((REPO_ROOT / home).read_text())
+             for home in homes]
+    calls = [(node, home) for home, tree in zip(homes, trees) for node in ast.walk(tree)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
              and node.func.id in ("push_branch", "check_push_commits")]
-    pushes = [call for call in calls if call.func.id == "push_branch"]
-    assert len(pushes) == 4, [call.lineno for call in pushes]
-    assert not [call for call in calls if call.func.id == "check_push_commits"], (
-        "the orchestrator calls the fence through push_branch, never beside it")
-    for call in pushes:
+    pushes = [(call, home) for call, home in calls if call.func.id == "push_branch"]
+    assert len(pushes) == 4, [(home, call.lineno) for call, home in pushes]
+    assert not [call for call, _home in calls if call.func.id == "check_push_commits"], (
+        "the code calls the fence through push_branch, never beside it")
+    for call, home in pushes:
         assert any(keyword.arg == "base_sha" for keyword in call.keywords), (
-            f"orchestrator.py:{call.lineno}: push_branch without base_sha publishes "
+            f"{home}:{call.lineno}: push_branch without base_sha publishes "
             "unscanned commits")
 
     publish = (REPO_ROOT / "factory" / "publish.py").read_text()

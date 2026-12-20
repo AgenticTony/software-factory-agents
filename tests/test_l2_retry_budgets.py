@@ -481,6 +481,8 @@ def test_the_real_session_seconds_refuses_later_re_runs(
     env = Env(tmp_path)
     clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
     seats = Scripted(impls=Scripted.MOVING,
                      reviews=("not verdict json at all",))
     base_call = seats.__call__

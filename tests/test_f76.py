@@ -110,7 +110,11 @@ def _real_gates(monkeypatch):
     import factory.l1
 
     monkeypatch.setattr(orch, "run_l0", factory.l0.run_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", factory.l0.run_l0)
+
     monkeypatch.setattr(orch, "run_l1", factory.l1.run_l1)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", factory.l1.run_l1)
+
 
 
 # ============================================================= AC-1 =========
@@ -273,6 +277,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # run's failing text are scrubbed/escaped before the progress log.
     secret = fake_token("f76-flake")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     env = Env76(tmp_path / "flake-note")
     assert env.run_once().outcome == "pr_opened"
     env.advance_remote_main(None, extra_file="remote_only.txt")
@@ -296,6 +304,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # crosses the seam: id, file:line and text.
     secret2 = fake_token("f76-file")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret2,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     env = Env76(tmp_path / "flake-file")
     assert env.run_once().outcome == "pr_opened"
     env.advance_remote_main(None, extra_file="remote_only.txt")
@@ -350,7 +362,11 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         return real_l0(profile, repo, *a, **kw)
 
     monkeypatch.setattr(orch, "run_l0", spy_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", spy_l0)
+
     monkeypatch.setattr(orch, "run_l1", real_l1)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", real_l1)
+
     result = env.run_once()
     assert result.outcome == "needs_human", result
     assert result.escalation == "stale_base"
@@ -808,6 +824,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         return real_push(*a, **kw)
 
     monkeypatch.setattr(orch, "push_branch", spy_push)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", spy_push)
+
     reviewers_before = sum(1 for seat, *_ in seats.calls if seat == "reviewer")
     result = env.run_once(seats, ci_state=CI(by_sha={head1: list(RED_SCRIPT)},
                                              default=GREEN),
@@ -1059,6 +1077,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
                                      logs={101: attack_tail}))
     monkeypatch.setattr(orch, "run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     seats = Seats(impl_files=[{}, {"impl.py": IMPL_FIXED}])
     assert env.run_once(seats, ci_state=CI(default=GREEN)).outcome \
         == "pr_opened"
@@ -1175,10 +1197,14 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         return real_l0(*a, **kw)
 
     monkeypatch.setattr(orch, "run_l0", crashing_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", crashing_l0)
+
     r = env.run_once(seats, ci_state=CI(by_sha={head1: list(RED_SCRIPT)},
                                         default=GREEN),
                      config=FactoryConfig(ci_wait_min=5))
     monkeypatch.setattr(orch, "run_l0", real_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", real_l0)
+
     assert r.outcome == "error", r
     task = env.task()
     assert task["status"] == "in_review", \

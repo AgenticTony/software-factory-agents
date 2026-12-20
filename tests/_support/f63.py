@@ -104,6 +104,7 @@ FACTORY_ROOT_PINNED_MODULES = (
     "factory.eval",
     "factory.importer",
     "factory.orchestrator",
+    "factory.pipeline.acceptrecovery",
     "factory.session",
 )
 
@@ -151,6 +152,7 @@ def pin_factory_root_default(monkeypatch, target) -> None:
     import factory.eval
     import factory.importer
     import factory.orchestrator
+    import factory.pipeline.acceptrecovery
     import factory.runs
     import factory.session
 
@@ -163,6 +165,10 @@ def pin_factory_root_default(monkeypatch, target) -> None:
     monkeypatch.setattr(factory.doctor, "FACTORY_ROOT_DEFAULT", target, raising=False)
     monkeypatch.setattr(factory.eval, "FACTORY_ROOT_DEFAULT", target, raising=False)
     monkeypatch.setattr(factory.importer, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    # F-55 S2d, slice B: the accept round binds the default now — an unpinned one would write to
+    # the owner's real factory root.
+    monkeypatch.setattr(factory.pipeline.acceptrecovery, "FACTORY_ROOT_DEFAULT", target,
+                        raising=False)
     monkeypatch.setattr(factory.orchestrator, "FACTORY_ROOT_DEFAULT", target, raising=False)
     monkeypatch.setattr(factory.session, "FACTORY_ROOT_DEFAULT", target, raising=False)
     for name in FACTORY_ROOT_PINNED_MODULES:

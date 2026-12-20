@@ -459,6 +459,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
 
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+
     verifier_calls: list[int] = []
 
     class _StarveAfterFirst(ScriptedSeats):
@@ -478,6 +480,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     assert l2["void_reason"] == "verifier_window_starved", l2
     assert verifier_calls, "the starved arm never ran a verifier session"
     monkeypatch.setattr(orchestrator, "time", __import__("time"))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", __import__('time'))
+
 
     # c) the voided line: "L2 voided (no verdict) (<reason>)" — the
     # same shape for a quota void and a starved one.

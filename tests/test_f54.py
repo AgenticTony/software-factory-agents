@@ -33,12 +33,24 @@ from _support.f23 import Env, Scripted, _finding, _verdict
 
 import factory.eval as eval_module
 import factory.orchestrator as orch
+import factory.pipeline.accounting as accounting
+import factory.pipeline.diffwindow as diffwindow
 import factory.pipeline.gatelayers as gatelayers
+import factory.pipeline.gatesandbox as gatesandbox
 import factory.pipeline.reviewrun as reviewrun
+import factory.pipeline.seatprompts as seatprompts
 
 # The public names AC-2 gives the five privates eval reached for.
 PUBLIC_NAMES = ("review_prompt", "is_quota", "verifier_parallel",
                 "outside_diff", "gate_settings")
+# …and where eval reads each today: its home under factory/pipeline (F-55 S2a,
+# S2b) — never off the orchestrator, which bound them only while its own code
+# read them (S2d, slice B: the accept round was the last).
+PUBLIC_HOMES = {
+    "review_prompt": seatprompts, "is_quota": accounting,
+    "verifier_parallel": gatesandbox, "outside_diff": diffwindow,
+    "gate_settings": gatesandbox,
+}
 
 
 # ------------------------------------------------------------- AC-1 --------
@@ -293,11 +305,11 @@ def test_ac_2(tmp_path):
     hits = _private_reaches(tree)
     assert not hits, f"eval.py reaches orchestrator privates: {hits}"
 
-    # The five names eval needs exist as PUBLIC callables on the
-    # orchestrator — the names production itself calls.
-    for name in PUBLIC_NAMES:
-        fn = getattr(orch, name, None)
-        assert callable(fn), f"orchestrator.{name} is not a public callable"
+    # The five names eval needs exist as PUBLIC callables where eval reads
+    # them — the names production itself calls.
+    for name, home in PUBLIC_HOMES.items():
+        fn = getattr(home, name, None)
+        assert callable(fn), f"{home.__name__}.{name} is not a public callable"
 
     # …and eval defines no copy of its own: no function, class or
     # assignment in eval.py binds those names, so every use resolves to
@@ -420,13 +432,17 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     import factory.pipeline.seatprompts as seatprompts
     spies["review_prompt"] = spy("review_prompt", seatprompts.review_prompt)
     monkeypatch.setattr(seatprompts, "review_prompt", spies["review_prompt"])
-    monkeypatch.setattr(orch, "review_prompt", spies["review_prompt"])
+    # F-55 S2d, slice B: the accept round's prompt build moved to acceptrecovery, which
+    # reads `review_prompt` through its own binding of seatprompts' — the
+    # orchestrator's seam went with it (no reader is left there).
     # F-55 S2c-3: the round's and the final review's prompt build moved to reviewrun
     # and reads `review_prompt` there — the same spy on that home.
     monkeypatch.setattr(reviewrun, "review_prompt", spies["review_prompt"])
     # F-55: `is_quota`, `verifier_parallel`, `outside_diff` and `review_prompt`
     # live in factory.pipeline and eval reads each there, so each spy sits on
-    # its module beside the orchestrator's own seam.
+    # its module beside reviewrun's seam (S2d, slice B: the accept round reads
+    # `verifier_parallel` and `outside_diff` through acceptrecovery — the same
+    # spy on that home, below).
     import factory.pipeline.accounting as accounting
     import factory.pipeline.diffwindow as diffwindow
     import factory.pipeline.gatesandbox as gatesandbox
@@ -434,7 +450,9 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     monkeypatch.setattr(accounting, "is_quota", spies["is_quota"])
     spies["verifier_parallel"] = spy("verifier_parallel", gatesandbox.verifier_parallel)
     monkeypatch.setattr(gatesandbox, "verifier_parallel", spies["verifier_parallel"])
-    monkeypatch.setattr(orch, "verifier_parallel", spies["verifier_parallel"])
+    monkeypatch.setattr(
+        "factory.pipeline.acceptrecovery.verifier_parallel", spies['verifier_parallel'])
+
     # F-55 S2c-3: the review's verifier fan-out moved to reviewrun and reads
     # `verifier_parallel` there — the same spy on that home.
     monkeypatch.setattr(reviewrun, "verifier_parallel", spies["verifier_parallel"])
@@ -442,6 +460,8 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     monkeypatch.setattr(diffwindow, "outside_diff", spies["outside_diff"])
     monkeypatch.setattr(orch, "outside_diff", spies["outside_diff"])
     monkeypatch.setattr(reviewrun, "outside_diff", spies["outside_diff"])
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.outside_diff", spies['outside_diff'])
+
 
     seats = _ReviewSeats()
     report, _retries = eval_module.run_l2_review(

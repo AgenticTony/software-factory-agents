@@ -701,6 +701,15 @@ _PIPELINE_ALLOW = {
     # _review_round_stops's "peak_window" and "needs_human" results, and
     # _review_final_stops's two.
     "factory/pipeline/reviewstops.py": {"result"},
+    # F-55 S2d, slice B: the accept round moved here from the orchestrator, with the
+    # verdict plumbing it was allowed there for: the verifier vote's parse and its
+    # repair check (accept_collect_vote), the seat's parse and its repair check
+    # (_recover_accept_leased's repair and re-run), and the accept fan-out itself,
+    # which hands the diff and the findings to run_verifier_fanout.
+    "factory/pipeline/acceptrecovery.py": {
+        "parse_verdict", "parse_verifier_vote",
+        "_repair_verdict_usable", "_repair_vote_usable", "run_accept_verifier_fanout",
+    },
 }
 for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):
     _relative = _module.relative_to(REPO_ROOT).as_posix()

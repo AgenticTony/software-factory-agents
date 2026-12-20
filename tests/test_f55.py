@@ -902,6 +902,22 @@ PLANTED_CLOCK_SEAM = (
     "def test_planted(monkeypatch):\n"
     '    monkeypatch.setattr(library, "time", _Fake())\n'
 )
+#: F-55 S2d, slice B: the same test with a seam on a second module's `time` too — a
+#: seam GROUP must cover every module that hands a function its clock.
+PLANTED_CLOCK_SEAM_ON_BOTH = (
+    "import factory.planted_library as library\n"
+    "import factory.planted_reader_2 as later\n"
+    "\n"
+    "\n"
+    "def test_planted(monkeypatch):\n"
+    '    monkeypatch.setattr(library, "time", _Fake())\n'
+    '    monkeypatch.setattr(later, "time", _Fake())\n'
+)
+PLANTED_CLOCK_OWN_TIME_MISSING = (
+    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: the "
+    "seams on `factory.planted_library.time` do not cover every module whose clock "
+    "a call of fanout hands — `factory.planted_reader_2.time` is missing — it read "
+    "`time` through factory.planted_library at the base")
 PLANTED_CLOCK_NOTHING = (
     "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
     "longer reaches nothing (gone, or split out of reach):collect — it read `time` "
@@ -1398,6 +1414,12 @@ def test_the_seam_guard_follows_the_clock_a_function_is_handed():
     parameter, the caller verified the same way. One call that hands anything
     else — or that the guard cannot follow at all — leaves the seam partial:
     the static twin of the behaviour test that an eager capture goes red.
+
+    F-55 S2d, slice B: a fourth shape — the same lambda through the CALLING
+    module's own ``time``, when the caller builds no context; the function is
+    credited with that module too. A function's clock then comes from every
+    module a call of it hands it, and a seam GROUP must cover each of them:
+    a seam on one alone stays partial, naming the module that is missing.
     """
     lost = PLANTED_HOP_LOST
 
@@ -1494,11 +1516,24 @@ def test_the_seam_guard_follows_the_clock_a_function_is_handed():
             "    return holder.fanout(task, diff, findings, clock=lambda: 1.0, parallel=2)\n")),
     ]:
         assert _hop_violations(extra={"factory.planted_reader_2": other}) == [lost], name
-    # …a lambda over a module's own `time` when that module builds no context.
-    assert _hop_violations(extra={"factory.planted_reader_2": (
+    # …a lambda over a module's own `time` when that module builds no context. F-55
+    # S2d, slice B: such a caller is FOLLOWED now, credited with its own module — the
+    # fan-out's clock is handed from two modules, and the seam on the library alone
+    # stays partial, naming the module it lacks (it is still a refusal).
+    own_clock = {"factory.planted_reader_2": (
         "import time\n\nfrom factory.planted_reader_1 import fanout\n\n\ndef start():\n"
         "    return fanout(task, diff, findings, clock=lambda: time.monotonic(), parallel=2)\n"
-    )}) == [lost], "a lambda over the `time` of a module that builds no context"
+    )}
+    assert _hop_violations(extra=own_clock) == [PLANTED_CLOCK_OWN_TIME_MISSING], (
+        "a lambda over the `time` of a module that builds no context")
+    # …and a seam on BOTH modules covers every module that hands the clock.
+    assert _planted_clock(PLANTED_CLOCK_SEAM_ON_BOTH, modules={
+        "factory.planted_library": PLANTED_HOP_LIBRARY,
+        "factory.planted_reader_1": PLANTED_HOP_MOVED,
+        "factory.planted_z_same_name": PLANTED_CLOCK_SAME_NAME_ONLY,
+        **own_clock,
+    }, base={"factory.planted_library": PLANTED_HOP_AT_BASE}) == [], (
+        "seams on both modules that hand the clock")
     # A parameter that hides the name makes a call of something else: beside a
     # compliant caller, it is no call of the fan-out's.
     assert _hop_violations(extra={"factory.planted_reader_2": (
@@ -1792,6 +1827,8 @@ def test_the_review_code_reads_the_context_s_clock_at_call_time(tmp_path, monkey
 
     handed: list = []
     monkeypatch.setattr(orchestrator, "time", Clock)     # after the context exists
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", Clock)
+
     _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append,
                  clock=ctx.monotonic)
     assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
@@ -1870,6 +1907,8 @@ def test_the_bench_s_run_context_carries_the_late_bound_clock(tmp_path, monkeypa
 
     handed: list = []
     monkeypatch.setattr(orchestrator, "time", Clock)     # after the context exists
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", Clock)
+
     _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append,
                  clock=ctx.monotonic)
     assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
@@ -1899,10 +1938,14 @@ def test_a_clock_seam_set_while_the_pool_runs_is_seen_by_its_next_read(tmp_path,
 
     first, seam = Clock(100.0), Clock(100.0)
     monkeypatch.setattr(orchestrator, "time", first)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", first)
+
     sessions: list = []
 
     def runner(seat, prompt, run_dir, profile, **kwargs):
         monkeypatch.setattr(orchestrator, "time", seam)     # while the pool runs
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", seam)
+
         seam.now += 7.5
         sessions.append(seat)
         return _fanout_session(_FANOUT_DROP_VOTE)
@@ -3443,7 +3486,11 @@ def test_golden_normalisation_touches_only_what_it_names(tmp_path):
     not the git user: the accept scenarios script the approver instead (the
     ``recover --accept`` command's input), and the recorded bytes carry that
     one name."""
-    stage = f55.Stage(tmp_path, pytest.MonkeyPatch())  # no prompts, no fixture
+    # F-55 S2d: a Stage's constructor installs the golden counters through the patch it is
+    # given, and a hand-made MonkeyPatch is never undone — every later test on this
+    # worker ran under them. The context undoes them with this block.
+    with pytest.MonkeyPatch.context() as mp:
+        stage = f55.Stage(tmp_path, mp)  # no prompts, no fixture
     stage.ended = stage.started
     text = "a run of 3 tests in the runner took 12s; 3 passed in 0.42s"
     assert f55.normalise(text, stage, [text]) == (
@@ -3472,6 +3519,40 @@ def test_golden_normalisation_touches_only_what_it_names(tmp_path):
             f"`{name}` runs the suite: a name that is normalised away is a name a golden hid"
     assert sum("fixture-owner" in blob for blob in recorded) == 3, \
         "the scripted approver is recorded by the ledger lines and one progress note"
+
+
+def _names_the_golden_counters_wrap():
+    """The functions and classes the modules :func:`f55._count_entries` patches
+    hold, read by identity: a counting wrapper put in place of one of them is
+    a different object."""
+    import inspect
+
+    import factory.orchestrator as orch
+    from factory.pipeline import acceptrecovery, accounting, reviewrun
+
+    return {(mod.__name__, name): value
+            for mod in (orch, acceptrecovery, accounting, reviewrun)
+            for name, value in vars(mod).items()
+            if inspect.isroutine(value) or inspect.isclass(value)}
+
+
+def test_the_golden_stage_s_patch_is_undone_with_its_test(tmp_path):
+    """F-55 S2d (2026-12-19). The normalisation test built its Stage on a
+    hand-made ``MonkeyPatch()``. A Stage's constructor installs the golden
+    counters through the patch it is given, and nothing undid a hand-made one:
+    for the rest of that xdist worker ``run_once``, ``run_verifier_fanout``,
+    ``_sweep_stale_prs``, ``_recover_accept_leased`` and ``revalidate_pr_base``
+    were counting wrappers. The tests still passed (the wrappers call through),
+    and a recorder logged the later tests' calls under their own ids. The
+    normalisation test runs here as a function first — one process, always
+    before this reading, wherever xdist puts it — and every name is read back."""
+    held = _names_the_golden_counters_wrap()
+    assert held, "nothing was read"
+    test_golden_normalisation_touches_only_what_it_names(tmp_path / "normalise")
+    now = _names_the_golden_counters_wrap()
+    changed = sorted(key for key in now if key not in held or now[key] is not held[key])
+    gone = sorted(key for key in held if key not in now)
+    assert not changed and not gone, (changed, gone)
 
 
 def test_golden_recording_refuses_on_split_code(tmp_path, monkeypatch):
@@ -3788,7 +3869,6 @@ def test_the_registry_is_one_list_under_both_bindings():
     orchestrator's reader, where a second list would show nothing. This
     outlives the move's scaffolding: when the last slice retires the reach
     check, it is what stays (AC-4(d))."""
-    import factory.orchestrator as orch
     import factory.pipeline.gatelayers as gate_layers
 
     def _noop(ctx, st):
@@ -3797,10 +3877,10 @@ def test_the_registry_is_one_list_under_both_bindings():
     registry = gate_layers.GATE_LAYERS
     assert [layer.name for layer in registry] == ["L0", "L1", "L2"], \
         "the built-ins went in through the orchestrator's binding: a second list would be empty"
-    assert orch._unrun_layer_refusal("probe path") is None
+    assert gate_layers._unrun_layer_refusal("probe path") is None
     registry.append(gate_layers.GateLayer("X-probe", _noop))
     try:
-        refusal = orch._unrun_layer_refusal("probe path")
+        refusal = gate_layers._unrun_layer_refusal("probe path")
     finally:
         registry.pop()
     assert refusal == ("registered gate layer X-probe is not run on the probe path"
@@ -4089,6 +4169,8 @@ def test_the_fanout_hands_its_own_wall_back_to_the_caller(tmp_path, monkeypatch)
 
     handed: list = []
     monkeypatch.setattr(orchestrator, "time", Clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", Clock)
+
     _fanout_call(runner, run_dir=tmp_path, add_elapsed=handed.append)
     assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
     assert len(handed) == 1, handed
@@ -5313,3 +5395,359 @@ def test_ac_3():
     it, beyond a named allowlist with a reason per site."""
     problems = f55.git_call_violations()
     assert not problems, "\n".join(problems)
+
+
+# --------------------------------------------------------------------------
+# AC-5 — the split of the accept round (F-55 S2d): what each step owes the next
+# --------------------------------------------------------------------------
+#
+# ``_recover_accept_leased`` runs in five steps on one record: the base, the
+# gates, the review, the release. Read here on the behaviour, through the
+# owner's own entry point (``recover_task(accept=True)``): a failing gate or
+# a refused review stops the round with its report on disk, holding what ran
+# before it; no clone of the round survives it; the release runs only once
+# the clean clone is gone.
+
+
+def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=None,
+                  before_first_clone=None, head_then=None, runner=None):
+    """The owner's accept round on a task that ended ``needs_human`` on a new
+    dependency (F-72's escalation), its two gates replaced by what is given: a
+    report, or a callable. ``note`` is filled as the round goes, so a test
+    reads it after an exception too: the clones the round made (``made``); for
+    each push, whether each clone existed then (``pushes``); the seats its
+    review ran (``seats``); the task each gate received (``gate_tasks``); the
+    head it judged (``head``); the title the queue held at the entry
+    (``entry_title``); the report files before the round (``stored``), and
+    their folder (``reports_dir``). ``head_then`` is the PR head read at the
+    release when it differs from the accepted one; ``runner``, when given,
+    is the round's own scripted runner (``note["seats"]``). Returns the
+    ``ApprovalError`` the round stopped with and the report it stored beside
+    it; ``(None, None)`` when it released."""
+    import json
+    import re
+
+    from _support import f126
+    from _support.f72 import Env72, GhSeams, Seats, _verdict
+
+    import factory.pipeline.acceptrecovery as acceptrecovery
+    from factory.approve import ApprovalError, recover_task
+    from factory.state import TaskQueue
+
+    def gate(name, given):
+        """The gate's stand-in: a report is returned by every call; a callable
+        (a gate that raises) is called."""
+        def run(*args, **kwargs):
+            note.setdefault("gate_tasks", {})[name] = kwargs.get("task")
+            return given(*args, **kwargs) if callable(given) else given
+
+        return run
+
+    env = Env72(tmp_path / "accept", tasks=[f126.dependency_task()])
+    result = env.run(Seats(impl_files=[{"impl.py": f126.IMPL_TRIP,
+                                         "pyproject.toml": f126.PYPROJECT_WITH_DEP}]))
+    assert result.outcome == "needs_human" and result.escalation == "new_dependency"
+    queue = queue or TaskQueue(env.queue_path)
+    made, pushes = [], []
+    reports_dir = env.root / "reports" / "fixture" / "T-1"
+    note.update(
+        made=made, pushes=pushes, gate_tasks={},
+        head=env.remote_branch_sha(env.task()["links"]["branch"]),
+        entry_title=queue.get("T-1")["title"], reports_dir=reports_dir,
+        stored=sorted(path.name for path in reports_dir.glob("*")))
+    gh = GhSeams([note["head"], head_then] if head_then else [note["head"]])
+    real_create, real_push = acceptrecovery.create_run, acceptrecovery.push_branch
+
+    def create_run(*args, **kwargs):
+        if not made and before_first_clone is not None:
+            before_first_clone(queue)
+        made.append(real_create(*args, **kwargs))
+        return made[-1]
+
+    def push_branch(*args, **kwargs):
+        pushes.append([run.root.exists() for run in made])
+        return real_push(*args, **kwargs)
+
+    # ``runner`` (given) is the round's own scripted runner; otherwise F-72's seats answer
+    note["seats"] = runner if runner is not None else Seats(
+        reviews=(review if review is not None else _verdict(),))
+    # Each name is read in two modules — the round's own and the orchestrator's
+    # (the round moved out of it in F-55 S2d) — so each gets one seam on each,
+    # the same stand-in: the seam guard's rule, and the tests' way since the move.
+    l0_gate, l1_gate = gate("l0", l0), gate("l1", l1)
+    monkeypatch.setattr("factory.orchestrator.create_run", create_run)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", create_run)
+    monkeypatch.setattr("factory.orchestrator.push_branch", push_branch)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_branch)
+    monkeypatch.setattr("factory.orchestrator.run_l0", l0_gate)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", l0_gate)
+    monkeypatch.setattr("factory.orchestrator.run_l1", l1_gate)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", l1_gate)
+    try:
+        recover_task(
+            queue, "T-1", accept=True, evidence="read the diff", factory_root=env.root,
+            pr_head=gh.pr_head, pr_ready=gh.pr_ready, session_runner=note["seats"],
+            confirm=lambda question: True, echo=lambda text: None)
+    except ApprovalError as stopped:
+        stored = re.search(r"accept round report: (\S+)", str(stopped))
+        report = (json.loads(Path(stored.group(1)).read_text())
+                  if stored else None)
+        return stopped, report
+    finally:
+        note["status"] = env.task()["status"]
+    return None, None
+
+
+#: one would-refuse record, as an observing rule hands L0 (unstamped)
+RECORD = {"rule": "probe.would_refuse", "reason": "a probe", "path": "impl.py", "line": 1}
+
+#: what the queue holds after a write of its own, mid-round
+LIVE_TITLE = "The title as the queue holds it at the gates"
+
+
+def _l0(verdict):
+    from factory.l0 import L0Report
+
+    return L0Report(verdict=verdict, would_refuse=[dict(RECORD)])
+
+
+def _l1(verdict="pass"):
+    from factory.l1 import L1Report
+
+    return L1Report(verdict=verdict)
+
+
+def _refused():
+    """A reviewer verdict that refuses: one major finding."""
+    from _support.f72 import _verdict
+
+    return _verdict({"id": "R-1", "axis": "spec", "severity": "major",
+                     "file": "impl.py", "text": "not what the contract asks"})
+
+
+def _ran(tmp_path, monkeypatch, **given):
+    """One accept round as ``given`` sets it up, and what it left behind."""
+    note = {}
+    error, report = _accept_round(tmp_path, monkeypatch, note, **given)
+    return {**note, "error": error, "text": str(error) if error else "", "report": report,
+            "left": [run.root.exists() for run in note["made"]],
+            "stored_after": sorted(path.name for path in note["reports_dir"].glob("*"))}
+
+
+def _stamped(report):
+    """The would-refuse records a stored report holds: (rule, attempt, head)."""
+    return [(entry["rule"], entry["attempt"], entry["head_sha"])
+            for entry in report["would_refuse"]]
+
+
+def test_a_failing_l0_stops_the_accept_round_and_leaves_no_clone(tmp_path, monkeypatch):
+    """L0 fails: the round stops there. Its report holds L0's section and
+    the records L0 stamped; no seat of the review ran; no clone of the
+    round is left; nothing was pushed; the task stays ``needs_human``."""
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("fail"), l1=_l1())
+    assert "the accepted re-run FAILED on the PR head" in ran["text"], ran["text"]
+    assert (ran["report"]["L0"] or {}).get("verdict") == "fail", ran["report"]
+    assert ran["report"]["L1"] is None and ran["report"]["L2"] is None, ran["report"]
+    assert _stamped(ran["report"]) == [(RECORD["rule"], 0, ran["head"])], ran["report"]
+    assert ran["seats"].seats() == [], ran["seats"].seats()
+    assert len(ran["made"]) == 2 and ran["left"] == [False, False], ran["left"]
+    assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"],
+                                                                     ran["status"])
+
+
+def test_a_failing_l1_keeps_what_l0_stamped_and_leaves_no_clone(tmp_path, monkeypatch):
+    """L1 fails: the round stops there. Its report holds L0's section and
+    L1's, and beside them the records L0 stamped — read off the round's
+    record when the failure was stored, not a copy taken before L0 ran. No
+    seat of the review ran; no clone is left; nothing was pushed."""
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1("fail"))
+    assert "the accepted re-run FAILED L1 on the PR head" in ran["text"], ran["text"]
+    assert (ran["report"]["L0"] or {}).get("verdict") == "pass", ran["report"]
+    assert (ran["report"]["L1"] or {}).get("verdict") == "fail", ran["report"]
+    assert ran["report"]["L2"] is None, ran["report"]
+    assert _stamped(ran["report"]) == [(RECORD["rule"], 0, ran["head"])], ran["report"]
+    assert ran["seats"].seats() == [], ran["seats"].seats()
+    assert len(ran["made"]) == 2 and ran["left"] == [False, False], ran["left"]
+    assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"],
+                                                                     ran["status"])
+
+
+def test_a_refused_review_stops_the_accept_round_and_pushes_nothing(tmp_path, monkeypatch):
+    """The review refuses: the round stops there. Its report holds the three
+    sections and the records L0 stamped; no clone is left; nothing was
+    pushed and the task stays ``needs_human``."""
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(), review=_refused())
+    assert "the accepted re-run's review FAILED on the PR head" in ran["text"], ran["text"]
+    assert (ran["report"]["L2"] or {}).get("verdict") == "fail", ran["report"]
+    assert _stamped(ran["report"]) == [(RECORD["rule"], 0, ran["head"])], ran["report"]
+    assert "reviewer" in ran["seats"].seats(), ran["seats"].seats()
+    assert len(ran["made"]) == 2 and ran["left"] == [False, False], ran["left"]
+    assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"],
+                                                                     ran["status"])
+
+
+def test_a_gate_that_raises_ends_the_accept_round_and_leaves_no_clone(tmp_path, monkeypatch):
+    """A gate raises — no verdict, only an exception: the round ends by it,
+    and the exception is the caller's (nothing judged the head, so no report
+    is stored); no clone of the round is left; nothing was pushed."""
+    note = {}
+
+    def gate_runner_died(*args, **kwargs):
+        raise RuntimeError("the gate runner died")
+
+    with pytest.raises(RuntimeError, match="the gate runner died"):
+        _accept_round(tmp_path, monkeypatch, note, l0=gate_runner_died, l1=_l1())
+    left = [run.root.exists() for run in note["made"]]
+    assert len(note["made"]) == 2 and left == [False, False], left
+    assert note["pushes"] == [] and note["seats"].seats() == [], note["seats"].seats()
+    stored = sorted(path.name for path in note["reports_dir"].glob("*"))
+    assert stored == note["stored"], stored
+
+
+def test_the_accept_round_releases_only_after_the_clean_clone_is_gone(tmp_path, monkeypatch):
+    """Every step passes: the round releases — the task moves to
+    ``in_review`` — and when the push runs the clean clone is gone (the work
+    clone, which the push runs from, is the only one left); neither exists
+    after the round."""
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1())
+    assert ran["error"] is None, ran["text"]
+    assert len(ran["made"]) == 2 and ran["pushes"] == [[True, False]], ran["pushes"]
+    assert ran["left"] == [False, False] and ran["status"] == "in_review", (ran["left"],
+                                                                           ran["status"])
+
+
+def test_a_moved_head_stops_the_release_and_stores_the_rounds_report(tmp_path, monkeypatch):
+    """The PR head moved between the acceptance and the release: the waiver
+    is void. The release stops there and, like a failed gate, leaves its
+    report on disk — with the three sections that passed; no clone is left;
+    nothing was pushed; the task stays ``needs_human``."""
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(), head_then="f" * 40)
+    assert "the PR head moved" in ran["text"] and "the waiver is void" in ran["text"], ran["text"]
+    assert ran["report"] is not None, "the release's refusal stored no report: " + ran["text"]
+    assert [(ran["report"][layer] or {}).get("verdict") for layer in ("L0", "L1", "L2")] == [
+        "pass", "pass", "pass"], ran["report"]
+    assert _stamped(ran["report"]) == [(RECORD["rule"], 0, ran["head"])], ran["report"]
+    assert len(ran["made"]) == 2 and ran["left"] == [False, False], ran["left"]
+    assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"], ran["status"])
+
+
+def test_the_review_reads_the_task_the_queue_holds_at_the_gates(tmp_path, monkeypatch):
+    """The task the review judges with is the one the queue holds when the
+    gates begin, not the copy the entry was handed. A save ends with the
+    queue holding a copy of its records, so a write after it reaches the
+    queue's record and not the entry's copy: the gates and the seats see
+    the record as it stands then."""
+    def rewritten(queue):
+        queue.save()                         # the queue's records are replaced by copies
+        queue.get("T-1")["title"] = LIVE_TITLE   # the write lands on the queue's record only
+
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(), review=_refused(),
+               before_first_clone=rewritten)
+    assert ran["entry_title"] != LIVE_TITLE
+    assert ran["gate_tasks"]["l0"]["title"] == LIVE_TITLE
+    prompts = ran["seats"].prompts("reviewer")
+    assert prompts, "the review ran"
+    assert all(f'"title": "{LIVE_TITLE}"' in prompt for prompt in prompts), prompts[0][:600]
+    assert not any(f'"title": "{ran["entry_title"]}"' in prompt for prompt in prompts)
+
+
+def _seat_record(seat, result=None, *, session_id="sid-r1", status="completed", reason=None,
+                 api_status=None):
+    """A reviewer seat's record as the accept round reads it."""
+    from factory.session import SessionRecord
+
+    return SessionRecord(
+        seat=seat, status=status, reason=reason, api_status=api_status, num_turns=1,
+        session_id=session_id,
+        model="stub-model", tokens={"input_tokens": 60, "output_tokens": 10},
+        usage={"input": 60, "cache_read": 0, "cache_write": 0, "output": 10}, result=result)
+
+
+#: a verdict no parser reads
+GARBAGE = "I looked at the change and it seems fine to me."
+
+
+def _quota_runner(calls, *, resumable):
+    """A scripted runner for the round's two reviewer seats. Every seat's
+    first turn speaks ``GARBAGE`` — from a session that can be resumed when
+    ``resumable``, else from a dead one. The next call is the first seat's
+    repair turn (resumable) or its fresh re-run (dead): it dies on the
+    provider's quota. Every later call answers a passing verdict. ``calls``
+    collects, per call, whether it resumed a session."""
+    from _support.f72 import _verdict
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        calls.append(kwargs.get("resume") is not None)
+        if len(calls) <= 2:
+            return _seat_record(seat, GARBAGE, session_id="sid-r1" if resumable else None)
+        if len(calls) == 3:
+            return _seat_record(seat, status="failed", session_id="sid-r1" if resumable else None,
+                                reason="the provider's quota is exhausted", api_status=429)
+        return _seat_record(seat, _verdict())
+
+    return runner
+
+
+def test_a_quota_record_from_a_seat_s_repair_ends_the_round_with_no_re_run(tmp_path, monkeypatch):
+    """Both reviewer seats speak garbage; the first seat's repair turn dies
+    on the provider's quota. The repair hands that record back, and the
+    round ends on it: no seat is re-run against a dead quota — a re-run
+    would have passed here — nothing is pushed, and the report is on disk."""
+    calls = []
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(),
+               runner=_quota_runner(calls, resumable=True))
+    assert calls == [False, False, True], calls           # two seats and one repair: no re-run
+    assert "the accepted re-run's review FAILED on the PR head" in ran["text"], ran["text"]
+    assert (ran["report"]["L2"] or {}).get("verdict") != "pass", ran["report"]
+    assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"], ran["status"])
+
+
+def test_a_quota_record_from_a_seat_s_re_run_stops_the_fan_out(tmp_path, monkeypatch):
+    """Both reviewer seats die before a verdict (nothing to resume), so each
+    gets its one fresh re-run. The first seat's re-run dies on the
+    provider's quota: the fan-out stops there — the second seat is not
+    re-run against a dead quota — and the round ends with its report."""
+    calls = []
+    ran = _ran(tmp_path, monkeypatch, l0=_l0("pass"), l1=_l1(),
+               runner=_quota_runner(calls, resumable=False))
+    assert calls == [False, False, False], calls         # two seats, one re-run: no second re-run
+    assert "the accepted re-run's review FAILED on the PR head" in ran["text"], ran["text"]
+    assert (ran["report"]["L2"] or {}).get("verdict") != "pass", ran["report"]
+    assert ran["pushes"] == [] and ran["status"] == "needs_human", (ran["pushes"], ran["status"])
+
+
+#: one verifier vote, complete; the same vote with a trailing comma, which no parser reads
+VOTE = '{"votes": [{"id": "U-1", "keep": true, "reason": "confirmed", "tag": "important"}]}'
+
+
+def test_a_repaired_verifier_vote_is_taken_on_the_accept_path(tmp_path):
+    """A verifier session's vote is malformed — a trailing comma — though
+    every vote it carried can be read; its repair turn re-emits the vote,
+    well formed, with nothing changed. The accept path's vote collection
+    takes the repaired vote: the finding is judged on it, not left as an
+    invalid vote. (A completed session is never quota: a classifier that
+    read one as quota would refuse every repair.)"""
+    from factory.config import FactoryConfig
+    from factory.l2 import L2Finding
+    from factory.pipeline.acceptrecovery import accept_collect_vote
+    from factory.session import SessionRecord
+
+    finding = L2Finding(id="U-1", text="the defect", axis="spec", severity="major",
+                        file="impl.py", line=2)
+    broken = SessionRecord(seat="verifier", status="completed", session_id="sess-1",
+                           result=VOTE[:-1] + ",}")
+    repairs = []
+
+    def runner(seat, prompt, run_dir, profile, **kwargs):
+        repairs.append(kwargs.get("resume"))
+        return SessionRecord(seat=seat, status="completed", result=VOTE)
+
+    vote, outcome = accept_collect_vote(
+        broken, [finding], 1, runner=runner, run_dir=tmp_path, profile={},
+        factory_root=tmp_path, config=FactoryConfig(), base=tmp_path / "base",
+        protected=[], system_prompt="s", srt_bin_path=None, run_id="r", task_id="t",
+        toolkit=None, remaining_min=lambda: 30.0)
+    assert repairs == ["sess-1"], "the repair turn resumes the session"
+    assert vote.error is None, vote.error
+    assert [f.id for f in vote.kept] == ["U-1"] and not vote.dropped, (vote.kept, vote.dropped)
+    assert outcome is None

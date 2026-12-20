@@ -448,6 +448,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     env2 = Env(tmp_path / "spent")
     fake = _FakeTime()
     monkeypatch.setattr("factory.orchestrator.time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+
 
     def burn_wall_clock():
         fake.step = 3600.0  # the reviewers' session "takes" an hour

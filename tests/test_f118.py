@@ -248,6 +248,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
                               "max_turns": 20, "wall_clock_min": 30})
     monkeypatch.setattr(orch, "run_secrets",
                         lambda *a, **k: ("seat-token-f118",))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     hostile = (
         "\x1b[2Jwipe\b‮" + "x" * 10_000 + " `code` seat-token-f118\n"
         "second line")

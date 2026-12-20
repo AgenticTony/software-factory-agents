@@ -854,6 +854,8 @@ def test_review16_a_cache_hit_needs_no_clone(tmp_path: Path, monkeypatch):
         return real_create_run(project, source, **kwargs)
 
     monkeypatch.setattr(orch, "create_run", counting)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
+
     result = env.run(Seats())  # unchanged main: the cache must decide
 
     assert result.outcome == "concurrency_wait"
@@ -1034,6 +1036,8 @@ def test_review23_an_up_to_date_pr_is_cached_too(tmp_path: Path, monkeypatch):
         return real_create_run(project, source, **kwargs)
 
     monkeypatch.setattr(orch, "create_run", counting)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
+
     assert env.run(Seats()).outcome == "idle"  # unchanged heads
     assert made == []  # ls-remote answered; no clone, no fetch
 

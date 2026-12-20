@@ -755,6 +755,8 @@ def test_orchestrator_sites(tmp_path: Path, monkeypatch):
         )
 
     monkeypatch.setattr(orchestrator, "run_l1", lambda *a, **kw: L1Report(verdict="pass"))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", orchestrator.run_l1)
+
     monkeypatch.setattr(orchestrator, "_keep_wip", lambda *a, **kw: None)
     monkeypatch.setattr(orchestrator, "run_verify_after_l1", spy_run_verify_after_l1)
 

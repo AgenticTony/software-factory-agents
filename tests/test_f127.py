@@ -416,9 +416,11 @@ def test_ac_2(tmp_path):
     # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one
     # parse; the orchestrator keeps the other two. S2c-3: the round's and the final
     # review's sites moved to factory/pipeline/reviewrun.py; the pin follows them.
+    # S2d, slice B: the accept round's to factory/pipeline/acceptrecovery.py.
     for relative, expected in (("factory/orchestrator.py", 2),
                                ("factory/pipeline/diffwindow.py", 1),
                                ("factory/pipeline/reviewrun.py", 2),
+                               ("factory/pipeline/acceptrecovery.py", 1),
                                ("factory/eval.py", 1)):
         tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
         # the one parse that accepts nothing: F-124's probe of a seat's
@@ -458,6 +460,7 @@ def test_ac_2(tmp_path):
                 prompts_per_module[relative] = prompts_per_module.get(relative, 0) + 1
     assert sites["review_prompt"] == 4, sites      # round, final, accept, eval
     assert prompts_per_module.get("factory/pipeline/reviewrun.py") == 2, prompts_per_module
+    assert prompts_per_module.get("factory/pipeline/acceptrecovery.py") == 1, prompts_per_module
     # …and the probe itself stays the one parse that accepts nothing: F-124's
     # check of a seat's ``.uncovered`` passes the files and no checklist.
     probe_tree = ast.parse((REPO / "factory/pipeline/diffwindow.py").read_text(encoding="utf-8"))

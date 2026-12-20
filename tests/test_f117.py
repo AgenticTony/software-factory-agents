@@ -169,6 +169,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     env = Env(tmp_path / "refused", tasks=[_task(budget=BUDGET45)])
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 19.9])
@@ -198,6 +200,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         env = Env(tmp_path / f"runs-{extra}", tasks=[_task(budget=BUDGET45)])
         clock = StepClock()
         monkeypatch.setattr(orch, "time", clock)
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
         seats = Fanout(reviews=PASS_VERDICT)
         seats.on_reviewer = _fail_round1_reviews(seats)
         runner = _burn_runner(seats, clock, [45 - (20.0 + extra), 0])
@@ -240,6 +244,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     env = Env75(tmp_path / "ci-refused", tasks=[_task(budget=BUDGET45)])
     step = StepClock()
     monkeypatch.setattr(orch, "time", step)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", step)
+
     fake = ci_seams(monkeypatch, env,
                     Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL}))
     ci = CI(default=[RED, PENDING, RED])
@@ -323,6 +329,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     env = Env(tmp_path / "budget-body", tasks=[_task(budget=BUDGET45)])
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 18.2])
@@ -466,6 +474,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     env.open_pr_error = PublishError("gh refused the PR")
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 18.2])
@@ -690,8 +700,14 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         profile_extra={"commands": {"test": test_cmd}})
     monkeypatch.setattr(orch, "run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 18.2])

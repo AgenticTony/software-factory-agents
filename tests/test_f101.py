@@ -110,6 +110,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     parked = f101.park(tmp_path)
     spy = f101.AcceptSpy(parked.env.repo)
     monkeypatch.setattr(orchestrator, "create_run", spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", spy)
+
     assert parked.accept() == "in_review"
     accept_ref = f"refs/factory/accept/{parked.branch}"
     assert spy.work_accept_refs == {accept_ref: parked.head}
@@ -196,6 +198,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     parked = f101.park(tmp_path)
     spy = f101.AcceptSpy(parked.env.repo)
     monkeypatch.setattr(orchestrator, "create_run", spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", spy)
+
     seats = f101.CleanSeats()
     assert parked.accept(session_runner=seats) == "in_review"
     task = parked.env.task()
@@ -329,6 +333,8 @@ def test_remote_rewritten_between_fetch_and_clone(tmp_path: Path,
         return run
 
     monkeypatch.setattr(orchestrator, "create_run", spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", spy)
+
     with pytest.raises(ApprovalError, match="lease|moved|stale") as exc:
         parked.accept()
     assert "FAILED" not in str(exc.value), (

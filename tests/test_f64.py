@@ -267,6 +267,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     })])
     clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+
     seats = Fanout(reviews=_pass_with_a_finding())
     base = seats.__call__
 
@@ -317,6 +319,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     })])
     late_clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", late_clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", late_clock)
+
     seats = Fanout(reviews=_pass_with_a_finding())
     fail_round1 = _verdict(
         _finding("wrong value returned", severity="major"), declared="fail")

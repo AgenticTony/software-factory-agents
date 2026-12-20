@@ -269,18 +269,23 @@ def test_orchestrator_wires_the_retry_into_both_fan_outs():
     two fan-out sites stay in the orchestrator until the review itself
     moves — and with S2c-3 they have: their one shared parse site is read
     in reviewrun now, and the orchestrator's count is the accept round's
-    own. The event is defined once, there; the policy in neither."""
+    own. The event is defined once, there; the policy in neither.
+
+    F-55 S2d, slice B: the accept round's own parse moved with it to
+    factory/pipeline/acceptrecovery.py; the pin reads it there."""
     source = Path("factory/orchestrator.py").read_text()
     moved = Path("factory/pipeline/reviewrun.py").read_text()
+    accept = Path("factory/pipeline/acceptrecovery.py").read_text()
     # F-55 S2c-3: the round's and the final review's parse — one site, shared by both —
-    # moved into reviewrun with the reviews; the orchestrator keeps the accept round's
-    # own. Each home is held on its own, so a home that holds no site fails.
+    # moved into reviewrun with the reviews; S2d, slice B: the accept round's own
+    # moved to acceptrecovery. Each home is held on its own, so a home that holds
+    # no site fails.
     assert moved.count("parse_reviews_with_retry") >= 2, (
         "the reviews' parse site is not where this pin reads")
-    assert source.count("parse_reviews_with_retry") >= 2
+    assert accept.count("parse_reviews_with_retry") >= 2
     assert '"reviewer_retry"' in moved
-    assert '"reviewer_retry"' not in source
-    assert "def parse_reviews_with_retry" not in source + moved
+    assert '"reviewer_retry"' not in source + accept
+    assert "def parse_reviews_with_retry" not in source + moved + accept
 
 
 # --- round 5: quota voids render honestly ------------------------------------

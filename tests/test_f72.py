@@ -642,6 +642,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     import factory.orchestrator as orch
 
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     env = Env72(tmp_path / "history-secret", tasks=[_dependency_task()])
     seats = Seats(impl_files=[
         {"notes.txt": f"build ref {SEAT_TOKEN}\n",
@@ -668,6 +672,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         raise PublishError("git push of refs/heads/factory/x failed: boom")
 
     monkeypatch.setattr(orch, "push_branch", broken_push)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", broken_push)
+
     result = env.run(seats)
     assert result.outcome == "needs_human", result
     assert result.escalation == "pr_create_failed"
@@ -1228,6 +1234,8 @@ def test_ac_5(tmp_path: Path, monkeypatch, capsys):
         raise RunError("gate crash (scripted)")
 
     monkeypatch.setattr(orch, "run_l1", l1_once)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", l1_once)
+
     loop = run_loop(
         env.queue_path, factory_root=env.root, session_runner=runner,
         open_pr=env.open_pr, now=lambda: OFF_PEAK,

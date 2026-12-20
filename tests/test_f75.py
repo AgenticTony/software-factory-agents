@@ -286,6 +286,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         return real_push(repo, remote, branch, **kwargs)
 
     monkeypatch.setattr(orch, "push_branch", push_spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_spy)
+
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
                      ci_state("pending", checks=((CHECK_NAME, "in_progress"),)),
                      ci_state("failed", checks=((CHECK_NAME, "failure"),)),
@@ -393,6 +395,10 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     )
     env = Env75(tmp_path / "hostile")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     actions = Actions(failed_default=[FAILED_RUN], logs={101: hostile})
     _seams(monkeypatch, env, actions)
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
@@ -472,6 +478,10 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     # round whose new commit carries the run's secret is refused.
     env = Env75(tmp_path / "fence")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     _seams(monkeypatch, env, actions)
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),

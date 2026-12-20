@@ -136,7 +136,11 @@ class GateScript:
         import factory.orchestrator as orch
 
         monkeypatch.setattr(orch, "run_l0", self.run_l0)
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", self.run_l0)
+
         monkeypatch.setattr(orch, "run_l1", self.run_l1)
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", self.run_l1)
+
         return self
 
 

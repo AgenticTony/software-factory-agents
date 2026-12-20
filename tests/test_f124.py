@@ -1461,12 +1461,14 @@ def test_every_review_site_hands_over_the_files():
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
     # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one parse of
     # a seat's verdict — the pin follows it there. S2c-3: the round's and the final
-    # review's sites moved to factory/pipeline/reviewrun.py; the pin follows them and
+    # review's sites moved to factory/pipeline/reviewrun.py; S2d, slice B: the accept
+    # round's to factory/pipeline/acceptrecovery.py; the pin follows them and
     # holds what it finds there, so a home it scans and finds nothing in fails.
     found: dict = {}
     for relative in ("factory/orchestrator.py", "factory/eval.py",
                     "factory/pipeline/diffwindow.py",
-                    "factory/pipeline/reviewrun.py"):
+                    "factory/pipeline/reviewrun.py",
+                    "factory/pipeline/acceptrecovery.py"):
         for name in sites:
             for node in calls(relative, (name,)):
                 assert any(kw.arg == "files" for kw in node.keywords), (
@@ -1478,6 +1480,10 @@ def test_every_review_site_hands_over_the_files():
     assert found.get(("factory/pipeline/reviewrun.py", "review_prompt")) == 2, found
     assert found.get(
         ("factory/pipeline/reviewrun.py", "parse_reviews_with_retry")) == 1, found
+    # the accept round's, in their new home (S2d, slice B)
+    assert found.get(("factory/pipeline/acceptrecovery.py", "review_prompt")) == 1, found
+    assert found.get(
+        ("factory/pipeline/acceptrecovery.py", "parse_reviews_with_retry")) == 1, found
     assert sites["parse_reviews_with_retry"] == 3  # round+final, accept, eval
     assert sites["parse_verdict"] >= 2             # the repair turns
 

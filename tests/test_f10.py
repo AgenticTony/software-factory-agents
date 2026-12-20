@@ -1306,6 +1306,8 @@ def test_default_seat_runner_signature_matches(tmp_path: Path, monkeypatch):
         return seats(*args, **kwargs)
 
     monkeypatch.setattr(orchestrator, "run_session_sandboxed", checked)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_session_sandboxed", checked)
+
     env = Env(tmp_path)
     result = run_once(env.queue_path, factory_root=env.root, open_pr=env.open_pr,
                       protection=lambda r, b: PROTECTED_STRICT,
@@ -1391,6 +1393,8 @@ def test_review1_push_publishes_the_validated_sha_not_the_branch(tmp_path, monke
         return real_push(repo, remote_url, branch, **kwargs)
 
     monkeypatch.setattr(orch, "push_branch", sneaky_push)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", sneaky_push)
+
     env.run(Seats())
 
     branch = env.task()["links"]["branch"]
@@ -1482,6 +1486,8 @@ def test_review2_orchestrator_error_records_attempts_and_bounds_the_loop(
         raise RuntimeError("sandbox exploded")
 
     monkeypatch.setattr(orch, "run_l1", boom)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", boom)
+
     # Review round 2: each loop stops at the first error, so a persistent
     # crash is bounded across invocations by the attempt budget (3 here).
     # F-72: the final invocation PARKS the attempts_exhausted escalation
@@ -1636,6 +1642,8 @@ def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch)
         raise PushRefused("refusing to push: fence")
 
     monkeypatch.setattr(orch, "push_branch", refuse)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", refuse)
+
     seats = Seats()
     result = env.run(seats)
 
@@ -1676,6 +1684,8 @@ def test_review6_loop_stops_on_an_orchestrator_error(tmp_path, monkeypatch):
         raise RuntimeError("sandbox exploded")
 
     monkeypatch.setattr(orch, "run_l1", boom)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", boom)
+
     seats = Seats()
     result = env.loop(seats)
 

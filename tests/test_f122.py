@@ -673,6 +673,8 @@ def test_every_consumer_routes_through_is_quota(tmp_path: Path, monkeypatch):
         return getattr(record, "reason", None) == _PLAIN
 
     monkeypatch.setattr(orch, "is_quota", plain_failure_is_quota)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.is_quota", plain_failure_is_quota)
+
     # F-55: eval and the importer read the classifier through
     # factory.pipeline.accounting, its home now; the round's own paths still
     # read it in the orchestrator, and the moved review code in

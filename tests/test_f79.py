@@ -206,6 +206,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # scans every object in the range. Refused, nothing pushed, and the
     # kept commit is gone (resuming from it could never publish).
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     leaky = f"def answer():\n    return 42  # ref {SEAT_TOKEN}\n"
     p = Parked(tmp_path / "fence", monkeypatch, seats=ObservingSeats(
         impl_files=[{}, {"impl.py": leaky}, {"impl.py": IMPL_WIP}],

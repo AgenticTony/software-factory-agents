@@ -627,6 +627,8 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     env2 = Env(tmp_path / "wall")
     fake = _FakeTime()
     monkeypatch.setattr("factory.orchestrator.time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+
 
     def burn_on_delta(prompt: str) -> None:
         if "## Delta since the last review" in prompt:

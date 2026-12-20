@@ -24,11 +24,11 @@ ORCH = REPO / "factory" / "orchestrator.py"
 #: The pre-existing over-150 functions at 049a3aa, with that day's
 #: measured length as their ceiling (BUILD-ORDER §F-53, amended). Six that
 #: day; two leave as F-55 moves their functions under the cap (`_run_task`
-#: when it became the driver, `run_verifier_fanout` when F-55 split it).
+#: when it became the driver, `run_verifier_fanout` when F-55 split it); one leaves
+#: with its move out of the file (F-55 S2d: `_recover_accept_leased`).
 _CEILINGS = {
     "_sweep_stale_prs": 346,
     "run_once": 331,
-    "_recover_accept_leased": 311,
     "revalidate_pr_base": 164,
 }
 

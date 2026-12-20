@@ -1433,7 +1433,7 @@ def _recover_escalation_pr(
     waiver (task, escalation, head SHA, evidence, who, when) in the
     approval ledger, re-run L0 on that exact SHA with ONLY that class
     waived and continue L1 and review as a normal round
-    (:func:`factory.orchestrator.recover_accept_round`); on pass, mark
+    (:func:`factory.pipeline.acceptrecovery.recover_accept_round`); on pass, mark
     the PR ready and move the task ``needs_human → in_review``. Any new
     commit on the branch voids the waiver (the head is re-read before
     the ready mark). A failed re-run keeps the task ``needs_human`` with
@@ -1572,8 +1572,8 @@ def _recover_escalation_pr(
     )
     if not confirm(f"Accept {escalation} on {task_id} at {head[:12]}?"):
         raise ApprovalDeclined(f"{task_id}: escalation acceptance declined")
-    from factory.orchestrator import recover_accept_round
-
+    from factory.orchestrator import BUILTIN_LAYER_RUNS
+    from factory.pipeline.acceptrecovery import recover_accept_round
     try:
         new_status = recover_accept_round(
             queue, task_id,
@@ -1585,7 +1585,7 @@ def _recover_escalation_pr(
             factory_root=(factory_root or FACTORY_ROOT_DEFAULT),
             session_runner=session_runner,
             pr_head=pr_head or gh_pr_head_sha,
-            pr_ready=pr_ready or gh_pr_ready,
+            pr_ready=pr_ready or gh_pr_ready, builtin_runs=BUILTIN_LAYER_RUNS,
         )
     except RunError as exc:
         raise ApprovalError(str(exc)) from exc

@@ -87,6 +87,9 @@ def _no_real_session(monkeypatch):
                         raising=False)
     monkeypatch.setattr(session_module, "run_session_sandboxed", refused,
                         raising=False)
+    monkeypatch.setattr(
+        "factory.pipeline.acceptrecovery.run_session_sandboxed", refused, raising=False)
+
 
 
 # ------------------------------------------------------------------ AC-1 ---
