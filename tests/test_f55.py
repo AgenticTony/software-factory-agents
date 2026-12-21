@@ -6182,8 +6182,7 @@ def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypat
     (``pr_opened``, the task back to ``in_review``) and an escalation
     draft whose transition never landed (``needs_human``). No round runs
     and no second PR opens on either: the attempt count and the PR count
-    say so. On the base tree d6240a75, unchanged, the same test passes:
-    the move changed where the helper lives, not what the run returns.
+    say so.
     """
     from _support.f72 import _task
     from _support.f75 import CI
@@ -6193,6 +6192,7 @@ def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypat
     import factory.orchestrator as orch
     from factory.config import FactoryConfig
     from factory.orchestrator import RunResult
+    from factory.pipeline import prpublish
     from factory.state import TaskQueue
 
     def requeue_unlinked(env, *drop: str) -> dict:
@@ -6207,7 +6207,7 @@ def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypat
         return task
 
     reached: list = []
-    real = orch._finish_unrecorded_publish
+    real = prpublish._finish_unrecorded_publish
 
     def noting(*args, **kwargs):
         # around the real one: the runs below count their calls of it
