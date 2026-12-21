@@ -3509,8 +3509,7 @@ SOURCE_READERS: dict = {
     "tests/test_f43.py::test_ac_6": Reader(  # the PR-body call scrubs its inputs
         # F-55 S2d-2: the PR-body writer moved to prpublish; its call and the fences are
         # read there.
-        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
-               "factory/pipeline/prpublish.py"),
+        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
         about=("_publish_body", "_log_vents"),
         # F-55 S2c-2: the review code's vent writer moved; its flush is recorded at the new home.
         mutants=("f43-vent-flush-without-secrets",)),

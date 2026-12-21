@@ -6162,3 +6162,97 @@ def test_ac_6_every_reference_follows_the_code():
     twice = ((reader, 5, "a proof: entered twice"), (reader, 5, "a proof: entered twice"))
     with pytest.raises(AssertionError, match="an absence entry twice"):
         f55.unbound_reference_violations(**the_read, absent=twice)
+
+
+def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypatch):
+    """F-55 S2d-2 (R18.1): ``run_once`` hands ``RunResult`` to the moved
+    ``_finish_unrecorded_publish`` and returns what it builds, for both
+    of its outcomes.
+
+    The helper completes the bookkeeping of a publish whose PR opened but
+    whose links never landed: the task came back to the queue with its
+    last attempt carrying the PR url and no link to match. It takes the
+    result's class as an argument — the new module may not import it — so
+    the hand-in at the call is what makes the run's result a
+    ``RunResult``. Found pinned by nothing on 2026-12-21: with ``dict``
+    handed in, the row's whole-file lane read nothing failing (the tests
+    that reach the branch patch the helper, or call it directly).
+
+    Both outcomes, each through ``run_once`` itself: a validated pass
+    (``pr_opened``, the task back to ``in_review``) and an escalation
+    draft whose transition never landed (``needs_human``). No round runs
+    and no second PR opens on either: the attempt count and the PR count
+    say so. On the base tree d6240a75, unchanged, the same test passes:
+    the move changed where the helper lives, not what the run returns.
+    """
+    from _support.f72 import _task
+    from _support.f75 import CI
+    from _support.f76 import Env76
+    from _support.f78 import GREEN, ONE_ATTEMPT
+
+    import factory.orchestrator as orch
+    from factory.config import FactoryConfig
+    from factory.orchestrator import RunResult
+    from factory.state import TaskQueue
+
+    def requeue_unlinked(env, *drop: str) -> dict:
+        """The crash window's signature on disk: the attempt keeps its
+        PR, the links do not, and the task is back in the queue."""
+        queue = TaskQueue(env.queue_path)
+        task = queue.get("T-1")
+        task["links"] = {key: value for key, value in (task.get("links") or {}).items()
+                         if key not in drop}
+        task["status"] = "ready"
+        queue.save()
+        return task
+
+    reached: list = []
+    real = orch._finish_unrecorded_publish
+
+    def noting(*args, **kwargs):
+        # around the real one: the runs below count their calls of it
+        reached.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(orch, "_finish_unrecorded_publish", noting)
+
+    # (a) a validated pass whose links did not land: pr_opened.
+    env = Env76(tmp_path / "pass", tasks=[_task(budget=ONE_ATTEMPT)])
+    assert env.run_once().outcome == "pr_opened"
+    url = env.task("T-1")["links"]["pr"]
+    task = requeue_unlinked(env, "pr")
+    assert task["attempts"][-1].get("pr") == url, task["attempts"][-1]
+
+    result = env.run_once()
+
+    assert type(result) is RunResult, type(result)
+    assert (result.outcome, result.task_id, result.pr, result.escalation) \
+        == ("pr_opened", "T-1", url, None)
+    assert env.task("T-1")["status"] == "in_review"
+    assert env.task("T-1")["links"]["pr"] == url
+    assert len(env.prs) == 1, "a second PR opened for a publish that had one"
+    assert len(env.task("T-1")["attempts"]) == 1, "the recovery spent an attempt"
+
+    # (b) an escalation draft whose transition never landed: needs_human.
+    env, first, attempt, _stored, _trace, _progress = _parked_round(
+        tmp_path / "parked", monkeypatch)
+    assert (first.outcome, attempt["outcome"]) == ("needs_human", "escalated")
+    url = attempt["pr"]
+    task = requeue_unlinked(env, "pr", "escalation_pr")
+    assert task["attempts"][-1].get("pr") == url
+
+    result = env.run_once(ci_state=CI(default=GREEN), config=FactoryConfig(reviewers=1))
+
+    assert type(result) is RunResult, type(result)
+    assert (result.outcome, result.task_id, result.pr, result.escalation) \
+        == ("needs_human", "T-1", url, first.escalation)
+    assert env.task("T-1")["status"] == "needs_human"
+    assert env.task("T-1")["links"]["pr"] == url
+    assert env.task("T-1")["links"]["escalation_pr"] is True
+    assert len(env.prs) == 1, "a second PR opened for an escalation draft that had one"
+    assert len(env.task("T-1")["attempts"]) == 1, "the recovery spent an attempt"
+
+    # the branch itself: ``run_once`` called the helper at each of the four
+    # runs above (the spy wraps the real one), so both recoveries came
+    # through it and not through a round.
+    assert len(reached) == 4, reached
