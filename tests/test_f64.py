@@ -507,6 +507,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         return clock["now"].isoformat(timespec="seconds").replace("+00:00", "Z")
 
     monkeypatch.setattr("factory.orchestrator.now_iso", fake_now_iso)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.now_iso", fake_now_iso)
     # F-55: `attempt_record` lives in factory.pipeline.accounting and reads
     # `now_iso` through ITS module now, so the same clock follows that reader.
     monkeypatch.setattr("factory.pipeline.accounting.now_iso", fake_now_iso)

@@ -627,7 +627,7 @@ def test_review6_merge_failure_classification(tmp_path: Path):
     git text is deterministic. A conflicted repo lists its paths; a clean
     tree lists none (an infrastructure failure would leave none either,
     and raises RunError instead of stale_base)."""
-    from factory.orchestrator import _conflict_paths
+    from factory.pipeline.sweep import _conflict_paths
 
     repo = tmp_path / "conflicted"
     repo.mkdir()
@@ -854,6 +854,8 @@ def test_review16_a_cache_hit_needs_no_clone(tmp_path: Path, monkeypatch):
         return real_create_run(project, source, **kwargs)
 
     monkeypatch.setattr(orch, "create_run", counting)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", counting)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
 
     result = env.run(Seats())  # unchanged main: the cache must decide
@@ -1036,6 +1038,8 @@ def test_review23_an_up_to_date_pr_is_cached_too(tmp_path: Path, monkeypatch):
         return real_create_run(project, source, **kwargs)
 
     monkeypatch.setattr(orch, "create_run", counting)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", counting)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
 
     assert env.run(Seats()).outcome == "idle"  # unchanged heads
@@ -2252,7 +2256,7 @@ def test_no_deploy_target_matches_only_the_none_form(mechanism, expected):
     followed by optional whitespace and an opening paren — anything else
     (``nonexistent-host``, ``nonetheless (vercel)``) is a deploy target,
     so a merged task there must keep waiting for F-14, never close."""
-    from factory.orchestrator import _no_deploy_target
+    from factory.pipeline.sweep import _no_deploy_target
 
     assert _no_deploy_target({
         "deploy": {"mechanism": mechanism},

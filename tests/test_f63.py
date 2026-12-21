@@ -1128,7 +1128,7 @@ def test_close_merged_skips_unledgered(tmp_path: Path):
     )])
     ledger_approve(env.root, env.queue_path, tasks=False)
     ledger = ApprovalLedger.for_project(env.root, "fixture")
-    from factory.orchestrator import _close_merged_tasks
+    from factory.pipeline.sweep import _close_merged_tasks
     assert _close_merged_tasks(env.queue(), env.profile, env.root,
                                ledger=ledger) == []
     assert env.task()["status"] == "in_review"  # not closed, not acted on

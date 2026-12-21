@@ -558,9 +558,10 @@ _EGRESS_MODULES = {
         # F-75: gh's stdout IS attacker text here (CI logs are produced
         # by code a session wrote), so unlike publish.py/mergeorder.py
         # this module is watched. ci.py only BOUNDS and buckets the
-        # bytes — the egress seam itself lives in the orchestrator
-        # (_ci_finding_lines: scrub_session_text → escape_approval_text,
-        # the _esc composition) and in the stored report's
+        # bytes — the egress seam itself lives in factory/pipeline/runsupport.py
+        # (F-55 S2d-1: _ci_finding_lines moved there from the orchestrator:
+        # scrub_session_text → escape_approval_text, the _esc composition)
+        # and in the stored report's
         # scrub_session_value. CIHelperError carries gh's stderr into
         # its message, which leaves only through the trace writer
         # (scrubbed at write, F-30) and never a prompt, note or PR.
@@ -1295,6 +1296,10 @@ def test_review9(tmp_path, monkeypatch):
         lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
                       or real_value(v, s)),
     )
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.scrub_session_value",
+                        lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
+                                              or real_value(v, s)))
     monkeypatch.setattr(
         orch, "scrub_session_text",
         lambda t, s: (counts.__setitem__("text", counts["text"] + 1)
@@ -1315,6 +1320,10 @@ def test_review9(tmp_path, monkeypatch):
     # reader as well.
     import factory.pipeline.seatprompts as seatprompts
     monkeypatch.setattr(seatprompts, "scrub_session_text", orch.scrub_session_text)
+    # F-55 S2d-1 twin: _ci_finding_lines reads this name in factory.pipeline.runsupport now.
+    monkeypatch.setattr("factory.pipeline.runsupport.scrub_session_text", orch.scrub_session_text)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.scrub_session_text", orch.scrub_session_text)
     huge_review = json.dumps({
         "verdict": "pass",
         "findings": [{

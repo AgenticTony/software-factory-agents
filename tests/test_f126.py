@@ -405,6 +405,9 @@ def test_a_record_carries_no_secret(tmp_path: Path, monkeypatch):
     f126.install(monkeypatch, without=(RULE, SECOND), extra=[f126.echo_rule()])
     monkeypatch.setattr(orchestrator, "run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orchestrator.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orchestrator.run_secrets)

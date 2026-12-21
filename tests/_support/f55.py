@@ -1922,9 +1922,14 @@ def _count_entries(monkeypatch, entered: dict) -> None:
     has moved already: ``_record_publish_followup`` lives in the pipeline
     package, and the callers it still has in the orchestrator read it
     there.
+
+    F-55 S2d-1 moved two more: ``_sweep_stale_prs`` is the sweep module's, and its
+    one caller, ``run_once``, reads it in the orchestrator — patched there, the
+    function wrapped through its own home; ``revalidate_pr_base`` is read in the
+    sweep module alone, so its counter is patched there.
     """
     import factory.orchestrator as orch
-    from factory.pipeline import acceptrecovery, accounting, reviewrun
+    from factory.pipeline import acceptrecovery, accounting, reviewrun, sweep
 
     def counted(key: str, real):
         def wrapper(*args, **kwargs):
@@ -1941,11 +1946,11 @@ def _count_entries(monkeypatch, entered: dict) -> None:
     monkeypatch.setattr(reviewrun, "run_verifier_fanout", fanout_count)
     monkeypatch.setattr(acceptrecovery, "run_verifier_fanout", fanout_count)
     monkeypatch.setattr(orch, "_sweep_stale_prs",
-                        counted("_sweep_stale_prs", orch._sweep_stale_prs))
+                        counted("_sweep_stale_prs", sweep._sweep_stale_prs))
     monkeypatch.setattr(acceptrecovery, "_recover_accept_leased",
                         counted("_recover_accept_leased", acceptrecovery._recover_accept_leased))
-    monkeypatch.setattr(orch, "revalidate_pr_base",
-                        counted("revalidate_pr_base", orch.revalidate_pr_base))
+    monkeypatch.setattr(sweep, "revalidate_pr_base",
+                        counted("revalidate_pr_base", sweep.revalidate_pr_base))
     monkeypatch.setattr(orch, "_record_publish_followup",
                         counted("_record_publish_followup", accounting._record_publish_followup))
 
@@ -3522,7 +3527,10 @@ SOURCE_READERS: dict = {
         reads=("factory/pipeline/acceptrecovery.py",), about=("_recover_accept_leased",),
         mutants=("f100-r2-accept-repair-role-dropped",)),
     "tests/test_f100.py::test_r5_run_secrets_refuses_none_config": Reader(
-        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
+        # F-55 S2d-1: the revalidation path's sink call moved to sweep; the no-substitution pin
+        # stays on the orchestrator and is added on sweep.
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py",
+               "factory/pipeline/sweep.py"),
         about=("_recover_accept_leased", "_revalidate_gate_pass"),
         mutants=("f100-r5-accept-sink-loses-the-config",)),
     "tests/test_f121.py::test_every_push_names_the_range_it_publishes": Reader(
@@ -3568,7 +3576,10 @@ SOURCE_READERS: dict = {
         mutants=("f127-missed-the-cut-accepts-a-checklist",
                  "f127-review-parse-without-checklist")),
     "tests/test_f45.py::test_ac_1": Reader(  # every run dir under the run lease
-        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
+        # F-55 S2d-1: the sweep, the re-validation and the gate pass moved to sweep (its
+        # create_run call sites are counted there).
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py",
+               "factory/pipeline/sweep.py"),
         about=("_gates_lint_repair", "_recover_accept_leased", "_revalidate_gate_pass",
                "_run_task", "_sweep_stale_prs", "recover_accept_round", "revalidate_stale_pr",
                "run_once"),

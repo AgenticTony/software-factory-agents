@@ -843,12 +843,14 @@ def test_r5_run_secrets_refuses_none_config(tmp_path: Path, monkeypatch):
     # The revalidation path's sink receives the RUN's config: the
     # captured _sweep_trace_sink kwargs carry it (source-pinned; the
     # guard forbids config=None on these calls).
+    # F-55 S2d-1: the revalidation path's sink call is factory/pipeline/sweep.py's.
     orch = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
-    assert "profile=profile,\n                config=config)" in orch \
-        or "config=config)" in orch
-    # And no FactoryConfig() substitution remains on the ci-fix sweep
-    # (the path that reaches run_secrets at ~4541).
+    sweep = (REPO_ROOT / "factory" / "pipeline" / "sweep.py").read_text()
+    assert "profile=profile,\n                config=config)" in sweep
+    # And no FactoryConfig() substitution remains on the ci-fix sweep, in either
+    # file (the path that reaches run_secrets).
     assert "config if config is not None else FactoryConfig()" not in orch
+    assert "config if config is not None else FactoryConfig()" not in sweep
     # F-55 S2d, slice B: the accept round's own sink call moved with it — held there.
     # F-55 S2d, step 2: the call stands in _accept_gates now, eight spaces in — the same two lines.
     accept = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()

@@ -73,9 +73,17 @@ def _seams(monkeypatch, env: Env75, actions: Actions | None = None):
     """Patch the four F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
     monkeypatch.setattr(orch, "ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
     monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
     monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
     return clock
 
 
@@ -395,6 +403,9 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     )
     env = Env75(tmp_path / "hostile")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (secret,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
@@ -478,6 +489,9 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     # round whose new commit carries the run's secret is refused.
     env = Env75(tmp_path / "fence")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)

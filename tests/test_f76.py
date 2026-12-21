@@ -81,9 +81,17 @@ def _seams(monkeypatch, env: Env76, actions: Actions | None = None):
     """Patch the F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
     monkeypatch.setattr(orch, "ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
     monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
     monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
     return clock
 
 
@@ -110,9 +118,13 @@ def _real_gates(monkeypatch):
     import factory.l1
 
     monkeypatch.setattr(orch, "run_l0", factory.l0.run_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", factory.l0.run_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", factory.l0.run_l0)
 
     monkeypatch.setattr(orch, "run_l1", factory.l1.run_l1)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", factory.l1.run_l1)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", factory.l1.run_l1)
 
 
@@ -277,6 +289,9 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # run's failing text are scrubbed/escaped before the progress log.
     secret = fake_token("f76-flake")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (secret,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
@@ -304,6 +319,9 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # crosses the seam: id, file:line and text.
     secret2 = fake_token("f76-file")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret2,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (secret2,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
@@ -362,9 +380,13 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         return real_l0(profile, repo, *a, **kw)
 
     monkeypatch.setattr(orch, "run_l0", spy_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", spy_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", spy_l0)
 
     monkeypatch.setattr(orch, "run_l1", real_l1)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", real_l1)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", real_l1)
 
     result = env.run_once()
@@ -644,7 +666,11 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     branch = env.task()["links"]["branch"]
     env.push_to_branch(branch, "def answer():\n    return 42  # hand\n",
                        message="first hand fix")
-    real_ls = orch._ls_remote_heads
+    # F-55 S2d-1 (P2): _ls_remote_heads lives in factory/pipeline/gitio.py, and the vouch —
+    # approve's lazy import — reads it there at call time. The seam sits on its home.
+    from factory.pipeline import gitio
+
+    real_ls = gitio._ls_remote_heads
     ls_calls = {"n": 0}
 
     def moving_ls(remote, refs):
@@ -654,14 +680,14 @@ def test_ac_2(tmp_path: Path, monkeypatch):
                                message="moved under the vouch")
         return real_ls(remote, refs)
 
-    monkeypatch.setattr(orch, "_ls_remote_heads", moving_ls)
+    monkeypatch.setattr(gitio, "_ls_remote_heads", moving_ls)
     before = json.dumps(TaskQueue(env.queue_path).get("T-1"),
                         sort_keys=True)
     with pytest.raises(ApprovalError, match="moved"):
         recover_task(TaskQueue(env.queue_path), "T-1", revalidate=True,
                      head=env.remote_branch_sha(branch),
                      factory_root=env.root, pr_state=lambda u: "open")
-    monkeypatch.setattr(orch, "_ls_remote_heads", real_ls)
+    monkeypatch.setattr(gitio, "_ls_remote_heads", real_ls)
     after = json.dumps(TaskQueue(env.queue_path).get("T-1"), sort_keys=True)
     assert after == before, "the moved-head vouch wrote something"
 
@@ -1048,6 +1074,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     q.save()
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     monkeypatch.setattr(orch, "CIActions", lambda: actions)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions)
     result = env.run_once(seats, ci_state=CI(
         by_sha={head: [RED, RED]}, default=GREEN),
         config=FactoryConfig(ci_wait_min=5))
@@ -1076,6 +1104,9 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     _seams(monkeypatch, env, Actions(failed_default=[FAILED_RUN],
                                      logs={101: attack_tail}))
     monkeypatch.setattr(orch, "run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
@@ -1197,12 +1228,16 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         return real_l0(*a, **kw)
 
     monkeypatch.setattr(orch, "run_l0", crashing_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", crashing_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", crashing_l0)
 
     r = env.run_once(seats, ci_state=CI(by_sha={head1: list(RED_SCRIPT)},
                                         default=GREEN),
                      config=FactoryConfig(ci_wait_min=5))
     monkeypatch.setattr(orch, "run_l0", real_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", real_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", real_l0)
 
     assert r.outcome == "error", r

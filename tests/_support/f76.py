@@ -136,9 +136,13 @@ class GateScript:
         import factory.orchestrator as orch
 
         monkeypatch.setattr(orch, "run_l0", self.run_l0)
+        # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+        monkeypatch.setattr("factory.pipeline.sweep.run_l0", self.run_l0)
         monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", self.run_l0)
 
         monkeypatch.setattr(orch, "run_l1", self.run_l1)
+        # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+        monkeypatch.setattr("factory.pipeline.sweep.run_l1", self.run_l1)
         monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", self.run_l1)
 
         return self

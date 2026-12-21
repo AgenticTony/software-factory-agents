@@ -1010,7 +1010,7 @@ def _recover_revalidate_task(
     closed. Refusals write NOTHING. On the owner's word the command
     re-validates the PR's CURRENT remote head against the current
     remote default head through the sweep's OWN code path (the shared
-    :func:`factory.orchestrator.revalidate_stale_pr` — the one re-run
+    :func:`factory.pipeline.sweep.revalidate_stale_pr` — the one re-run
     included, never a copy), under the run lease like every queue
     writer. A pass needs no confirmation prompt: the passing
     re-validation IS the evidence — the task moves
@@ -1025,7 +1025,7 @@ def _recover_revalidate_task(
     """
     from factory.approvals import require_profile_approval
     from factory.contract import contract_hash, load_profile
-    from factory.orchestrator import revalidate_stale_pr
+    from factory.pipeline.sweep import revalidate_stale_pr
     from factory.publish import PublishError as _PublishError
 
     factory_root = factory_root or FACTORY_ROOT_DEFAULT
@@ -1176,7 +1176,7 @@ def _vouch_revalidate_head(
     """
     from factory.approvals import ApprovalLedger, require_profile_approval
     from factory.contract import contract_hash, load_profile
-    from factory.orchestrator import _ls_remote_heads
+    from factory.pipeline import gitio
     from factory.publish import PublishError as _PublishError
 
     factory_root = factory_root or FACTORY_ROOT_DEFAULT
@@ -1224,7 +1224,7 @@ def _vouch_revalidate_head(
     import re as _re
 
     if head is None or not _re.fullmatch(r"[0-9a-f]{12,40}", head):
-        current = _ls_remote_heads(profile["repo"]["remote"],
+        current = gitio._ls_remote_heads(profile["repo"]["remote"],
                                    (branch,)).get(branch, "")
         raise ApprovalError(
             f"{task_id}: an in_review head vouch must NAME the head you "
@@ -1244,9 +1244,9 @@ def _vouch_revalidate_head(
     from factory.state import RunInProgressError as _RunInProgressError
     try:
         with queue.idle_lease():
-            first = _ls_remote_heads(profile["repo"]["remote"],
+            first = gitio._ls_remote_heads(profile["repo"]["remote"],
                                      (branch,)).get(branch, "")
-            second = _ls_remote_heads(profile["repo"]["remote"],
+            second = gitio._ls_remote_heads(profile["repo"]["remote"],
                                       (branch,)).get(branch, "")
             if not first or not second or first != second:
                 shown = (first or "nothing", second or "nothing")

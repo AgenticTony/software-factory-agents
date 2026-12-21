@@ -755,6 +755,8 @@ def test_orchestrator_sites(tmp_path: Path, monkeypatch):
         )
 
     monkeypatch.setattr(orchestrator, "run_l1", lambda *a, **kw: L1Report(verdict="pass"))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", lambda *a, **kw: L1Report(verdict="pass"))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", orchestrator.run_l1)
 
     monkeypatch.setattr(orchestrator, "_keep_wip", lambda *a, **kw: None)

@@ -1486,6 +1486,8 @@ def test_review2_orchestrator_error_records_attempts_and_bounds_the_loop(
         raise RuntimeError("sandbox exploded")
 
     monkeypatch.setattr(orch, "run_l1", boom)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", boom)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", boom)
 
     # Review round 2: each loop stops at the first error, so a persistent
@@ -1684,6 +1686,8 @@ def test_review6_loop_stops_on_an_orchestrator_error(tmp_path, monkeypatch):
         raise RuntimeError("sandbox exploded")
 
     monkeypatch.setattr(orch, "run_l1", boom)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", boom)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", boom)
 
     seats = Seats()

@@ -248,6 +248,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
                               "max_turns": 20, "wall_clock_min": 30})
     monkeypatch.setattr(orch, "run_secrets",
                         lambda *a, **k: ("seat-token-f118",))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets", lambda *a, **k: ("seat-token-f118",))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
@@ -309,7 +311,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     assert attempt7["reason"].startswith(
         "scope_missing: T-1 declares no file scope"), attempt7["reason"]
 
-    from factory.orchestrator import _sweep_escalation
+    from factory.pipeline.sweep import _sweep_escalation
     from factory.state import TaskQueue
 
     sweep_queue = write_queue_pair(
@@ -324,7 +326,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         TaskQueue(sweep_queue), tmp_path / "sw", profile, "T-1",
         escalation="stale_base",
         note="the re-validation failed on the new base\nsecond line",
-        run_id="20260101T000000Z-f11802")
+        run_id="20260101T000000Z-f11802",
+        builtin_runs=orch.BUILTIN_LAYER_RUNS, result_class=RunResult)
     assert result_s.outcome == "needs_human", result_s
     attempt_s = TaskQueue(sweep_queue).get("T-1")["attempts"][-1]
     assert attempt_s["reason"] == (

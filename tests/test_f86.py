@@ -429,6 +429,8 @@ def test_gate_crash_first_pass_no_leak(tmp_path, monkeypatch):
     real_create = orch.create_run
     monkeypatch.setattr(orch, "create_run",
                         _spying_create(created, real_create))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", _spying_create(created, real_create))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", orch.create_run)
 
 
@@ -436,6 +438,8 @@ def test_gate_crash_first_pass_no_leak(tmp_path, monkeypatch):
         raise GateError("checkout HEAD abc is not head_ref PROBE")
 
     monkeypatch.setattr(orch, "run_l0", boom)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", boom)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", boom)
 
     seats = RepairSeats(impl_files=[{"impl.py": IMPL_LINTY}])
@@ -463,6 +467,8 @@ def test_gate_crash_second_pass_no_leak(tmp_path, monkeypatch):
     real_create = orch.create_run
     monkeypatch.setattr(orch, "create_run",
                         _spying_create(created, real_create))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", _spying_create(created, real_create))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", orch.create_run)
 
     real_run_l0 = orch.run_l0
@@ -475,6 +481,8 @@ def test_gate_crash_second_pass_no_leak(tmp_path, monkeypatch):
         raise GateError("checkout HEAD abc is not head_ref PROBE-2")
 
     monkeypatch.setattr(orch, "run_l0", flaky)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", flaky)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", flaky)
 
     seats = RepairSeats(

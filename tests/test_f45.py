@@ -352,6 +352,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         return run
 
     monkeypatch.setattr(orch, "create_run", frozen_create_run)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", frozen_create_run)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", frozen_create_run)
 
 
@@ -392,8 +394,17 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # Mechanical pins on the fix itself, so a refactor cannot silently
     # drop them:
     src = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
-    call = src.index("stale = _sweep_stale_prs(")
-    assert "idle_lease" in src[call - 400:call], (
+    # F-55 S2d-1 (P6): the lease is read from the AST, not from the text. run_once's one
+    # call of _sweep_stale_prs, inside a `with` whose context expression is the call
+    # queue.idle_lease().
+    ro_node = next(node for node in ast.parse(src).body
+                   if isinstance(node, ast.FunctionDef) and node.name == "run_once")
+    sweep_calls = [node for node in ast.walk(ro_node) if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name) and node.func.id == "_sweep_stale_prs"]
+    assert len(sweep_calls) == 1, [node.lineno for node in sweep_calls]
+    lease_withs = [node for node in ast.walk(ro_node) if isinstance(node, ast.With) and any(
+        ast.unparse(item.context_expr) == "queue.idle_lease()" for item in node.items)]
+    assert any(sweep_calls[0] is inner for node in lease_withs for inner in ast.walk(node)), (
         "the _sweep_stale_prs call in run_once must run under queue.idle_lease()"
     )
     # AC-1's writer sweep as a pin: create_run's only call sites in the
@@ -414,7 +425,11 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # F-55 S2d, slice B: the accept round moved to factory/pipeline/acceptrecovery.py —
     # its two clones are counted there, under the same total.
     accept = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()
-    assert src.count("create_run(") + accept.count("create_run(") == 8, (
+    # F-55 S2d-1: the sweep moved to factory/pipeline/sweep.py — its clones are counted
+    # there, under the same total.
+    sweep_src = (REPO_ROOT / "factory" / "pipeline" / "sweep.py").read_text()
+    total = src.count("create_run(") + accept.count("create_run(") + sweep_src.count("create_run(")
+    assert total == 8, (
         "create_run gained or lost a call site: every writer under runs/ "
         "must hold the run lease (sweep under idle_lease, _run_task under "
         "begin_run, the F-72 accept round under idle_lease)"
@@ -656,8 +671,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         assert kw["env"].get("GH_PROMPT_DISABLED") == "1", cmd
 
     # --- leg 4: _fetch_sha uses the same wrapper (not a second mechanism).
-    # Spied at the orchestrator's imported name — the boundary _fetch_sha
-    # actually calls through. ---
+    # Spied at the imported name of each module that calls it — the boundary
+    # _fetch_sha actually calls through. F-55 S2d-1: _fetch_sha is gitio's. ---
+    from factory.pipeline import gitio
+
     wrapped: list[list] = []
     real_remote_call = orch.remote_call
 
@@ -666,9 +683,12 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         return real_remote_call(cmd, **kwargs)
 
     monkeypatch.setattr(orch, "remote_call", remote_call_spy)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.remote_call", remote_call_spy)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.remote_call", remote_call_spy)
+    monkeypatch.setattr(gitio, "remote_call", remote_call_spy)
 
-    fetched = orch._fetch_sha(repo, str(remote), "main")
+    fetched = gitio._fetch_sha(repo, str(remote), "main")
     assert _git(remote, "rev-parse", "refs/heads/main") == fetched
     monkeypatch.undo()
     assert any("fetch" in cmd for cmd in wrapped), (
@@ -676,15 +696,17 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         "one wrapper, not a second mechanism"
     )
     # ... and the wrapper it routes through is publish's one (not a local
-    # twin): the orchestrator imports the very object publish's calls use.
+    # twin): gitio and the orchestrator import the very object publish's
+    # calls use — the orchestrator still calls it.
+    assert gitio.remote_call is publish.remote_call
     assert orch.remote_call is publish.remote_call
     # A timed-out fetch maps to RunError (the orchestrator's error currency).
     server2 = HangingServer()
     try:
         monkeypatch.setattr(publish, "NET_TIMEOUT_SEC", 3, raising=False)
         thread, box = _run_in_thread(
-            lambda: orch._fetch_sha(repo, server2.url(), "main"), timeout=15)
-        assert not thread.is_alive(), "an orchestrator fetch hung untimed"
+            lambda: gitio._fetch_sha(repo, server2.url(), "main"), timeout=15)
+        assert not thread.is_alive(), "a gitio fetch hung untimed"
         assert isinstance(box.get("exc"), RunError), box
         assert "timed out" in str(box["exc"])
     finally:

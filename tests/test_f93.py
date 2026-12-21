@@ -26,7 +26,7 @@ from _support.f72 import Env72, Seats, _task
 
 from factory import orchestrator, state, status
 from factory.approve import approve_task
-from factory.orchestrator import _close_merged_tasks
+from factory.pipeline.sweep import _close_merged_tasks
 from factory.state import TaskQueue, _requeue_target, unmet_dependencies
 from factory.status import render_status, render_task_status
 

@@ -642,6 +642,9 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     import factory.orchestrator as orch
 
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
 
     monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
@@ -1234,6 +1237,8 @@ def test_ac_5(tmp_path: Path, monkeypatch, capsys):
         raise RunError("gate crash (scripted)")
 
     monkeypatch.setattr(orch, "run_l1", l1_once)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", l1_once)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", l1_once)
 
     loop = run_loop(

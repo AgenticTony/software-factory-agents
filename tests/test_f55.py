@@ -3528,10 +3528,11 @@ def _names_the_golden_counters_wrap():
     import inspect
 
     import factory.orchestrator as orch
-    from factory.pipeline import acceptrecovery, accounting, reviewrun
+    from factory.pipeline import acceptrecovery, accounting, reviewrun, sweep
 
+    # F-55 S2d-1: revalidate_pr_base's counter is patched on sweep — read back there too.
     return {(mod.__name__, name): value
-            for mod in (orch, acceptrecovery, accounting, reviewrun)
+            for mod in (orch, acceptrecovery, accounting, reviewrun, sweep)
             for name, value in vars(mod).items()
             if inspect.isroutine(value) or inspect.isclass(value)}
 
@@ -5485,12 +5486,18 @@ def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=Non
     # the same stand-in: the seam guard's rule, and the tests' way since the move.
     l0_gate, l1_gate = gate("l0", l0), gate("l1", l1)
     monkeypatch.setattr("factory.orchestrator.create_run", create_run)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", create_run)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", create_run)
     monkeypatch.setattr("factory.orchestrator.push_branch", push_branch)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_branch)
     monkeypatch.setattr("factory.orchestrator.run_l0", l0_gate)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", l0_gate)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", l0_gate)
     monkeypatch.setattr("factory.orchestrator.run_l1", l1_gate)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", l1_gate)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", l1_gate)
     try:
         recover_task(
