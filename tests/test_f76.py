@@ -80,18 +80,20 @@ FLAKE_GREEN_SCRIPT = [RED, RED, PENDING, GREEN]
 def _seams(monkeypatch, env: Env76, actions: Actions | None = None):
     """Patch the F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -829,6 +831,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # the untrusted heading; its push updates the SAME PR (fast-forward
     # on the same branch); the round counts as an attempt; green on the
     # fixed head ends pr_opened on the same URL.
+    from factory.pipeline import prpublish
     env = Env76(tmp_path / "fix", tasks=[_task(
         budget={"size": "S", "max_attempts": 2, "max_turns": 20,
                 "wall_clock_min": 30})])
@@ -842,14 +845,14 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     attempts_before = len(env.task()["attempts"])
     # the update push carries the LEASE on the proved head (a spy over
     # push_branch; the F-75 in-run pin, replayed at the sweep's entry)
-    real_push = orch.push_branch
+    real_push = prpublish.push_branch
     pushes: list[dict] = []
 
     def spy_push(*a, **kw):
         pushes.append(kw)
         return real_push(*a, **kw)
 
-    monkeypatch.setattr(orch, "push_branch", spy_push)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", spy_push)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", spy_push)
 
     reviewers_before = sum(1 for seat, *_ in seats.calls if seat == "reviewer")
@@ -1073,7 +1076,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     q.get("T-1")["links"]["ci_rerun_heads"] = [head]
     q.save()
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
-    monkeypatch.setattr(orch, "CIActions", lambda: actions)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions)
     result = env.run_once(seats, ci_state=CI(
@@ -1261,7 +1264,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     assert env.run_once(seats, ci_state=CI(default=GREEN)).outcome \
         == "pr_opened"
     head1 = env.remote_branch_sha(env.task()["links"]["branch"])
-    real_fup = orch._finish_unrecorded_publish
+    from factory.pipeline import prpublish
+    real_fup = prpublish._finish_unrecorded_publish
 
     def boom_fup(*a, **kw):
         raise KeyboardInterrupt("operator stop")

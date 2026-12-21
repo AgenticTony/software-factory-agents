@@ -458,7 +458,7 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
     monkeypatch.setattr(reviewrun, "verifier_parallel", spies["verifier_parallel"])
     spies["outside_diff"] = spy("outside_diff", diffwindow.outside_diff)
     monkeypatch.setattr(diffwindow, "outside_diff", spies["outside_diff"])
-    monkeypatch.setattr(orch, "outside_diff", spies["outside_diff"])
+    monkeypatch.setattr("factory.pipeline.prpublish.outside_diff", spies["outside_diff"])
     monkeypatch.setattr(reviewrun, "outside_diff", spies["outside_diff"])
     monkeypatch.setattr("factory.pipeline.acceptrecovery.outside_diff", spies['outside_diff'])
 

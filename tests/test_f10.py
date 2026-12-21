@@ -663,11 +663,11 @@ def test_ac_7(tmp_path: Path, monkeypatch):
         check_pr_body(body.replace("**Door:**", "Door"))
 
     # Orchestrator path: a body missing a section is never pushed or opened.
-    import factory.orchestrator as orchestrator
+    from factory.pipeline import prpublish
 
-    real = orchestrator.build_pr_body
+    real = prpublish.build_pr_body
     monkeypatch.setattr(
-        orchestrator, "build_pr_body",
+        "factory.pipeline.prpublish.build_pr_body",
         lambda *a, **k: real(*a, **k).replace("## Evidence\n", "## Evidenc\n"),
     )
     env2 = Env(tmp_path / "second")
@@ -1378,10 +1378,10 @@ def test_review1_push_publishes_the_validated_sha_not_the_branch(tmp_path, monke
     remote receives must be the validated commit, not whatever the branch
     points at now.
     """
-    from factory import orchestrator as orch
+    from factory.pipeline import prpublish
 
     env = Env(tmp_path)
-    real_push = orch.push_branch
+    real_push = prpublish.push_branch
 
     def sneaky_push(repo, remote_url, branch, **kwargs):
         repo = Path(repo)
@@ -1392,7 +1392,7 @@ def test_review1_push_publishes_the_validated_sha_not_the_branch(tmp_path, monke
         # committing on the current branch already moves it — no -f needed
         return real_push(repo, remote_url, branch, **kwargs)
 
-    monkeypatch.setattr(orch, "push_branch", sneaky_push)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", sneaky_push)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", sneaky_push)
 
     env.run(Seats())
@@ -1635,7 +1635,6 @@ def test_review5_bookkeeping_failure_after_pr_never_opens_a_second_pr(
 def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch):
     """A fence refusal is deterministic: retrying can't make it pass, so it
     escalates on the first occurrence instead of spending the budget."""
-    from factory import orchestrator as orch
     from factory.publish import PushRefused
 
     env = Env(tmp_path)
@@ -1643,7 +1642,7 @@ def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch)
     def refuse(*args, **kwargs):
         raise PushRefused("refusing to push: fence")
 
-    monkeypatch.setattr(orch, "push_branch", refuse)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", refuse)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", refuse)
 
     seats = Seats()
@@ -1659,7 +1658,6 @@ def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch)
 
 
 def test_review6_pr_body_refusal_escalates_immediately(tmp_path, monkeypatch):
-    from factory import orchestrator as orch
     from factory.prbody import PRBodyError
 
     env = Env(tmp_path)
@@ -1667,7 +1665,7 @@ def test_review6_pr_body_refusal_escalates_immediately(tmp_path, monkeypatch):
     def refuse(body):
         raise PRBodyError("missing section: Evidence")
 
-    monkeypatch.setattr(orch, "check_pr_body", refuse)
+    monkeypatch.setattr("factory.pipeline.prpublish.check_pr_body", refuse)
     result = env.run(Seats())
 
     assert (result.outcome, result.escalation) == ("needs_human", "publish_refused")

@@ -4,6 +4,8 @@ F-55 S2d, slice B: created with the share the accept round needs, `_sweep_trace_
 orchestrator imports it from here.
 F-55 S2d-1: `_ci_finding_lines`, `_slice_id_of`, `_ci_bad_names`, `_forget_wip`, the constant
 `_CI_GREEN_DETAILS` and the CI clock seams `ci_clock` and `ci_sleep` joined with the sweep.
+F-55 S2d-2: `_impl_window_refusal`, `_review_drops`, `_review_rerates`, `_esc` and the two wall
+constants `_impl_window_refusal` reads joined with the publish path.
 A leaf: it imports no module of the S2d groups, and never the orchestrator.
 """
 from __future__ import annotations
@@ -116,3 +118,103 @@ def _forget_wip(queue: TaskQueue, factory_root: Path, project: str,
 # scripted window expires in microseconds and no gh runs.
 ci_clock = time.monotonic
 ci_sleep = time.sleep
+
+
+# F-64 AC-1: the wall-clock minutes reserved for the review/verify fan-out.
+# The implementer's timeout is wall_clock_min minus this reserve, so a
+# session can never spend the review window, whatever its record claims —
+# wall clock is measured by the parent (time.monotonic), never from a
+# record. It is a FLOOR, not a ceiling: review gets the reserve plus
+# every minute the implementer left unused. Owner-confirmed 2026-11-10
+# at 15.0: the observed review-pass max is reviewer 4.4 min + verifier
+# 1.0 ≈ 5.4, and a reviewer spending its FULL cap at the observed
+# ~18 s/turn plus the verifier ≈ 6.9 — 15 leaves headroom for large
+# diffs (slower turns) at ~5% of a 150-min budget. Re-runs and later
+# review events draw on what remains beyond it (the wall-backstop
+# refusals below stay for the pathological tail).
+REVIEW_WALL_RESERVE_MIN = 15.0
+
+
+# F-117 AC-1: the smallest implementer window a FIX round may run in.
+# wo19a's round 2 started with 3.3 minutes and was aborted on wall
+# clock with no turns and no cost — a wasted slot that parks anyway. Of
+# the owner's 45 real implementer sessions that finished or hit their
+# turn cap, the shortest took 4.7 minutes, so 5.0 refuses only windows
+# no real session fits. Deliberately low: refusing a round that could
+# have finished costs a whole park. Round 1 is exempt (F-64's rule) —
+# refusing the FIRST round is the static pre-check's job, not this
+# floor's; a resumed run's first round is still round 1.
+FIX_ROUND_MIN_WALL_MIN = 5.0
+
+
+def _impl_window_refusal(round_no: int, remaining_min: float,
+                         wall_clock_min) -> "str | None":
+    """F-117 AC-1: why this round's implementer window cannot run, as
+    the budget_exhausted note — ``None`` when it may.
+
+    ONE rule shared by the round loop and the CI fix round's wall
+    check: a window this loop would refuse must never be promised
+    there. Round 1 keeps F-64's rule exactly (nothing beyond the review
+    reserve); from the SECOND round of a run on, a window under
+    :data:`FIX_ROUND_MIN_WALL_MIN` is refused too, and the note says
+    which of the two happened.
+    """
+    window = remaining_min - REVIEW_WALL_RESERVE_MIN
+    if window <= 0:
+        return (
+            f"wall-clock budget spent before the implementer round: "
+            f"{remaining_min:.1f} of {wall_clock_min} min remain, of "
+            f"which the {REVIEW_WALL_RESERVE_MIN:g}-min review reserve "
+            "is untouchable"
+        )
+    if round_no >= 2 and window < FIX_ROUND_MIN_WALL_MIN:
+        return (
+            f"wall-clock budget spent before the implementer round: "
+            f"{window:.1f} min remain beyond the "
+            f"{REVIEW_WALL_RESERVE_MIN:g}-min review reserve — under "
+            f"the {FIX_ROUND_MIN_WALL_MIN:g}-min minimum a fix round "
+            f"needs ({remaining_min:.1f} of {wall_clock_min} min remain)"
+        )
+    return None
+
+
+def _review_drops(l2) -> list | None:
+    """The attempt record's ``review_drops`` (F-38 AC-3): the verifier's
+    and the nit budget's drops, flattened to finding fields + reason —
+    the reviewer noise the verifier removed, where F-19 can count it.
+    Absent fields are omitted (the schema has no nullable keys); None
+    when nothing was dropped (the field stays absent, not empty)."""
+    if l2 is None or not getattr(l2, "verifier_dropped", None):
+        return None
+    drops = []
+    for entry in l2.verifier_dropped:
+        finding = entry.get("finding") or {}
+        drop = {"text": finding.get("text"), "reason": entry.get("reason")}
+        for key in ("id", "axis", "severity", "file", "line", "reported_by"):
+            if finding.get(key) is not None:
+                drop[key] = finding[key]
+        drops.append(drop)
+    return drops
+
+
+def _review_rerates(l2) -> list | None:
+    """The attempt record's ``review_rerates`` (F-103 AC-2): the re-rates
+    the L2 verifier applied or had refused, each with BOTH sessions'
+    reasons — the audit side of the re-rate-down rule, mirroring
+    :func:`_review_drops`. Absent fields are omitted (the schema has no
+    nullable keys); None when none happened (the field stays absent,
+    not empty)."""
+    if l2 is None or not getattr(l2, "rerated", None):
+        return None
+    return [dict(entry) for entry in l2.rerated]
+
+
+def _esc(st, text: str) -> str:
+    """R1-F4: one escape for every SESSION-written string that
+    reaches an attempt note, a finding line or the PR body —
+    scrub the run's secrets, then make every control character
+    visible (the scope-request precedent: the queue would refuse
+    the raw byte at its next load, orphaning whatever was already
+    pushed)."""
+    return escape_approval_text(scrub_session_text(text, st.egress_secrets))
+

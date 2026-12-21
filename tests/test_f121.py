@@ -107,18 +107,20 @@ def _add_then_delete(repo: Path, line: str) -> tuple[str, str, str]:
 def _ci_seams(monkeypatch, env: Env75, actions: Actions | None = None) -> FakeClock:
     """The four F-75 orchestrator seams (the test_f75 shape)."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -821,7 +823,9 @@ def test_every_push_names_the_range_it_publishes():
     forgets it fails here, never publishes unscanned. And the fence sits
     inside ``push_branch``, before the push, in one place."""
     # F-55 S2d, slice B: the accept round's one push moved to acceptrecovery — both homes are read.
-    homes = ("factory/orchestrator.py", "factory/pipeline/acceptrecovery.py")
+    # F-55 S2d-2: the publish path's three pushes moved to prpublish — it is read too.
+    homes = ("factory/orchestrator.py", "factory/pipeline/acceptrecovery.py",
+             "factory/pipeline/prpublish.py")
     trees = [ast.parse((REPO_ROOT / home).read_text())
              for home in homes]
     calls = [(node, home) for home, tree in zip(homes, trees) for node in ast.walk(tree)

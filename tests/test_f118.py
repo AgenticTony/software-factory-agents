@@ -171,7 +171,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     from factory.publish import PushRefused
 
     env3c = _quota_env(tmp_path / "fence")
-    monkeypatch.setattr(orch, "check_push_content",
+    monkeypatch.setattr("factory.pipeline.prpublish.check_push_content",
                         lambda *a, **k: (_ for _ in ()).throw(
                             PushRefused("the fence refused this range")))
     result3c = env3c.run(Seats(), config=FactoryConfig(ci_wait_min=0))
@@ -513,7 +513,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     """AC-3 — no stored report is empty; every session-bearing attempt
     links one."""
     import factory.orchestrator as orch
-    from factory.orchestrator import _escalation_pr_body
+    from factory.pipeline.prpublish import _escalation_pr_body
     from factory.pipeline.report import _store
 
     empty = {"L0": None, "L1": None, "L2": None}
@@ -592,7 +592,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     task = {"id": "T-1", "title": "t"}
     body = _escalation_pr_body(
         task, "budget_exhausted", "note", reports_dir=reports_dir,
-        run_id="20260101T000000Z-f11800", pushed_tree=None)
+        run_id="20260101T000000Z-f11800", pushed_tree=None,
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert "produced no report content" in body
     assert "implementer" in body and "quota" in body, body
     assert "## L0 summary" not in body  # no gate result rendered from it

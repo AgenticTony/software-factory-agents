@@ -34,6 +34,7 @@ import factory.orchestrator as orch
 from factory.config import FactoryConfig
 from factory.contract import load_tasks
 from factory.mergeorder import CIState
+from factory.pipeline import prpublish
 from factory.publish import PublishError
 
 # The pushed history's explicit identity (F-72's CI lesson: CI has no
@@ -72,18 +73,20 @@ GREEN = ci_state("success", checks=((CHECK_NAME, "success"),))
 def _seams(monkeypatch, env: Env75, actions: Actions | None = None):
     """Patch the four F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -287,13 +290,13 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     _seams(monkeypatch, env, actions)
     pushes: list[dict] = []
-    real_push = orch.push_branch
+    real_push = prpublish.push_branch
 
     def push_spy(repo, remote, branch, **kwargs):
         pushes.append(kwargs)
         return real_push(repo, remote, branch, **kwargs)
 
-    monkeypatch.setattr(orch, "push_branch", push_spy)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", push_spy)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_spy)
 
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),

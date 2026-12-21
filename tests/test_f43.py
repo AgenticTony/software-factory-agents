@@ -711,6 +711,12 @@ _PIPELINE_ALLOW = {
         "parse_verdict", "parse_verifier_vote",
         "_repair_verdict_usable", "_repair_vote_usable", "run_accept_verifier_fanout",
     },
+    # F-55 S2d-2: the publish path and the kept work moved here from the orchestrator.
+    # `scrub_session_text` — the seam itself, on the implementer's notes before the
+    # PR-body writer (allowed there as the seam); `finish` and `result` —
+    # _publish_ci_wait's needs_human landing and its two results, through the
+    # transitions (there they were called `finish` and `_result`, and allowed).
+    "factory/pipeline/prpublish.py": {"scrub_session_text", "finish", "result"},
 }
 for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):
     _relative = _module.relative_to(REPO_ROOT).as_posix()
@@ -773,11 +779,14 @@ def test_ac_6():
     # save, the CLI's keep path and every other module that handles
     # session-derived values (the _EGRESS_MODULES derivation above).
 
-    # (1) every build_pr_body call scrubs BOTH session-text inputs.
+    # (1) every build_pr_body call scrubs BOTH session-text inputs. (F-55 S2d-2: the
+    # PR-body writer moved to factory/pipeline/prpublish.py; rules 1 and 2 follow the
+    # call there, rules 3 and 4 stay with the orchestrator.)
     tree = ast.parse((REPO_ROOT / "factory" / "orchestrator.py").read_text())
-    text_scrubbed = _scrub_assigned_names(tree, "scrub_session_text")
-    value_scrubbed = _scrub_assigned_names(tree, "scrub_session_value")
-    builds = [n for n in ast.walk(tree)
+    publish = ast.parse((REPO_ROOT / "factory" / "pipeline" / "prpublish.py").read_text())
+    text_scrubbed = _scrub_assigned_names(publish, "scrub_session_text")
+    value_scrubbed = _scrub_assigned_names(publish, "scrub_session_value")
+    builds = [n for n in ast.walk(publish)
               if isinstance(n, ast.Call) and _callee_name(n) == "build_pr_body"]
     assert builds, "the PR-body writer is gone — update this enumeration"
     for call in builds:
@@ -785,7 +794,7 @@ def test_ac_6():
         assert notes is not None and (
             _mentions(notes, "scrub_session_text")
             or (isinstance(notes, ast.Name) and notes.id in text_scrubbed)
-        ), f"orchestrator.py:{call.lineno}: implementer notes bypass the seam"
+        ), f"prpublish.py:{call.lineno}: implementer notes bypass the seam"
         reports = _kw(call, "reports")
         assert reports is not None and (
             _mentions(reports, "scrub_session_value")
@@ -794,12 +803,12 @@ def test_ac_6():
                 for n in ast.walk(reports)
             )
         ), (
-            f"orchestrator.py:{call.lineno}: the validator reports (L2 finding "
+            f"prpublish.py:{call.lineno}: the validator reports (L2 finding "
             "text, verdict JSON) bypass the seam"
         )
 
     # (2) the pre-push fence sees the secrets (AC-2's independent check).
-    fences = [n for n in ast.walk(tree)
+    fences = [n for n in ast.walk(publish)
               if isinstance(n, ast.Call) and _callee_name(n) == "check_pr_text"]
     assert fences and any(_kw(c, "secrets") is not None for c in fences), (
         "check_pr_text is called without the seat secrets"
@@ -1300,6 +1309,10 @@ def test_review9(tmp_path, monkeypatch):
     monkeypatch.setattr("factory.pipeline.sweep.scrub_session_value",
                         lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
                                               or real_value(v, s)))
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.scrub_session_value",
+                        lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
+                                                                      or real_value(v, s)))
     monkeypatch.setattr(
         orch, "scrub_session_text",
         lambda t, s: (counts.__setitem__("text", counts["text"] + 1)
@@ -1324,6 +1337,8 @@ def test_review9(tmp_path, monkeypatch):
     monkeypatch.setattr("factory.pipeline.runsupport.scrub_session_text", orch.scrub_session_text)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.scrub_session_text", orch.scrub_session_text)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.scrub_session_text", orch.scrub_session_text)
     huge_review = json.dumps({
         "verdict": "pass",
         "findings": [{

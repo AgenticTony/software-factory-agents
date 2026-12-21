@@ -5493,7 +5493,7 @@ def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=Non
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", create_run)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", create_run)
-    monkeypatch.setattr("factory.orchestrator.push_branch", push_branch)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", push_branch)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_branch)
     monkeypatch.setattr("factory.orchestrator.run_l0", l0_gate)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
@@ -6083,3 +6083,82 @@ def test_an_arbiter_contract_park_s_report_names_the_tree_it_judged(tmp_path):
     assert "ruled the contract at fault" in (attempt.get("note") or ""), attempt.get("note")
     assert runner.judged and runner.moved, "the arbiter's commit did not move the work clone's HEAD"
     assert report["judged_tree"] == runner.judged, (report["judged_tree"], runner.judged)
+
+
+def test_ac_6_every_reference_follows_the_code():
+    """AC-6, the references half: every reference follows the code. A
+    reference through a factory module — an attribute read, a
+    ``getattr``/``hasattr``/``setattr``/``delattr`` with a literal name, a
+    dotted string, a from-import; in ``tests/`` and in the package alike —
+    names what that module binds.
+
+    A seam left on a name's old home dies at run time. So does a plain
+    READ of the kind that failed five tests on 2026-12-21
+    (``real_push = orch.push_branch``: the name was only imported there,
+    and its import went with the code that read it) — but a ``hasattr``
+    asking the same question passes in silence, and so does a ``getattr``
+    with a default. Only an entry of ``f55.ASSERTED_ABSENT`` may ask for a
+    name a module does not bind, each with its file, line and reason; an
+    entry that matches nothing is red by itself, so the list cannot go
+    stale.
+    """
+    problems = f55.unbound_reference_violations()
+    assert not problems, "\n".join(problems)
+    # Each form, on a planted module and a planted reader: named with its
+    # file and line; the same line asking for a name the module binds: nothing.
+    module, reader = "factory.sample_planted", "tests/test_planted.py"
+    bound = {module: "VALUE = 1\n"}
+    head = "import factory.sample_planted as sample\n\n\ndef test_planted(monkeypatch):\n"
+    forms = (
+        ("a read of", "build_pr_body",
+         "    real = sample.build_pr_body\n", "    real = sample.VALUE\n"),
+        ("hasattr of", "build_pr_body",
+         '    assert not hasattr(sample, "build_pr_body")\n',
+         '    assert not hasattr(sample, "VALUE")\n'),
+        ("getattr of", "build_pr_body",
+         '    real = getattr(sample, "build_pr_body", None)\n',
+         '    real = getattr(sample, "VALUE", None)\n'),
+        ("setattr of", "build_pr_body",
+         '    monkeypatch.setattr(sample, "build_pr_body", None)\n',
+         '    monkeypatch.setattr(sample, "VALUE", None)\n'),
+        ("the dotted string of", "push_branch",
+         '    monkeypatch.setattr("factory.sample_planted.push_branch", None)\n',
+         '    monkeypatch.setattr("factory.sample_planted.VALUE", None)\n'),
+        ("the from-import of", "_keep_wip",
+         "    from factory.sample_planted import _keep_wip\n",
+         "    from factory.sample_planted import VALUE\n"),
+    )
+    for how, name, asked_line, bound_line in forms:
+        asked = f55.unbound_reference_violations(
+            planted_tests={reader: head + asked_line}, planted_modules=bound, keys=(reader,))
+        named = f"{reader}:5: {how} `{name}` on `{module}`: the module binds no such name"
+        assert asked == [named], (how, asked)
+        given = f55.unbound_reference_violations(
+            planted_tests={reader: head + bound_line}, planted_modules=bound, keys=(reader,))
+        assert given == [], (how, given)
+    # The package's own files are read with the tests': a factory module's
+    # from-import names what the module it imports from binds.
+    package_reader = "factory.reader_planted"
+    plants = {**bound, package_reader: f"from {module} import _keep_wip\n"}
+    inside = f55.unbound_reference_violations(planted_modules=plants, keys=(package_reader,))
+    assert inside == [f"{package_reader}:1: the from-import of `_keep_wip` on `{module}`: "
+                      "the module binds no such name"], inside
+    plants = {**bound, package_reader: f"from {module} import VALUE\n"}
+    assert f55.unbound_reference_violations(planted_modules=plants, keys=(package_reader,)) == []
+    # An absence entry lets a reference through, and only where it stands;
+    # an entry that matches nothing is a problem of its own.
+    the_read = {"planted_tests": {reader: head + forms[0][2]},
+                "planted_modules": bound, "keys": (reader,)}
+    allowed = f55.unbound_reference_violations(
+        **the_read, absent=((reader, 5, "a proof: the read is asked for on purpose"),))
+    assert allowed == [], allowed
+    elsewhere = f55.unbound_reference_violations(
+        **the_read, absent=((reader, 3, "a proof: the entry names another line"),))
+    the_read_named = (f"{reader}:5: a read of `build_pr_body` on `{module}`: "
+                      "the module binds no such name")
+    assert elsewhere == [the_read_named,
+                         f"{reader}:3: an absence entry that matches no reference — "
+                         "a proof: the entry names another line"], elsewhere
+    twice = ((reader, 5, "a proof: entered twice"), (reader, 5, "a proof: entered twice"))
+    with pytest.raises(AssertionError, match="an absence entry twice"):
+        f55.unbound_reference_violations(**the_read, absent=twice)

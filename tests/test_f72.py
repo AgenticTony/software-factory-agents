@@ -674,7 +674,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     def broken_push(*args, **kwargs):
         raise PublishError("git push of refs/heads/factory/x failed: boom")
 
-    monkeypatch.setattr(orch, "push_branch", broken_push)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", broken_push)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", broken_push)
 
     result = env.run(seats)
@@ -704,16 +704,16 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # with a draft PR, is re-queued (the owner's reset word, simulated the
     # state-layer way), and its next run opens a NEW draft PR: the old one
     # is closed through the close seam, best-effort and recorded.
-    import factory.orchestrator as orch_mod
+    from factory.pipeline import prpublish
 
     closed: list[str] = []
-    original_close = orch_mod.gh_pr_close
+    original_close = prpublish.gh_pr_close
 
     def recording_close(url):
         closed.append(url)
         original_close(url)
 
-    monkeypatch.setattr(orch_mod, "gh_pr_close", recording_close)
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_close", recording_close)
     env = Env72(tmp_path / "superseded",
                 tasks=[_task(budget={"size": "S", "max_attempts": 1,
                                      "max_turns": 20, "wall_clock_min": 30})])

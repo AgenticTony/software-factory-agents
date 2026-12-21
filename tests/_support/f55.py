@@ -1951,7 +1951,7 @@ def _count_entries(monkeypatch, entered: dict) -> None:
                         counted("_recover_accept_leased", acceptrecovery._recover_accept_leased))
     monkeypatch.setattr(sweep, "revalidate_pr_base",
                         counted("revalidate_pr_base", sweep.revalidate_pr_base))
-    monkeypatch.setattr(orch, "_record_publish_followup",
+    monkeypatch.setattr("factory.pipeline.prpublish._record_publish_followup",
                         counted("_record_publish_followup", accounting._record_publish_followup))
 
 
@@ -3507,7 +3507,10 @@ SOURCE_READERS: dict = {
         reads=(ORCHESTRATOR,), everywhere=True),
     "tests/test_f43.py::<module>": Reader(),  # _EGRESS_MODULES: its keys are paths
     "tests/test_f43.py::test_ac_6": Reader(  # the PR-body call scrubs its inputs
-        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py"),
+        # F-55 S2d-2: the PR-body writer moved to prpublish; its call and the fences are
+        # read there.
+        reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
+               "factory/pipeline/prpublish.py"),
         about=("_publish_body", "_log_vents"),
         # F-55 S2c-2: the review code's vent writer moved; its flush is recorded at the new home.
         mutants=("f43-vent-flush-without-secrets",)),
@@ -3534,7 +3537,9 @@ SOURCE_READERS: dict = {
         about=("_recover_accept_leased", "_revalidate_gate_pass"),
         mutants=("f100-r5-accept-sink-loses-the-config",)),
     "tests/test_f121.py::test_every_push_names_the_range_it_publishes": Reader(
-        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
+        # F-55 S2d-2: the publish path's three pushes moved to prpublish.
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py",
+               "factory/pipeline/prpublish.py"),
         about=("_keep_work_pr", "_publish_push", "_recover_accept_leased"),
         # F-55 S2d, slice B: the accept round's push moved with it.
         mutants=("f121-accept-push-without-base-sha",)),
@@ -4420,4 +4425,147 @@ def git_call_violations() -> list:
         if site not in sites:
             problems.append(f"{site}: allowlisted but no longer starts git by hand: "
                             "drop the entry")
+    return problems
+
+
+# ---- F-55 S2d-2: every reference follows the code (AC-6) -----------------------------------------
+# The seam guard reads seams; the move guards read the names a module defines.
+# On 2026-12-21 a gate read five tests red that neither had seen: each read
+# the real function BEFORE patching it (``real_push = orch.push_branch``) — a
+# plain read of a name that was only imported into the orchestrator, whose
+# import the move left unused. A read dies at run time; a ``hasattr``, or a
+# ``getattr`` with a default, asking the same question passes in silence.
+# This guard reads every form.
+
+#: The references that DELIBERATELY ask a factory module for a name it does not
+#: bind — an assertion of absence, as the no-re-export checks make. An entry is
+#: ``(path, line, reason)``. A reference with no entry is a violation; an entry
+#: that matches no reference is one too, so the list cannot go stale.
+ASSERTED_ABSENT: tuple[tuple[str, int, str], ...] = (
+    ("tests/test_f12.py", 597,
+     "F-12: `contract` no longer holds a private `_read`; `read_file` is the one name"),
+    ("tests/test_f26.py", 1273,
+     "F-26: `runs` no longer holds `_new_run_id`; `new_run_id` is the one name"),
+)
+
+# `factory.<module>.<name>` at the least: a string of two parts is a module's own path
+_DOTTED_FACTORY_NAME = re.compile(r"factory(\.[A-Za-z_][A-Za-z0-9_]*){2,}")
+
+
+def _module_named(binder: _Binder, expr: ast.expr, at: ast.AST) -> str | None:
+    """The factory module ``expr`` names where it stands, in the scope ``at`` is
+    resolved in — else None."""
+    ref = binder.chain(expr, at)
+    return ref.module if ref.kind == "module" else None
+
+
+def _binds(world: _World, module: str, name: str) -> bool:
+    """``module`` binds ``name``: its own source assigns or imports it, or the
+    name is a submodule of it."""
+    return name in world.surface(module).bound or world.walk(module, [name]) is not None
+
+
+def _imported_from_module(world: _World, key: str, node: ast.ImportFrom) -> str | None:
+    """The factory module a from-import statement imports FROM — absolute, or
+    relative to the importing module's own package (``key`` is that module's
+    dotted name) — else None."""
+    if node.level == 0:
+        if not node.module or node.module.split(".")[0] != FACTORY:
+            return None
+        return world.walk(FACTORY, node.module.split(".")[1:])
+    package = key.split(".")
+    own = world.factory_modules().get(key)
+    if own is not None and own.name != "__init__.py":
+        package = package[:-1]
+    package = package[:len(package) - (node.level - 1)]
+    if not package or package[0] != FACTORY:
+        return None
+    parts = package[1:] + (node.module.split(".") if node.module else [])
+    return world.walk(FACTORY, parts)
+
+
+def _unbound_in(world: _World, key: str) -> list:
+    """Every reference in ONE file — ``key`` is a factory module's dotted name
+    or a test file's path — through a factory module to a name that module does
+    not bind: ``[(line, how)]``, a line named once."""
+    binder = world.binder(key)
+    found: dict = {}
+    for node in ast.walk(binder.tree):
+        module = name = how = None
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) \
+                and not node.attr.startswith("__"):
+            module = _module_named(binder, node.value, node)
+            name, how = node.attr, "a read of"
+        elif isinstance(node, ast.Call) and len(node.args) >= 2 \
+                and isinstance(node.args[1], ast.Constant) \
+                and isinstance(node.args[1].value, str) and (
+                    (isinstance(node.func, ast.Name)
+                     and node.func.id in ("getattr", "hasattr", "setattr", "delattr"))
+                    or _setattr_call(node)):
+            module = _module_named(binder, node.args[0], node)
+            name, how = node.args[1].value, f"{_dotted(node.func).rsplit('.', 1)[-1]} of"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and _DOTTED_FACTORY_NAME.fullmatch(node.value):
+            *parts, last = node.value.split(".")[1:]
+            module = world.walk(FACTORY, parts)
+            name, how = last, "the dotted string of"
+        elif isinstance(node, ast.ImportFrom):
+            module = _imported_from_module(world, key, node)
+            for alias in node.names:
+                if alias.name == "*" or module is None:
+                    continue
+                if not _binds(world, module, alias.name):
+                    found.setdefault(
+                        node.lineno, f"the from-import of `{alias.name}` on `{module}`")
+            continue
+        if module is not None and name is not None and not _binds(world, module, name):
+            found.setdefault(node.lineno, f"{how} `{name}` on `{module}`")
+    return sorted(found.items())
+
+
+def unbound_reference_violations(planted_tests: dict[str, str] | None = None,
+                                 planted_modules: dict[str, str] | None = None,
+                                 absent: tuple | None = None,
+                                 keys: tuple | None = None) -> list:
+    """Every reference, in ``tests/`` and in the ``factory`` package, through a
+    factory module to a name that module does not bind (AC-6: every reference
+    follows the code): an attribute read, a ``getattr``/``hasattr``/``setattr``/
+    ``delattr`` with a literal name, a dotted string, a from-import. What a
+    module binds is its own source's word (:meth:`_World.surface`); a submodule
+    of it counts as bound.
+
+    A reference may ask for an unbound name only through
+    :data:`ASSERTED_ABSENT` — an assertion of absence — and an entry that
+    matches no reference is a problem of its own. ``absent`` stands in for that
+    list in a proof; ``keys`` names the readers (a factory module's dotted
+    name, a test file's path), every file by default — an absence entry is
+    judged only for a file that was read. Nothing here is cached: the trees,
+    surfaces and binders it reads are, each per file.
+    """
+    world = _World(planted_tests=planted_tests, planted_modules=planted_modules)
+    entries = tuple(ASSERTED_ABSENT if absent is None else absent)
+    assert len({(path, line) for path, line, _reason in entries}) == len(entries), \
+        "an absence entry twice"
+    if keys is not None:
+        readers = tuple(keys)
+    else:
+        readers = tuple(sorted(world.factory_modules()))
+        readers += tuple(sorted(world.test_sources()))
+    problems: list = []
+    matched: set = set()
+    read: set = set()
+    for key in readers:
+        if "/" in key or key in world._planted_modules:
+            path = key
+        else:
+            path = world._path_of(key).relative_to(world._repo).as_posix()
+        read.add(path)
+        for line, how in _unbound_in(world, key):
+            if any(entry[0] == path and entry[1] == line for entry in entries):
+                matched.add((path, line))
+            else:
+                problems.append(f"{path}:{line}: {how}: the module binds no such name")
+    problems += [f"{path}:{line}: an absence entry that matches no reference — {reason}"
+                 for path, line, reason in entries
+                 if (path, line) not in matched and path in read]
     return problems

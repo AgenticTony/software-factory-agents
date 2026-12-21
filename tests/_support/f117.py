@@ -50,18 +50,20 @@ def ci_seams(monkeypatch, env, actions: Actions | None = None) -> FakeClock:
     import factory.orchestrator as orch
 
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
