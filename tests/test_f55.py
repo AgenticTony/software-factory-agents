@@ -2492,15 +2492,17 @@ def _window_stop(env) -> str:
 def test_the_review_s_window_stops_read_the_run_s_wall_clock(tmp_path, monkeypatch):
     """S2c-3: the two review stops judge the peak window on the run's wall
     clock — ``ctx.now()``, the clock ``run_once`` was handed — read in the
-    pipeline module where the stops now live. Three real rounds (the golden
+    pipeline module where the stops now live. Four real rounds (the golden
     stage's own scenarios, with the run's clock injected): with the clock
     outside the window the round publishes and nothing stops; with the
     window open once the implementer's session is done, the ROUND review's
     stop aborts the attempt; with it open once the second round's review
     has answered (a fix round owes a final review), the FINAL review's stop
-    does. The run's clock is the only one any of the three sets: a stop
-    reading any other clock fails one of the three whichever the hour the
-    suite runs in."""
+    does. A fix round whose clock stays outside the window publishes too —
+    its final review must not stop. The run's clock is the only one any of
+    the four sets: a stop reading any other clock fails one of the four
+    whichever the hour the suite runs in (inside the real window on a round
+    that must publish, outside it on one that must stop)."""
     from datetime import datetime
 
     from _support.f72 import OFF_PEAK, STOCKHOLM
@@ -2544,6 +2546,8 @@ def test_the_review_s_window_stops_read_the_run_s_wall_clock(tmp_path, monkeypat
     result, note = scenario("fix_round", "reviewer", round_no=2)
     assert result.outcome == "peak_window", result
     assert note.startswith("peak window before the final review"), note
+    result, note = scenario("fix_round", "never", round_no=2)
+    assert result.outcome == "pr_opened" and not note, (result, note)
 
 def test_the_review_stops_module_imports_neither_the_review_code_nor_the_orchestrator():
     """S2c-3: the import direction is a chain. ``factory/pipeline/reviewstops.py``
