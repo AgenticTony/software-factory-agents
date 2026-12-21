@@ -505,27 +505,9 @@ def revalidate_pr_base(
     # conflicts are read from the index, not git's messages (round-2
     # finding 2). F-45: the shared remote_call wrapper with the merge's
     # own (local) timeout.
-    hardened_git(work.root, "checkout", "-q", "--detach", pr_sha)
-    try:
-        merge = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(work.root), *_IDENTITY,
-             "merge", "--no-edit", default_sha],
-            env_extra={"LC_ALL": "C", "LANG": "C", **GIT_NET_ENV},
-            timeout_sec=_MERGE_TIMEOUT_SEC,
-            what=f"git merge of {branch} onto "
-                 f"{default_branch}@{default_sha[:12]}",
-        )
-    except RemoteCallTimeout as exc:
-        # Round-4 finding 5 + round-5 finding 5: a timeout is a clean
-        # RunError (exit 2, message), never a traceback — and this
-        # merge is local, so the message names the local pathology.
-        raise RunError(
-            f"git merge of {branch} onto "
-            f"{default_branch}@{default_sha[:12]} timed out after "
-            f"{_MERGE_TIMEOUT_SEC}s — a local merge (both commits "
-            "were already fetched): pathological merge or disk "
-            "problem, not the network"
-        ) from exc
+    merge = _revalidate_merge(
+        work, branch=branch, default_branch=default_branch,
+        default_sha=default_sha, pr_sha=pr_sha)
     if merge.returncode != 0:
         conflicts = _conflict_paths(work.root)
         if not conflicts:
@@ -567,33 +549,7 @@ def revalidate_pr_base(
         gate_timeout_sec=gate_timeout_sec, ledger=ledger, config=config)
     flaked: tuple[str, ...] = ()
     if note2 is None:
-        # R1-F4 + R2-2: the first run's failing findings — text AND the
-        # session-derived file:line — ride the egress seam before they
-        # reach any progress note (the assembled line, scrubbed,
-        # escaped, capped, backticks neutralised), and the stored report
-        # is scrubbed at done() (run secrets redacted, structure kept —
-        # no current consumer reads it back into a prompt or PR body;
-        # the publish path's PR-body projection scrubs again anyway).
-        secrets = run_secrets(profile, config=config)
-
-        def flaked_line(f) -> str:
-            # R2-2: the session controls the FILE field too (new_error
-            # parses it from command output) — assemble id + file:line +
-            # text FIRST, then the whole line crosses the seam once,
-            # then the cap, then the backtick neutraliser (a triple
-            # backtick inside a progress entry can break the fenced
-            # JSON the log renders into later prompts).
-            where = f"{f.file}:{f.line}" if f.file else "unknown location"
-            text = (f.text.splitlines()[0] if f.text else "")
-            line = f"{f.id} at {where}: {text}"
-            line = escape_approval_text(
-                scrub_session_text(line, secrets))[:200]
-            return line.replace("`", "'")
-
-        first = [flaked_line(f) for f in l0.findings]
-        if l1 is not None:
-            first += [flaked_line(f) for f in l1.findings]
-        flaked = tuple(first[:5])
+        flaked = _revalidate_flaked(l0, l1, profile=profile, config=config)
     return done(
         {"L0": l0b.to_dict() if l0b else None,
          "L1": l1b.to_dict() if l1b else None,
@@ -606,6 +562,69 @@ def revalidate_pr_base(
         flaked=flaked,
         failed_twice=note2 is not None,
     )
+
+
+def _revalidate_merge(work: RunDir, *, branch: str, default_branch: str,
+                      default_sha: str, pr_sha: str):
+    """The checkout and the merge onto the new default: the merge comes back,
+    a timeout raises (cut from :func:`revalidate_pr_base`, F-55 S2d-1 — every
+    argument keyword-only, and passed as itself)."""
+    hardened_git(work.root, "checkout", "-q", "--detach", pr_sha)
+    try:
+        merge = remote_call(
+            ["git", *GIT_HARDENING, "-C", str(work.root), *_IDENTITY,
+             "merge", "--no-edit", default_sha],
+            env_extra={"LC_ALL": "C", "LANG": "C", **GIT_NET_ENV},
+            timeout_sec=_MERGE_TIMEOUT_SEC,
+            what=f"git merge of {branch} onto "
+                 f"{default_branch}@{default_sha[:12]}",
+        )
+    except RemoteCallTimeout as exc:
+        # Round-4 finding 5 + round-5 finding 5: a timeout is a clean
+        # RunError (exit 2, message), never a traceback — and this
+        # merge is local, so the message names the local pathology.
+        raise RunError(
+            f"git merge of {branch} onto "
+            f"{default_branch}@{default_sha[:12]} timed out after "
+            f"{_MERGE_TIMEOUT_SEC}s — a local merge (both commits "
+            "were already fetched): pathological merge or disk "
+            "problem, not the network"
+        ) from exc
+    return merge
+
+
+def _revalidate_flaked(l0, l1, *, profile: dict,
+                      config: "FactoryConfig | None") -> "tuple[str, ...]":
+    """The lines that name the findings which failed once and passed on the
+    re-run (cut from :func:`revalidate_pr_base`, F-55 S2d-1 — every argument
+    keyword-only, and passed as itself)."""
+    # R1-F4 + R2-2: the first run's failing findings — text AND the
+    # session-derived file:line — ride the egress seam before they
+    # reach any progress note (the assembled line, scrubbed,
+    # escaped, capped, backticks neutralised), and the stored report
+    # is scrubbed at done() (run secrets redacted, structure kept —
+    # no current consumer reads it back into a prompt or PR body;
+    # the publish path's PR-body projection scrubs again anyway).
+    secrets = run_secrets(profile, config=config)
+
+    def flaked_line(f) -> str:
+        # R2-2: the session controls the FILE field too (new_error
+        # parses it from command output) — assemble id + file:line +
+        # text FIRST, then the whole line crosses the seam once,
+        # then the cap, then the backtick neutraliser (a triple
+        # backtick inside a progress entry can break the fenced
+        # JSON the log renders into later prompts).
+        where = f"{f.file}:{f.line}" if f.file else "unknown location"
+        text = (f.text.splitlines()[0] if f.text else "")
+        line = f"{f.id} at {where}: {text}"
+        line = escape_approval_text(
+            scrub_session_text(line, secrets))[:200]
+        return line.replace("`", "'")
+
+    first = [flaked_line(f) for f in l0.findings]
+    if l1 is not None:
+        first += [flaked_line(f) for f in l1.findings]
+    return tuple(first[:5])
 
 
 def revalidate_stale_pr(
@@ -656,6 +675,41 @@ def revalidate_stale_pr(
             config=config)
     finally:
         cleanup_run(work)
+
+
+@dataclass
+class _Sweep:
+    """What one sweep reads, and what it hands on (F-55 S2d-1).
+
+    One record for the sweep's inputs and for what its head derives:
+    the parameters of :func:`_sweep_stale_prs` (their annotations are
+    its own), the fix-round flag bound once per sweep, and what comes
+    from the profile. The lists are the caller's objects, held by
+    identity: the helpers append to them. A helper unpacks the fields
+    it reads at its top, so its moved lines keep their text.
+    """
+    queue: TaskQueue
+    profile: dict
+    factory_root: Path
+    srt_bin_path: Path | None
+    gate_timeout_sec: int
+    states: dict
+    recovery: list[dict]
+    ready: list[str]
+    ci_state: Callable | None
+    not_ready: list[str] | None
+    config: FactoryConfig | None
+    ledger: "ApprovalLedger | None"
+    now: Callable[[], datetime]
+    ci_fix: list | None
+    merged_stamps: list[str] | None
+    builtin_runs: "Sequence[Callable]"
+    result_class: Any
+    fix_flag: list
+    repo_cfg: dict
+    project: str
+    source: Path
+    default_branch: str
 
 
 def _sweep_stale_prs(
@@ -754,24 +808,80 @@ def _sweep_stale_prs(
     # report their lines.
     fix_flag = [False]
 
-    def _count_stamp(task_id: str, links: dict) -> None:
-        # F-106's one count rule, shared by both stamp sites: a stamp
-        # counts when it is NEW — the task was not merged by F-93's one
-        # test a moment before the write.
-        if merged_stamps is not None and not _is_merged(links):
-            merged_stamps.append(task_id)
+    r = _Sweep(
+        queue=queue, profile=profile, factory_root=factory_root,
+        srt_bin_path=srt_bin_path, gate_timeout_sec=gate_timeout_sec,
+        states=states, recovery=recovery, ready=ready, ci_state=ci_state,
+        not_ready=not_ready, config=config, ledger=ledger, now=now,
+        ci_fix=ci_fix, merged_stamps=merged_stamps,
+        builtin_runs=builtin_runs, result_class=result_class,
+        fix_flag=fix_flag, repo_cfg=repo_cfg, project=project,
+        source=source, default_branch=default_branch)
 
+    def _approved(task):
+        return _sweep_approved(r, task)
+
+    r.recovery = [task for task in r.recovery if _approved(task)]
+    _sweep_recovery(r)
+
+    # Recovery stamps are merged-terminal: on a no-deploy profile the
+    # tasks they returned to in_review close now, in this run.
+    _close_merged_tasks(queue, profile, factory_root, ledger=ledger)
+    open_prs = [
+        task for task in queue.doc.get("tasks", [])
+        if task.get("status") == "in_review"
+        and (task.get("links") or {}).get("pr")
+        and (task.get("links") or {}).get("branch")
+        and not _is_merged(task.get("links") or {})
+        # F-72: an escalation draft PR is never re-validated and never
+        # reported ready (only the accept path turns it into a normal
+        # in_review PR, clearing the marker).
+        and not (task.get("links") or {}).get("escalation_pr")
+        and _approved(task)
+    ]
+    if not open_prs:
+        return None
+    for task in open_prs:
+        result = _sweep_pr_dispatch(r, task)
+        if result is not None:
+            return result
+    return None
+
+
+def _sweep_count_stamp(r: _Sweep, task_id: str, links: dict) -> None:
+    """F-106's one count rule, at both stamp sites (cut from `_sweep_stale_prs`)."""
+    # F-106's one count rule, shared by both stamp sites: a stamp
+    # counts when it is NEW — the task was not merged by F-93's one
+    # test a moment before the write.
+    merged_stamps = r.merged_stamps
+    if merged_stamps is not None and not _is_merged(links):
+        merged_stamps.append(task_id)
+
+
+def _sweep_approved(r: _Sweep, task: dict) -> bool:
+    """Whether the sweep may act on a task: its current contract has the
+    owner's approval (cut from `_sweep_stale_prs`)."""
     # F-63 AC-1: the sweep ACTS on tasks (recovery edges from GitHub's
     # PR state, stale-base re-validation, merged closes) — every acted-on
     # task needs a ledger match for its current contract. Unledgered ones
     # are skipped here and reported by run_once's audit; an unapproved
     # contract gets no automatic transition, whatever GitHub says.
-    def _approved(task: dict) -> bool:
-        return ledger is None or ledger.has_contract(
-            task.get("id", ""), contract_hash(task)
-        )
+    ledger = r.ledger
+    return ledger is None or ledger.has_contract(
+        task.get("id", ""), contract_hash(task)
+    )
 
-    recovery = [task for task in recovery if _approved(task)]
+
+def _sweep_recovery(r: _Sweep) -> None:
+    """Loop 1 of the sweep, whole: the recovery edges read from GitHub's PR
+    state (cut from :func:`_sweep_stale_prs`; its lines are their own).
+    """
+    factory_root, profile, project, queue = r.factory_root, r.profile, r.project, r.queue
+    recovery, states = r.recovery, r.states
+
+    def _count_stamp(task_id, links):
+        return _sweep_count_stamp(r, task_id, links)
+
     for task in recovery:
         state = states.get(task["links"]["pr"])
         escalation = park_class(task)
@@ -843,165 +953,121 @@ def _sweep_stale_prs(
             {"run_id": new_run_id(), "outcome": "recovered", "note": note},
             task["id"],
         )
-    # Recovery stamps are merged-terminal: on a no-deploy profile the
-    # tasks they returned to in_review close now, in this run.
-    _close_merged_tasks(queue, profile, factory_root, ledger=ledger)
-    open_prs = [
-        task for task in queue.doc.get("tasks", [])
-        if task.get("status") == "in_review"
-        and (task.get("links") or {}).get("pr")
-        and (task.get("links") or {}).get("branch")
-        and not _is_merged(task.get("links") or {})
-        # F-72: an escalation draft PR is never re-validated and never
-        # reported ready (only the accept path turns it into a normal
-        # in_review PR, clearing the marker).
-        and not (task.get("links") or {}).get("escalation_pr")
-        and _approved(task)
-    ]
-    if not open_prs:
-        return None
-    for task in open_prs:
-        task_id = task["id"]
-        links = task["links"]
-        state = states.get(links["pr"])
-        if state == "merged":
-            # A shipped PR: re-validating it would fail L1's red-first
-            # proof on code that already landed, and its head branch may
-            # be auto-deleted. Round-6 findings 1+2: the stamp makes
-            # merged terminal — later runs never gh-poll this link
-            # again. The task waits in in_review for the F-14 deploy
-            # gate, except on a no-deploy profile, where the close pass
-            # takes it to done/awaiting_owner in this same run.
-            _count_stamp(task_id, links)  # F-106: before the write
-            links["merged"] = links["pr"]
-            links.pop("wip", None)  # F-79: merged — nothing to resume
-            queue.save()
-            wipstore.discard(factory_root, project, task_id)
-            _close_merged_tasks(queue, profile, factory_root, ledger=ledger)
-            continue
-        if state == "closed":
-            # Round-2 finding 5: closed without merging — surface the
-            # task instead of stranding it silently in in_review. The
-            # run id is a real generated one (round-3 finding 4): no
-            # session ran, but audit joins by run_id must not collide
-            # across tasks or escalations. F-79: a closed PR has
-            # nothing left to resume — any kept work goes with it.
-            _forget_wip(queue, factory_root, project, task_id)
-            return _sweep_escalation(
-                queue, factory_root, profile, task_id,
-                escalation="pr_closed",
-                note=(f"GitHub reports the PR closed without merging: "
-                      f"{links['pr']} — re-open it on GitHub and the "
-                      f"next run's sweep moves this task back to "
-                      f"in_review"),
-                run_id=new_run_id(), config=config,
-                builtin_runs=builtin_runs, result_class=result_class,
-            )
-        if state != "open":
-            continue  # unknown (gh failed): not ours to judge or to wedge on
-        branch = links["branch"]
-        # Round-2 finding 7: ls-remote decides the cache hit before any
-        # scratch clone or full fetch. Refinement only — the clone path
-        # below remains the authoritative check.
-        heads = _ls_remote_heads(repo_cfg["remote"], (default_branch, branch))
-        cached = links.get("revalidated")
-        if (cached and heads.get(branch) == cached["pr"]
-                and heads.get(default_branch) == cached["default"]):
-            # F-58 AC-5: cached up-to-date is necessary, not sufficient —
-            # CI state changes without the SHAs moving (a re-run), so the
-            # CI gate runs on every tick, cached or not (and F-76's fix
-            # round with it — an unchanged pair whose CI settled red is
-            # exactly the shape the fix round exists for).
-            result = _sweep_pr_ready_or_ci_fix(
-                queue, profile, task, ci_state=ci_state,
-                head=cached["pr"], default_sha=cached["default"],
-                config=config, ready=ready,
-                not_ready=not_ready if not_ready is not None else [],
-                factory_root=factory_root, now=now,
-                ci_fix=ci_fix, fix_flag=fix_flag,
-                builtin_runs=builtin_runs, result_class=result_class,
-            )
-            if result is not None:
-                return result
-            continue  # cached pair unchanged on the remote: nothing to redo
-        work = create_run(project, source, factory_root=factory_root,
-                          ref=default_branch)
-        try:
-            default_sha = _fetch_sha(work.root, repo_cfg["remote"], default_branch)
-            pr_sha = _fetch_sha(work.root, repo_cfg["remote"], branch)
-            if git_rc(work.root, "merge-base", "--is-ancestor",
-                      default_sha, pr_sha) == 0:
-                # Up to date — and that conclusion is cached too (round-3
-                # finding 6): same pair ⇒ same ancestry, so later ticks
-                # skip at the ls-remote pre-check without cloning.
-                if links.get("revalidated") != {"pr": pr_sha,
-                                                "default": default_sha}:
-                    links["revalidated"] = {"pr": pr_sha, "default": default_sha}
-                    queue.save()
-                result = _sweep_pr_ready_or_ci_fix(
-                    queue, profile, task, ci_state=ci_state,
-                    head=pr_sha, default_sha=default_sha, config=config,
-                    ready=ready, not_ready=not_ready if not_ready is not None
-                    else [], factory_root=factory_root, now=now,
-                    ci_fix=ci_fix, fix_flag=fix_flag,
-                    builtin_runs=builtin_runs, result_class=result_class,
-                )
-                if result is not None:
-                    return result
-                continue  # the PR branch already contains the default head
-            if links.get("revalidated") == {"pr": pr_sha, "default": default_sha}:
-                result = _sweep_pr_ready_or_ci_fix(
-                    queue, profile, task, ci_state=ci_state,
-                    head=pr_sha, default_sha=default_sha, config=config,
-                    ready=ready, not_ready=not_ready if not_ready is not None
-                    else [], factory_root=factory_root, now=now,
-                    ci_fix=ci_fix, fix_flag=fix_flag,
-                    builtin_runs=builtin_runs, result_class=result_class,
-                )
-                if result is not None:
-                    return result
-                continue  # already re-validated against exactly this base
 
-            # Stale: the ONE shared re-validation (F-76) — merge onto the
-            # new base, gates on a fresh clean clone, and, when the first
-            # pass failed a command, one re-run on ANOTHER fresh clone.
-            rv = revalidate_pr_base(
-                queue, profile, task_id, work=work, pr_sha=pr_sha,
-                default_sha=default_sha, branch=branch,
-                factory_root=factory_root, srt_bin_path=srt_bin_path,
-                gate_timeout_sec=gate_timeout_sec, ledger=ledger,
-                config=config)
-            if rv.note is not None:
-                return _sweep_escalation(
-                    queue, factory_root, profile, task_id,
-                    escalation="stale_base", note=rv.note, run_id=rv.run_id,
-                    report_path=rv.report_path, reports=rv.reports,
-                    config=config,
-                    builtin_runs=builtin_runs, result_class=result_class,
-                )
-            # Pass: no attempt (no session ran, no budget spent); the
-            # readiness record is the log entry plus the stored report,
-            # and links.revalidated caches the pair so an unchanged base
-            # is not re-paid on every later run. F-76: a pass that
-            # needed its re-run names the flaked findings — a flaky test
-            # stays visible.
-            note = (f"stale-base re-validation: L0+L1 pass on {branch} "
-                    f"merged onto {default_branch}@{default_sha[:12]} "
-                    f"({rv.report_path.name})")
-            if rv.flaked:
-                note += (" — failed once, passed on re-run (first run: "
-                         + "; ".join(rv.flaked) + ")")
-            queue.get(task_id)["links"]["revalidated"] = {
-                "pr": rv.pair[0], "default": rv.pair[1]}
-            queue.save()
-            _progress_best_effort(
-                ProgressLog.for_task(factory_root, project, task_id),
-                {"run_id": rv.run_id, "outcome": "pass", "note": note},
-                task_id,
-            )
+
+def _sweep_pr_dispatch(r: _Sweep, task):
+    """Loop 2 of the sweep up to the clone: a merged PR, a closed one, an
+    unknown state, and the cached pair. `None` goes on to the next PR — and
+    the helper ENDS by calling the clone, so `None` never means "go on to
+    the clone" (F-55 S2d-1, P3). Its lines are loop 2's own, `continue` now
+    `return None`.
+    """
+    builtin_runs, ci_fix, ci_state, config = r.builtin_runs, r.ci_fix, r.ci_state, r.config
+    default_branch, factory_root, fix_flag = r.default_branch, r.factory_root, r.fix_flag
+    ledger, not_ready, now, profile, project = r.ledger, r.not_ready, r.now, r.profile, r.project
+    queue, ready, repo_cfg, result_class = r.queue, r.ready, r.repo_cfg, r.result_class
+    states = r.states
+
+    def _count_stamp(task_id, links):
+        return _sweep_count_stamp(r, task_id, links)
+
+    task_id = task["id"]
+    links = task["links"]
+    state = states.get(links["pr"])
+    if state == "merged":
+        # A shipped PR: re-validating it would fail L1's red-first
+        # proof on code that already landed, and its head branch may
+        # be auto-deleted. Round-6 findings 1+2: the stamp makes
+        # merged terminal — later runs never gh-poll this link
+        # again. The task waits in in_review for the F-14 deploy
+        # gate, except on a no-deploy profile, where the close pass
+        # takes it to done/awaiting_owner in this same run.
+        _count_stamp(task_id, links)  # F-106: before the write
+        links["merged"] = links["pr"]
+        links.pop("wip", None)  # F-79: merged — nothing to resume
+        queue.save()
+        wipstore.discard(factory_root, project, task_id)
+        _close_merged_tasks(queue, profile, factory_root, ledger=ledger)
+        return None
+    if state == "closed":
+        # Round-2 finding 5: closed without merging — surface the
+        # task instead of stranding it silently in in_review. The
+        # run id is a real generated one (round-3 finding 4): no
+        # session ran, but audit joins by run_id must not collide
+        # across tasks or escalations. F-79: a closed PR has
+        # nothing left to resume — any kept work goes with it.
+        _forget_wip(queue, factory_root, project, task_id)
+        return _sweep_escalation(
+            queue, factory_root, profile, task_id,
+            escalation="pr_closed",
+            note=(f"GitHub reports the PR closed without merging: "
+                  f"{links['pr']} — re-open it on GitHub and the "
+                  f"next run's sweep moves this task back to "
+                  f"in_review"),
+            run_id=new_run_id(), config=config,
+            builtin_runs=builtin_runs, result_class=result_class,
+        )
+    if state != "open":
+        return None  # unknown (gh failed): not ours to judge or to wedge on
+    branch = links["branch"]
+    # Round-2 finding 7: ls-remote decides the cache hit before any
+    # scratch clone or full fetch. Refinement only — the clone path
+    # below remains the authoritative check.
+    heads = _ls_remote_heads(repo_cfg["remote"], (default_branch, branch))
+    cached = links.get("revalidated")
+    if (cached and heads.get(branch) == cached["pr"]
+            and heads.get(default_branch) == cached["default"]):
+        # F-58 AC-5: cached up-to-date is necessary, not sufficient —
+        # CI state changes without the SHAs moving (a re-run), so the
+        # CI gate runs on every tick, cached or not (and F-76's fix
+        # round with it — an unchanged pair whose CI settled red is
+        # exactly the shape the fix round exists for).
+        result = _sweep_pr_ready_or_ci_fix(
+            queue, profile, task, ci_state=ci_state,
+            head=cached["pr"], default_sha=cached["default"],
+            config=config, ready=ready,
+            not_ready=not_ready if not_ready is not None else [],
+            factory_root=factory_root, now=now,
+            ci_fix=ci_fix, fix_flag=fix_flag,
+            builtin_runs=builtin_runs, result_class=result_class,
+        )
+        if result is not None:
+            return result
+        return None  # cached pair unchanged on the remote: nothing to redo
+    return _sweep_pr_clone(r, task, branch)
+
+
+def _sweep_pr_clone(r: _Sweep, task, branch):
+    """Loop 2 of the sweep in the clone: the up-to-date and the
+    already-re-validated cases, and the stale base's one re-validation —
+    `create_run`, the `try` and its `finally` together, as they were. `None`
+    goes on to the next PR; a result is returned up (F-55 S2d-1).
+    """
+    task_id = task["id"]
+    links = task["links"]
+    builtin_runs, ci_fix, ci_state, config = r.builtin_runs, r.ci_fix, r.ci_state, r.config
+    default_branch, factory_root, fix_flag = r.default_branch, r.factory_root, r.fix_flag
+    gate_timeout_sec, ledger, not_ready, now = r.gate_timeout_sec, r.ledger, r.not_ready, r.now
+    profile, project, queue, ready, repo_cfg = r.profile, r.project, r.queue, r.ready, r.repo_cfg
+    result_class, source, srt_bin_path = r.result_class, r.source, r.srt_bin_path
+
+    work = create_run(project, source, factory_root=factory_root,
+                      ref=default_branch)
+    try:
+        default_sha = _fetch_sha(work.root, repo_cfg["remote"], default_branch)
+        pr_sha = _fetch_sha(work.root, repo_cfg["remote"], branch)
+        if git_rc(work.root, "merge-base", "--is-ancestor",
+                  default_sha, pr_sha) == 0:
+            # Up to date — and that conclusion is cached too (round-3
+            # finding 6): same pair ⇒ same ancestry, so later ticks
+            # skip at the ls-remote pre-check without cloning.
+            if links.get("revalidated") != {"pr": pr_sha,
+                                            "default": default_sha}:
+                links["revalidated"] = {"pr": pr_sha, "default": default_sha}
+                queue.save()
             result = _sweep_pr_ready_or_ci_fix(
                 queue, profile, task, ci_state=ci_state,
-                head=rv.pair[0], default_sha=rv.pair[1], config=config,
+                head=pr_sha, default_sha=default_sha, config=config,
                 ready=ready, not_ready=not_ready if not_ready is not None
                 else [], factory_root=factory_root, now=now,
                 ci_fix=ci_fix, fix_flag=fix_flag,
@@ -1009,9 +1075,69 @@ def _sweep_stale_prs(
             )
             if result is not None:
                 return result
-        finally:
-            cleanup_run(work)
-    return None
+            return None  # the PR branch already contains the default head
+        if links.get("revalidated") == {"pr": pr_sha, "default": default_sha}:
+            result = _sweep_pr_ready_or_ci_fix(
+                queue, profile, task, ci_state=ci_state,
+                head=pr_sha, default_sha=default_sha, config=config,
+                ready=ready, not_ready=not_ready if not_ready is not None
+                else [], factory_root=factory_root, now=now,
+                ci_fix=ci_fix, fix_flag=fix_flag,
+                builtin_runs=builtin_runs, result_class=result_class,
+            )
+            if result is not None:
+                return result
+            return None  # already re-validated against exactly this base
+
+        # Stale: the ONE shared re-validation (F-76) — merge onto the
+        # new base, gates on a fresh clean clone, and, when the first
+        # pass failed a command, one re-run on ANOTHER fresh clone.
+        rv = revalidate_pr_base(
+            queue, profile, task_id, work=work, pr_sha=pr_sha,
+            default_sha=default_sha, branch=branch,
+            factory_root=factory_root, srt_bin_path=srt_bin_path,
+            gate_timeout_sec=gate_timeout_sec, ledger=ledger,
+            config=config)
+        if rv.note is not None:
+            return _sweep_escalation(
+                queue, factory_root, profile, task_id,
+                escalation="stale_base", note=rv.note, run_id=rv.run_id,
+                report_path=rv.report_path, reports=rv.reports,
+                config=config,
+                builtin_runs=builtin_runs, result_class=result_class,
+            )
+        # Pass: no attempt (no session ran, no budget spent); the
+        # readiness record is the log entry plus the stored report,
+        # and links.revalidated caches the pair so an unchanged base
+        # is not re-paid on every later run. F-76: a pass that
+        # needed its re-run names the flaked findings — a flaky test
+        # stays visible.
+        note = (f"stale-base re-validation: L0+L1 pass on {branch} "
+                f"merged onto {default_branch}@{default_sha[:12]} "
+                f"({rv.report_path.name})")
+        if rv.flaked:
+            note += (" — failed once, passed on re-run (first run: "
+                     + "; ".join(rv.flaked) + ")")
+        queue.get(task_id)["links"]["revalidated"] = {
+            "pr": rv.pair[0], "default": rv.pair[1]}
+        queue.save()
+        _progress_best_effort(
+            ProgressLog.for_task(factory_root, project, task_id),
+            {"run_id": rv.run_id, "outcome": "pass", "note": note},
+            task_id,
+        )
+        result = _sweep_pr_ready_or_ci_fix(
+            queue, profile, task, ci_state=ci_state,
+            head=rv.pair[0], default_sha=rv.pair[1], config=config,
+            ready=ready, not_ready=not_ready if not_ready is not None
+            else [], factory_root=factory_root, now=now,
+            ci_fix=ci_fix, fix_flag=fix_flag,
+            builtin_runs=builtin_runs, result_class=result_class,
+        )
+        if result is not None:
+            return result
+    finally:
+        cleanup_run(work)
 
 
 @dataclass(frozen=True)
