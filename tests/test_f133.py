@@ -1260,7 +1260,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     reason ``credential_gateway_died``, ``api_status`` None, ``is_quota``
     false, long before the CLI's own retry budget."""
     import factory.gateway as gateway_module
-    from factory.orchestrator import is_quota
+    from factory.pipeline.accounting import is_quota
     from factory.session import SessionConfigError
 
     origin = f133.start_origin(tmp_path, monkeypatch)
@@ -1399,7 +1399,7 @@ def test_gateway_death_is_not_a_review_finding(tmp_path, monkeypatch):
     """A reviewer whose gateway dies carries no verdict: a failed record
     with the infrastructure reason, which is neither a PASS nor a finding."""
     import factory.gateway as gateway_module
-    from factory.orchestrator import is_quota
+    from factory.pipeline.accounting import is_quota
 
     origin = f133.start_origin(tmp_path, monkeypatch)
     try:
