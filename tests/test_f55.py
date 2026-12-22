@@ -3711,14 +3711,19 @@ def test_ac_5():
     """AC-5: ``orchestrator.py`` keeps the run state, the F-54 seam, the
     F-53 phase drivers and the entry points and is at most 3,000 lines;
     the moved code lives in ``factory/pipeline/`` modules of at most 1,600
-    lines; no function of the split is over 150 lines, so F-53's allowlist
-    is empty; nothing moved into an existing module outside the package;
+    lines; no function of the split is over 150 lines but ``run_once``, which
+    keeps its F-53 ceiling of 331 lines (it may shrink, never grow), so F-53's
+    ceiling allowlist ends with that one entry; nothing moved into an
+    existing module outside the package;
     no module re-exports a moved name; the import graph is acyclic.
 
-    Per the 2026-12-09 amendment (#232): every function in
-    ``orchestrator.py`` and ``factory/pipeline/`` is at most 150 lines, so
-    F-53's allowlist ends empty; every other function in ``factory/`` longer
-    than 150 lines at the base is listed by name at its base length
+    Per the 2026-12-09 amendment (#232) and the owner's amendment on
+    ``run_once``: every function in ``orchestrator.py`` and ``factory/pipeline/``
+    is at most 150 lines but ``run_once``, which stays in the orchestrator at
+    its F-53 ceiling of 331 lines (it may shrink, never grow), so F-53's
+    ceiling allowlist ends with that one entry; every other function in
+    ``factory/`` longer than 150 lines at the base is listed by name at its
+    base length
     (``PINNED_LONG_FUNCTIONS``, held to history) and may not grow; and
     every function not on that list is at most 150 lines.
     """

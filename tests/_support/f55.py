@@ -2454,6 +2454,14 @@ FUNCTION_CAP = 150
 ORCHESTRATOR_CAP = 3_000
 PIPELINE_MODULE_CAP = 1_600
 
+#: The owner's amendment of 2026-12-19 (#245), met by the merge of main:
+#: ``run_once`` stays in the orchestrator at its F-53 ceiling of 331 lines
+#: (it may shrink, never grow), and F-53's ceiling allowlist is exactly
+#: that entry: the shape guard reads no other ceiling from it.
+F53_CEILING = 331
+F53_CEILINGS = {"run_once": F53_CEILING}
+RUN_ONCE = ORCHESTRATOR + ":run_once"
+
 #: Every function elsewhere in ``factory/`` longer than the cap at the base,
 #: listed by name at its base length: a ceiling it may shrink under and
 #: never grow past. AC-5 per the 2026-12-09 amendment (#232): the cap covers
@@ -2584,9 +2592,12 @@ def pin_list_violations(pins: dict | None = None, base: dict | None = None) -> l
 
 
 def shape_violations() -> list:
-    """AC-5 per the 2026-12-09 amendment (#232), three parts: (1) no function
-    in ``orchestrator.py`` or ``factory/pipeline/**`` over the cap, and
-    F-53's ceiling allowlist empty; (2) the listed functions no longer than
+    """AC-5 per the 2026-12-09 amendment (#232) and the owner's amendment on
+    ``run_once`` (#245), three parts: (1) no function in
+    ``orchestrator.py`` or ``factory/pipeline/**`` over the cap but
+    ``run_once``, at its F-53 ceiling (it may shrink, never grow), and F-53's
+    ceiling allowlist exactly that entry; (2) the listed functions no longer
+    than
     their base length, the list a subset of the base's over-cap functions;
     (3) every other function in ``factory/`` within the cap. Then the module
     caps. (That nothing moved outside the package: ``move_violations``.)
@@ -2594,12 +2605,14 @@ def shape_violations() -> list:
     problems = []
     functions = factory_functions()
     pinned = dict(PINNED_LONG_FUNCTIONS)
+    ceilings = _f53_ceilings()
     for key, lines in sorted(functions.items()):
         path = key.split(":")[0]
         in_split = path == ORCHESTRATOR or path.startswith(PIPELINE_DIR + "/")
         if in_split:
-            if lines > FUNCTION_CAP:
-                problems.append(f"{key} is {lines} lines (cap {FUNCTION_CAP})")
+            cap = ceilings.get("run_once", F53_CEILING) if key == RUN_ONCE else FUNCTION_CAP
+            if lines > cap:
+                problems.append(f"{key} is {lines} lines (cap {cap})")
         elif key in pinned:
             if lines > pinned.pop(key):
                 problems.append(f"{key} grew to {lines} lines (pinned at "
@@ -2610,9 +2623,9 @@ def shape_violations() -> list:
         problems.append(f"{key} is pinned at {pinned[key]} lines but no longer exists "
                         "(a split or a rename: drop the pin in the same change)")
     problems += pin_list_violations()
-    ceilings = _f53_ceilings()
-    if ceilings:
-        problems.append(f"tests/test_f53.py _CEILINGS is not empty: {ceilings}")
+    if ceilings != F53_CEILINGS:
+        problems.append(f"tests/test_f53.py _CEILINGS is not exactly {F53_CEILINGS}: "
+                        f"{ceilings}")
     for path in split_modules():
         lines = len((REPO / path).read_text(encoding="utf-8").splitlines())
         cap = ORCHESTRATOR_CAP if path == ORCHESTRATOR else PIPELINE_MODULE_CAP
@@ -3920,6 +3933,19 @@ MUTANTS: dict = {
              '        stage = f55.Stage(tmp_path, mp)  # no prompts, no fixture\n'),
         new='    stage = f55.Stage(tmp_path, pytest.MonkeyPatch())  # no prompts, no fixture\n',
         killers=('tests/test_f55.py::test_the_golden_stage_s_patch_is_undone_with_its_test',)),
+    # F-55, the merge of main (the owner's amendment, #245): `run_once` keeps its
+    # F-53 ceiling of 331 lines, so AC-5 honours F-53's allowlist as exactly that
+    # one entry. The two ways it goes wrong: the ceiling grows, or it is dropped.
+    "f53-ceiling-grown": Mutant(
+        file="tests/test_f53.py",
+        old='    "run_once": 331,\n',
+        new='    "run_once": 332,\n',
+        killers=("tests/test_f55.py::test_ac_5",)),
+    "f53-ceiling-dropped": Mutant(
+        file="tests/test_f53.py",
+        old='_CEILINGS = {\n    "run_once": 331,\n}\n',
+        new='_CEILINGS = {}\n',
+        killers=("tests/test_f55.py::test_ac_5",)),
 }
 
 
