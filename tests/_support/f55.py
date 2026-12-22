@@ -3557,10 +3557,9 @@ SOURCE_READERS: dict = {
         # F-55 S2c-3: the review's six store sites moved — two to reviewrun, the
         # four of the window stops to reviewstops.
         # F-55 S2d-3: the L0 escalation's and the arbiter parks' three stores moved
-        # to gaterun; the pin reads its file.
+        # to gaterun — `about` names them, so the pin reads that file.
         reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
-               "factory/pipeline/reviewstops.py", "factory/pipeline/acceptrecovery.py",
-               "factory/pipeline/gaterun.py"),
+               "factory/pipeline/reviewstops.py", "factory/pipeline/acceptrecovery.py"),
         about=("_arbiter_contract_park", "_arbiter_error_park", "_gates_l0_escalation",
                "_park_review_too_large", "_phase_implement", "_phase_round_error",
                "_phase_verdict", "_quota_exhausted", "_recover_accept_leased",
@@ -3586,7 +3585,7 @@ SOURCE_READERS: dict = {
         # create_run call sites are counted there). F-55 S2d-3: the lint repair's
         # second-pass clone moved to gaterun — it is counted there too.
         reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py",
-               "factory/pipeline/sweep.py", "factory/pipeline/gaterun.py"),
+               "factory/pipeline/sweep.py"),
         about=("_gates_lint_repair", "_recover_accept_leased", "_revalidate_gate_pass",
                "_run_task", "_sweep_stale_prs", "recover_accept_round", "revalidate_stale_pr",
                "run_once"),
