@@ -4,16 +4,12 @@
 # (tests/_support/f55.py, opaque_id — one collected id quotes a
 # credential-shaped value).
 #
-# Source: main 74d94e92bd52ba3ca533610d277efb49bdf544da, the commit this branch last merged (the owner's
+# Source: main 36b5d7e7d21a79b5f95c120efe9eb15caf2f69fb, the commit this branch last merged (the owner's
 # amendment of 2026-12-10, #236). A clean clone at that commit, nothing of
 # this branch in it.
 # Collected with: pytest --collect-only -q -p no:cacheprovider tests
-# Method: every line holding "::", digested. 1856 ids.
+# Method: every line holding "::", digested. 1920 ids.
 #
-# The record at 9f09a68, and this one, hold the same 1856 ids. The first
-# record, ca4350c's, held 1847; the 9 new ids are tests/test_f132.py's
-# (F-132, #234, merged from main). Re-record the same way at each later
-# merge of main, and log it in the F-55 entry of .factory/BOOTSTRAP.md.
 tests/test_commit_attribution.py::test_owner_commits_pass
 tests/test_commit_attribution.py::test_claude_identity_is_refused[bffb3f66c88ab259]
 tests/test_commit_attribution.py::test_claude_identity_is_refused[f172c09e7b0f6a5c]
@@ -815,6 +811,70 @@ tests/test_f132.py::test_a_prompt_edited_during_the_eval_leaves_a_report_no_reco
 tests/test_f132.py::test_an_unknown_role_cost_stays_unknown
 tests/test_f132.py::test_ac_3
 tests/test_f132.py::test_ac_4
+tests/test_f133.py::test_ac_1
+tests/test_f133.py::test_f133_no_real_provider_host_in_f133_tests
+tests/test_f133.py::test_ac_2
+tests/test_f133.py::test_gateway_refuses_missing_placeholder
+tests/test_f133.py::test_gateway_refuses_other_placeholder
+tests/test_f133.py::test_gateway_refuses_ended_session_placeholder
+tests/test_f133.py::test_gateway_refuses_placeholder_replayed_from_another_session
+tests/test_f133.py::test_gateway_refuses_another_host
+tests/test_f133.py::test_gateway_refuses_another_host_header
+tests/test_f133.py::test_gateway_refuses_another_path
+tests/test_f133.py::test_gateway_refuses_shapes_the_cli_never_sends
+tests/test_f133.py::test_gateway_refuses_a_header_line_with_a_control_character
+tests/test_f133.py::test_gateway_refuses_a_line_that_is_not_a_connect
+tests/test_f133.py::test_gateway_refuses_a_header_line_it_cannot_read
+tests/test_f133.py::test_the_gateway_bounds_what_one_session_can_hold_open
+tests/test_f133.py::test_a_refused_request_can_finish_sending
+tests/test_f133.py::test_an_over_limit_tunnel_reads_its_connect_before_it_is_refused
+tests/test_f133.py::test_only_a_few_over_limit_connections_wait_to_be_refused
+tests/test_f133.py::test_the_gateway_record_is_bounded_in_events
+tests/test_f133.py::test_nothing_may_precede_the_tls_handshake
+tests/test_f133.py::test_a_connect_with_no_header_lines_is_answered_at_once
+tests/test_f133.py::test_a_connect_head_is_bounded_however_many_short_lines
+tests/test_f133.py::test_a_connect_line_that_does_not_end_in_crlf_is_refused_at_once[71f5c80008b6cff7]
+tests/test_f133.py::test_a_connect_line_that_does_not_end_in_crlf_is_refused_at_once[a80e516bfb196e1c]
+tests/test_f133.py::test_a_connect_line_that_does_not_end_in_crlf_is_refused_at_once[1b2b5d258d7a8970]
+tests/test_f133.py::test_gateway_records_are_host_side_and_bounded
+tests/test_f133.py::test_gateway_response_never_carries_the_credential
+tests/test_f133.py::test_a_body_the_provider_ends_by_closing_is_relayed_whole[6b86b273ff34fce1]
+tests/test_f133.py::test_a_body_the_provider_ends_by_closing_is_relayed_whole[19581e27de7ced00]
+tests/test_f133.py::test_a_body_the_provider_ends_by_closing_is_relayed_whole[25fc0e7096fc6537]
+tests/test_f133.py::test_gateway_streams_unbuffered
+tests/test_f133.py::test_ac_3
+tests/test_f133.py::test_an_endpoint_the_gateway_cannot_carry_is_refused_before_launch
+tests/test_f133.py::test_gateway_death_is_not_a_review_finding
+tests/test_f133.py::test_importer_refuses_bedrock_before_cloning
+tests/test_f133.py::test_ac_4
+tests/test_f133.py::test_gateway_summary_rides_the_session_record
+tests/test_f133.py::test_ac_5
+tests/test_f133.py::test_fanout_two_seats_two_gateways
+tests/test_f133.py::test_choke_point_refuses_a_real_credential
+tests/test_f133.py::test_the_credential_registry_is_emptied_before_every_test
+tests/test_f133.py::test_site_level_a_seat_env_with_the_credential_cannot_reach_the_sandbox
+tests/test_f133.py::test_site_level_the_seam_is_the_one_way_into_a_session_sandbox
+tests/test_f133.py::test_gateway_launch_cannot_be_shadowed
+tests/test_f133.py::test_placeholder_shape
+tests/test_f133.py::test_gateway_owns_the_address_policy
+tests/test_f133.py::test_gateway_refuses_a_connection_that_is_not_the_orchestrator_user
+tests/test_f133.py::test_gateway_sends_the_credential_only_to_a_verified_provider
+tests/test_f133.py::test_scrub_holds_back_a_credential_split_across_writes
+tests/test_f133.py::test_in_sandbox_window_keeps_the_gateway_certificate
+tests/test_f133.py::test_host_side_streams_scrub_the_placeholder
+tests/test_f133.py::test_the_live_tool_call_trace_is_scrubbed_of_the_placeholder
+tests/test_f133.py::test_the_gateway_record_outlives_the_session_until_the_run_is_cleaned
+tests/test_f133.py::test_gateway_launch_isolation_layers
+tests/test_f133.py::test_fanout_refuses_bedrock_at_its_own_seam
+tests/test_f133.py::test_closing_a_dead_gateway_never_removes_a_file_it_did_not_bind
+tests/test_f133.py::test_a_defect_inside_the_relay_fails_closed_and_is_recorded
+tests/test_f133.py::test_a_failed_start_leaves_a_live_gateway_alone
+tests/test_f133.py::test_a_gateway_record_never_holds_a_previous_gateways_events
+tests/test_f133.py::test_the_test_credential_is_not_scrubbed_by_shape_alone
+tests/test_f133.py::test_a_listener_that_does_not_answer_owns_the_socket
+tests/test_f133.py::test_the_handshake_trusts_only_the_gateways_own_nonce
+tests/test_f133.py::test_no_host_process_carries_the_credential_in_argv_or_env
+tests/test_f133.py::test_a_refusal_is_followed_by_a_tls_close
 tests/test_f16.py::test_ac_2
 tests/test_f16.py::test_ac_1
 tests/test_f16.py::test_l2_catch_requires_a_finding_that_names_the_seed

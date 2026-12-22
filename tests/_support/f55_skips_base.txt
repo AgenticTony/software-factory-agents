@@ -3,22 +3,26 @@
 # against its own platform's section; a platform with no section is held
 # against every id recorded here.
 #
-# Source: main 74d94e92bd52ba3ca533610d277efb49bdf544da, the commit this branch last merged (the owner's
+# Source: main 36b5d7e7d21a79b5f95c120efe9eb15caf2f69fb, the commit this branch last merged (the owner's
 # amendment of 2026-12-10, #236): a clean clone at that commit, nothing of
-# this branch in it. Re-recorded 2026-12-11; the records at 9f09a68 and
-# at ca4350c held the same six ids.
+# this branch in it. Re-recorded 2026-12-23; the records at ca4350c, at 9f09a68
+# and at 74d94e9 held the same six ids.
 #
-# [darwin]: the untouched tree at 74d94e9, a full run with -n auto — 1854
-# passed, 2 skipped. The two are the F-06 live halves, which skip unless
-# FACTORY_LIVE_TESTS=1 is set explicitly (selected alone at the base: 2
-# skipped).
+# [darwin]: the untouched tree at 36b5d7e, a full run with -n auto — 1918 passed, 2 skipped.
+# The two are the F-06 live halves, which skip unless FACTORY_LIVE_TESTS=1 is set
+# explicitly (a credential alone never turns them on).
 #
 # [linux]: the same tests, plus the two that skip on a Linux runner by their
 # own declared conditions — a macOS-only seatbelt test (skipif
-# sys.platform != "darwin") and a Flutter test with no SDK on the host. Run
-# on Ubuntu 24.04 under Python 3.13: the six tests whose source carries a
-# skip mark (the AST census of tests/ finds no other) and the two halves —
-# 4 skipped, 4 passed.
+# sys.platform != "darwin") and a Flutter test with no SDK on the host.
+# At 74d94e9, run on Ubuntu 24.04 under Python 3.13: the six tests whose
+# source carries a skip mark (the AST census of tests/ finds no other) and the
+# two halves — 4 skipped, 4 passed. At this base the four ids are carried
+# forward from that record: the census at 36b5d7e finds the same six marks; not re-run on Linux.
+# The Linux reading is owed, and closes before the PR by the Ubuntu 24.04 / 3.13
+# run in the container when Docker is up, or by CI's own test (ubuntu-24.04)
+# jobs on the branch (test_ac_6 compares their skip set with this record); a
+# mismatch is a STOP (the reviewer, 2026-12-23 00:07).
 [darwin]
 tests/test_f06.py::test_ac_3
 tests/test_f06.py::test_ac_4

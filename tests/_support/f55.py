@@ -80,8 +80,8 @@ REPO = Path(__file__).resolve().parents[2]
 #: Owner's amendment of 2026-12-10 (#236): each merge of main moves it, and
 #: the pin list and every recorded baseline are re-derived from that commit
 #: in the same merge. It was ca4350c, main after the F-128 reconcile, until
-#: 9f09a68 was merged, and 9f09a68 until 74d94e9 was.
-BASE_COMMIT = "74d94e92bd52ba3ca533610d277efb49bdf544da"
+#: 9f09a68 was merged, 9f09a68 until 74d94e9 was, and 74d94e9 until 36b5d7e was.
+BASE_COMMIT = "36b5d7e7d21a79b5f95c120efe9eb15caf2f69fb"
 
 ORCHESTRATOR = "factory/orchestrator.py"
 DIFFWINDOW = "factory/pipeline/diffwindow.py"
@@ -2492,7 +2492,7 @@ PINNED_LONG_FUNCTIONS = {
     "factory/importer.py:run_import": 450,
     "factory/importer.py:plan_import": 309,
     "factory/importer.py:_repair_refused_proposal": 295,
-    "factory/importer.py:sdk_import_session": 259,
+    "factory/importer.py:sdk_import_session": 265,
     "factory/importer.py:build_import_prompt": 205,
     "factory/importer.py:render_summary": 189,
     "factory/importer.py:_account_reference": 167,
@@ -2505,15 +2505,15 @@ PINNED_LONG_FUNCTIONS = {
     "factory/l2.py:combine_finding_votes": 194,
     "factory/l2.py:_extract_json": 168,
     "factory/publish.py:check_push_content": 186,
-    "factory/sandbox.py:build_settings": 344,
-    "factory/sandbox.py:run_sandboxed": 227,
+    "factory/sandbox.py:build_settings": 359,
+    "factory/sandbox.py:run_sandboxed": 260,
     "factory/sandbox.py:_toolchain_allowread": 167,
     "factory/session.py:run_session": 450,
-    "factory/session.py:_run_prepared": 286,
-    "factory/session.py:run_session_sandboxed": 247,
+    "factory/session.py:_run_prepared": 359,
+    "factory/session.py:run_session_sandboxed": 256,
     "factory/session.py:run_sessions_parallel": 199,
-    "factory/session.py:build_options": 167,
-    "factory/session.py:_fanout_sandboxed": 152,
+    "factory/session.py:build_options": 169,
+    "factory/session.py:_fanout_sandboxed": 154,
     "factory/state.py:TaskQueue.recover_attempts": 151,
     "factory/status.py:gates_report": 222,
     "factory/status.py:render_status": 219,
