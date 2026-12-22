@@ -1640,7 +1640,7 @@ def _transition_world(world: _World) -> tuple:
 
 
 def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str | None":
-    """Why the seams of ONE test on ``name`` — on every module in
+    """Why the seams of one FAMILY on ``name`` — on every module in
     ``modules`` — no longer reach every reader they reached at the base,
     or None when together they do.
 
@@ -1658,8 +1658,9 @@ def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str |
     A helper read by code in two modules needs a seam on both, in the same
     test: judged one at a time each would be flagged for the readers the
     other reaches, and the second seam could never clear the first. The
-    group is one test function's seams — never a whole file's, or a test
-    that patches one module would be excused by an unrelated test.
+    group is one family's seams — one re-set of the name in one test
+    (`_seam_family`) — never a whole file's, or a test that patches one
+    module would be excused by an unrelated test.
 
     One read is not through a module global the reader looks up itself: the
     run context's clock (S2c-2). A function that calls ``ctx.monotonic()``
@@ -1754,6 +1755,67 @@ def _check_name(world: _World, rel: str, call: ast.Call, module: str, name: str)
     # with the test's other seams on that name: :func:`seam_report`.
 
 
+def _patched_name(call: ast.Call) -> "str | None":
+    """The name a ``setattr`` call patches, when it is written as a constant
+    (``setattr(module, "name", value)`` or ``setattr("dotted.name", value)``);
+    None otherwise."""
+    args = call.args
+    if len(args) >= 2 and isinstance(args[1], ast.Constant) and isinstance(args[1].value, str):
+        return args[1].value
+    if (args and isinstance(args[0], ast.Constant) and isinstance(args[0].value, str)
+            and len(args) == 2):
+        return args[0].value.rsplit(".", 1)[-1]
+
+
+def _statement_lists(tree: ast.AST) -> dict:
+    """``id(statement) -> (the statement list holding it, its index in it)`` for
+    every statement that is an element of a statement list of ``tree``: a
+    module's, a function's, a class's, a with's, a loop's, an else, a finally,
+    a handler's, a match case's."""
+    holders: dict = {}
+    for parent in ast.walk(tree):
+        for _field, value in ast.iter_fields(parent):
+            if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
+                for index, statement in enumerate(value):
+                    holders[id(statement)] = (value, index)
+    return holders
+
+
+def _seam_family(binder: "_Binder", call: ast.Call, holders: dict) -> int:
+    """The first line of the family ``call``'s seam belongs to: the run of
+    seam statements on its name that stand next to each other in one
+    statement list.
+
+    A family is ONE re-set of a name — a with's, a loop's or a try's body as
+    much as a function's. (Blank lines and comments are no statement; an
+    import statement may stand between two seams: it is no seam, and a
+    deferred import is no re-set.) A statement of any other kind ends the
+    run: a seam nested in one, a conditional twin for instance, belongs to a
+    family of its own. A scope that sets the same name twice — a clock
+    re-set for a second round — holds two families, each judged with its own
+    seams alone. Until F-55 S2d-3 the group was the whole test function's
+    seams, and the first round's twin covered the second's (the reviewer,
+    2026-12-22 14:41: fourteen `gaterun.time` twins could be dropped with the
+    guard green)."""
+    name = _patched_name(call)
+    statement = call
+    while statement is not None and id(statement) not in holders:
+        statement = binder.parents.get(statement)
+    if statement is None or name is None:
+        return call.lineno   # nothing stands with it: a family of its own
+    block, index = holders[id(statement)]
+
+    def joins(item: ast.stmt) -> bool:
+        return isinstance(item, (ast.Import, ast.ImportFrom)) or (
+            isinstance(item, ast.Expr) and _setattr_call(item.value)
+            and _patched_name(item.value) == name)
+
+    first = index
+    while first > 0 and joins(block[first - 1]):
+        first -= 1
+    return block[first].lineno
+
+
 def seam_report(planted_tests: dict[str, str] | None = None,
                 planted_modules: dict[str, str] | None = None,
                 planted_base: dict[str, str] | None = None) -> list[Seam]:
@@ -1773,17 +1835,24 @@ def seam_report(planted_tests: dict[str, str] | None = None,
     checked = []
     for rel in world.test_sources():
         binder = world.binder(rel)
+        holders = _statement_lists(binder.tree)
         for node in ast.walk(binder.tree):
             if _setattr_call(node):
-                checked.append((_check(world, binder, rel, node), _enclosing_scope(binder, node)))
-    # The modules each test patches each name on: its live seams, together.
+                seam = _check(world, binder, rel, node)
+                checked.append((seam, _seam_family(binder, node, holders)))
+    # The modules each FAMILY of seams patches its name on: its live seams, together. A family is
+    # one re-set of the name (`_seam_family`): the seam statements next to each other in one
+    # statement list. Until F-55 S2d-3 the group was a test function's seams, and a function
+    # that re-set a clock for a second round let the first round's twin cover the second's:
+    # fourteen `gaterun.time` twins could be dropped with the guard green (the reviewer,
+    # 2026-12-22 14:41).
     groups: dict = {}
-    for seam, scope in checked:
+    for seam, family in checked:
         if seam.status == LIVE:
-            groups.setdefault((seam.file, scope, seam.name), set()).add(seam.target)
+            groups.setdefault((seam.file, family, seam.name), set()).add(seam.target)
     seams = []
-    for seam, scope in checked:
-        partial = (_partial_seam(world, frozenset(groups[(seam.file, scope, seam.name)]),
+    for seam, family in checked:
+        partial = (_partial_seam(world, frozenset(groups[(seam.file, family, seam.name)]),
                                  seam.name) if seam.status == LIVE else None)
         seams.append(seam if partial is None
                      else dataclasses.replace(seam, status=DEAD, reason=partial))

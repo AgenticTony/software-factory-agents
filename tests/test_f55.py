@@ -6268,3 +6268,115 @@ def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypat
     # runs above (the spy wraps the real one), so both recoveries came
     # through it and not through a round.
     assert len(reached) == 4, reached
+
+
+# --------------------------------------------------------------------------
+# AC-4(a): the seam guard judges each re-set of a name on its own (F-55 S2d-3)
+# --------------------------------------------------------------------------
+#: The shapes, each a planted test file: (its source, the seams the guard
+#: must flag — ``(line, the module patched)``). On this tree a clock seam on
+#: `time` is whole on exactly these three modules together: any two of them
+#: leave a partial family. Each shape sets them through their dotted names,
+#: so the file needs no import of its own.
+RESET_SHAPES = {
+    # One clock set twice for two rounds, in one statement list: the guard
+    # flags the second round's two seams — its gaterun twin is gone — and
+    # none of the first round's.
+    "tests/_planted_f55_rounds.py": ('''
+def test_two_rounds(monkeypatch):
+    clock, later = object(), object()
+    monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    run()
+    monkeypatch.setattr("factory.orchestrator.time", later)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
+''', [(8, "factory.orchestrator"), (9, "factory.pipeline.acceptrecovery")]),
+    # A conditional twin set, whole in itself, between the rounds: it is a
+    # family of its own and ends the first round's run. A seam nested in a
+    # neighbouring statement must not glue the two rounds together.
+    "tests/_planted_f55_conditional.py": ('''
+def test_two_rounds_around_a_conditional(monkeypatch):
+    clock, later = object(), object()
+    monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    if seats:
+        monkeypatch.setattr("factory.orchestrator.time", later)
+        monkeypatch.setattr("factory.pipeline.gaterun.time", later)
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
+    monkeypatch.setattr("factory.orchestrator.time", later)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
+''', [(11, "factory.orchestrator"), (12, "factory.pipeline.acceptrecovery")]),
+    # An import statement may stand between two seams of one family: it is
+    # no seam, and a deferred import is no re-set. The family is whole.
+    "tests/_planted_f55_import.py": ('''
+def test_twins_around_an_import(monkeypatch):
+    clock = object()
+    monkeypatch.setattr("factory.orchestrator.time", clock)
+    import factory.pipeline.gaterun  # deferred: the L0 pass reads it late
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    run()
+''', []),
+    # A re-set written with ``raising`` as a third positional argument (the
+    # guard reads that form as out of scope) is a statement of another kind:
+    # it ends the run, and what follows is judged on its own.
+    "tests/_planted_f55_three_arguments.py": ('''
+def test_a_reset_in_the_three_argument_form(monkeypatch):
+    clock, later = object(), object()
+    monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    monkeypatch.setattr("factory.orchestrator.time", later, False)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
+''', [(8, "factory.pipeline.acceptrecovery")]),
+    # A statement list of its own inside an ``else`` branch: one seam there
+    # is a family of its own, not a fourth member of the round above it.
+    "tests/_planted_f55_else.py": ('''
+def test_a_twin_set_in_an_else_branch(monkeypatch):
+    clock, later = object(), object()
+    monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    if seats:
+        pass
+    else:
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
+    run()
+''', [(10, "factory.pipeline.acceptrecovery")]),
+    # The same inside a ``match`` case.
+    "tests/_planted_f55_match.py": ('''
+def test_a_twin_set_in_a_match_case(monkeypatch):
+    clock, later = object(), object()
+    monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    match seats:
+        case 1:
+            monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
+    run()
+''', [(9, "factory.pipeline.acceptrecovery")]),
+}
+
+
+def test_the_seam_guard_judges_each_reset_of_a_name_on_its_own():
+    """AC-4(a), F-55 S2d-3: the seam guard judges each re-set of a name with
+    its own seams alone.
+
+    A family is the run of seam statements on one name that stand next to
+    each other in one statement list (``f55._seam_family``); an import may
+    stand between them, and any other statement ends the run. Until S2d-3
+    the group was a test function's seams, so a clock re-set for a second
+    round was covered by the first round's twin: fourteen ``gaterun.time``
+    twins could be dropped with the guard green (the reviewer, 2026-12-22
+    14:41). Each planted file in ``RESET_SHAPES`` is one shape; the lines
+    the guard flags in it must be exactly the ones named, and no other.
+    """
+    report = f55.seam_report(
+        planted_tests={path: source for path, (source, _flagged) in RESET_SHAPES.items()})
+    for path, (_source, flagged) in RESET_SHAPES.items():
+        read = sorted((seam.line, seam.target) for seam in report
+                      if seam.file == path and seam.status == f55.DEAD)
+        assert read == flagged, (path, read,
+                                 [seam.render() for seam in report if seam.file == path])
