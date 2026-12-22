@@ -355,6 +355,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", frozen_create_run)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", frozen_create_run)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", frozen_create_run)
 
 
     box: dict = {}
@@ -428,7 +430,11 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # F-55 S2d-1: the sweep moved to factory/pipeline/sweep.py — its clones are counted
     # there, under the same total.
     sweep_src = (REPO_ROOT / "factory" / "pipeline" / "sweep.py").read_text()
-    total = src.count("create_run(") + accept.count("create_run(") + sweep_src.count("create_run(")
+    # F-55 S2d-3: the mechanical-gate repair's second-pass clone moved to
+    # factory/pipeline/gaterun.py — it is counted there, under the same total.
+    gaterun_src = (REPO_ROOT / "factory" / "pipeline" / "gaterun.py").read_text()
+    total = (src.count("create_run(") + accept.count("create_run(")
+             + sweep_src.count("create_run(") + gaterun_src.count("create_run("))
     assert total == 8, (
         "create_run gained or lost a call site: every writer under runs/ "
         "must hold the run lease (sweep under idle_lease, _run_task under "

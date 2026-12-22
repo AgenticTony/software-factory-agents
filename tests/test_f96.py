@@ -335,6 +335,8 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     fake = _FakeTime()
     monkeypatch.setattr(orchestrator, "time", fake)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
 
     burned = VoteSeats(conformance=_verdict(minors[0], declared="pass"),
                        hunt=_verdict(declared="pass"))
@@ -363,6 +365,8 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     fake2 = _FakeTime()
     monkeypatch.setattr(orchestrator, "time", fake2)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake2)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake2)
 
     mid = VoteSeats(conformance=_verdict(*minors, declared="pass"),
                     hunt=_verdict(declared="pass"))
@@ -381,6 +385,8 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # burned one (its pool admissions would all refuse).
     monkeypatch.setattr(orchestrator, "time", __import__("time"))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", __import__('time'))
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", __import__('time'))
 
 
     # Parity (F-48): the eval's verifier fan-out sends the same
@@ -781,6 +787,8 @@ def test_accept_window_is_one_total_window(tmp_path: Path, monkeypatch):
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
 
     minors = [_finding(f"R2-WIN minor {i}: wording {i}", severity="minor")
               for i in range(1, 4)]  # 3 sessions, sliding cap 2
@@ -848,6 +856,8 @@ def test_accept_repair_spends_the_same_window(tmp_path: Path, monkeypatch):
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
 
     minor = _finding("R3-WINDOW minor: rename helper", severity="minor")
     union = _union_of(minor)
@@ -1251,6 +1261,8 @@ def test_eval_starved_pool_voids_the_review(tmp_path: Path, monkeypatch):
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
 
     minors = [_finding(f"R6-EVAL minor {i}: wording {i}", severity="minor")
               for i in range(1, 13)]
@@ -1270,6 +1282,8 @@ def test_eval_starved_pool_voids_the_review(tmp_path: Path, monkeypatch):
     assert why == ["verifier_window_starved"], why
     monkeypatch.setattr(orchestrator, "time", __import__("time"))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", __import__('time'))
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", __import__('time'))
 
 
 

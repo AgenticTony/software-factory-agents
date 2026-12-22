@@ -476,11 +476,13 @@ def test_every_stored_report_hands_the_records_over():
     # verifier fan-out's starved wave and the too-large park to
     # factory/pipeline/reviewrun.py, and each review's two window stops to
     # factory/pipeline/reviewstops.py. S2d, slice B: the accept round's one store
-    # moved to factory/pipeline/acceptrecovery.py. The pin reads each home and
-    # holds the count it finds there.
+    # moved to factory/pipeline/acceptrecovery.py. F-55 S2d-3: the L0 escalation's and
+    # the arbiter parks' three stores moved to factory/pipeline/gaterun.py. The pin
+    # reads each home and holds the count it finds there.
     for relative in ("factory/orchestrator.py", "factory/pipeline/reviewrun.py",
                     "factory/pipeline/reviewstops.py",
-                    "factory/pipeline/acceptrecovery.py"):
+                    "factory/pipeline/acceptrecovery.py",
+                    "factory/pipeline/gaterun.py"):
         tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
         per_module[relative] = 0
         for function in (node for node in ast.walk(tree)
@@ -492,10 +494,11 @@ def test_every_stored_report_hands_the_records_over():
                     sites[relative, call.lineno] = (
                         function.name,
                         any(keyword.arg == "would_refuse" for keyword in call.keywords))
-    assert per_module == {"factory/orchestrator.py": 8,
+    assert per_module == {"factory/orchestrator.py": 5,
                           "factory/pipeline/reviewrun.py": 2,
                           "factory/pipeline/reviewstops.py": 4,
-                          "factory/pipeline/acceptrecovery.py": 1}, per_module
+                          "factory/pipeline/acceptrecovery.py": 1,
+                          "factory/pipeline/gaterun.py": 3}, per_module
     assert len(sites) >= 15, sorted(sites)
     exempt = sorted(name for name, hands in sites.values() if not hands)
     assert exempt == ["_phase_implement", "_phase_implement"], sites

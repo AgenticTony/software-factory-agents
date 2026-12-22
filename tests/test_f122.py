@@ -683,6 +683,8 @@ def test_every_consumer_routes_through_is_quota(tmp_path: Path, monkeypatch):
     import factory.pipeline.reviewrun as reviewrun
     monkeypatch.setattr(accounting, "is_quota", plain_failure_is_quota)
     monkeypatch.setattr(reviewrun, "is_quota", plain_failure_is_quota)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.is_quota", plain_failure_is_quota)
 
     # the implementer site
     env = _env(tmp_path / "implementer")

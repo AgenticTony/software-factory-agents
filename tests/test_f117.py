@@ -171,6 +171,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
 
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
@@ -202,6 +204,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         clock = StepClock()
         monkeypatch.setattr(orch, "time", clock)
         monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+        # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+        monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
 
         seats = Fanout(reviews=PASS_VERDICT)
         seats.on_reviewer = _fail_round1_reviews(seats)
@@ -246,6 +250,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     step = StepClock()
     monkeypatch.setattr(orch, "time", step)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", step)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", step)
 
     fake = ci_seams(monkeypatch, env,
                     Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL}))
@@ -328,6 +334,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
 
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
@@ -477,6 +485,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
 
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
@@ -717,6 +727,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
 
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)

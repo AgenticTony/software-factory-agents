@@ -1828,6 +1828,8 @@ def test_the_review_code_reads_the_context_s_clock_at_call_time(tmp_path, monkey
     handed: list = []
     monkeypatch.setattr(orchestrator, "time", Clock)     # after the context exists
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", Clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", Clock)
 
     _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append,
                  clock=ctx.monotonic)
@@ -1908,6 +1910,8 @@ def test_the_bench_s_run_context_carries_the_late_bound_clock(tmp_path, monkeypa
     handed: list = []
     monkeypatch.setattr(orchestrator, "time", Clock)     # after the context exists
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", Clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", Clock)
 
     _fanout_call(runner, run_dir=tmp_path / "fanout", add_elapsed=handed.append,
                  clock=ctx.monotonic)
@@ -1939,12 +1943,16 @@ def test_a_clock_seam_set_while_the_pool_runs_is_seen_by_its_next_read(tmp_path,
     first, seam = Clock(100.0), Clock(100.0)
     monkeypatch.setattr(orchestrator, "time", first)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", first)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", first)
 
     sessions: list = []
 
     def runner(seat, prompt, run_dir, profile, **kwargs):
         monkeypatch.setattr(orchestrator, "time", seam)     # while the pool runs
         monkeypatch.setattr("factory.pipeline.acceptrecovery.time", seam)
+        # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+        monkeypatch.setattr("factory.pipeline.gaterun.time", seam)
 
         seam.now += 7.5
         sessions.append(seat)
@@ -4175,6 +4183,8 @@ def test_the_fanout_hands_its_own_wall_back_to_the_caller(tmp_path, monkeypatch)
     handed: list = []
     monkeypatch.setattr(orchestrator, "time", Clock)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", Clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", Clock)
 
     _fanout_call(runner, run_dir=tmp_path, add_elapsed=handed.append)
     assert len(sessions) >= 2, sessions       # a major finding gets two verifier sessions
@@ -5493,9 +5503,11 @@ def _accept_round(tmp_path, monkeypatch, note, *, l0, l1, review=None, queue=Non
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", create_run)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", create_run)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", create_run)
     monkeypatch.setattr("factory.pipeline.prpublish.push_branch", push_branch)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_branch)
-    monkeypatch.setattr("factory.orchestrator.run_l0", l0_gate)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", l0_gate)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.run_l0", l0_gate)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", l0_gate)

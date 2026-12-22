@@ -482,6 +482,8 @@ def test_the_real_session_seconds_refuses_later_re_runs(
     clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", clock)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
 
     seats = Scripted(impls=Scripted.MOVING,
                      reviews=("not verdict json at all",))

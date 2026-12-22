@@ -460,6 +460,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
 
     verifier_calls: list[int] = []
 
@@ -481,6 +483,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     assert verifier_calls, "the starved arm never ran a verifier session"
     monkeypatch.setattr(orchestrator, "time", __import__("time"))
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", __import__('time'))
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", __import__('time'))
 
 
     # c) the voided line: "L2 voided (no verdict) (<reason>)" — the

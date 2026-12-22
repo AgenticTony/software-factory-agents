@@ -709,6 +709,8 @@ def test_run_once_wires_the_gate_runner_to_the_run_trace(tmp_path: Path,
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.sandboxed_runner", wrapped)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.sandboxed_runner", wrapped)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.sandboxed_runner", wrapped)
 
     env = Env(tmp_path)
     result = env.run(Seats())

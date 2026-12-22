@@ -49,6 +49,7 @@ import factory.orchestrator as orch
 from factory.approve import ApprovalError, recover_task
 from factory.config import FactoryConfig
 from factory.mergeorder import CIState
+from factory.pipeline import gaterun
 from factory.progress import ProgressLog
 from factory.publish import PublishError
 from factory.state import TaskQueue, TransitionError
@@ -119,7 +120,7 @@ def _real_gates(monkeypatch):
     import factory.l0
     import factory.l1
 
-    monkeypatch.setattr(orch, "run_l0", factory.l0.run_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", factory.l0.run_l0)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.run_l0", factory.l0.run_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", factory.l0.run_l0)
@@ -374,14 +375,14 @@ def test_ac_1(tmp_path: Path, monkeypatch):
              "-c", "user.name=x", *args], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(scratch), "push", "-q", "origin",
                     "HEAD:main"], check=True, capture_output=True)
-    real_l0, real_l1 = orch.run_l0, orch.run_l1
+    real_l0, real_l1 = gaterun.run_l0, orch.run_l1
     clones: list[Path] = []
 
     def spy_l0(profile, repo, *a, **kw):
         clones.append(Path(repo))
         return real_l0(profile, repo, *a, **kw)
 
-    monkeypatch.setattr(orch, "run_l0", spy_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", spy_l0)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.run_l0", spy_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", spy_l0)
@@ -1221,7 +1222,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         == "pr_opened"
     head1 = env.remote_branch_sha(env.task()["links"]["branch"])
     url1 = env.task()["links"]["pr"]
-    real_l0 = orch.run_l0
+    real_l0 = gaterun.run_l0
     boom = {"n": 0}
 
     def crashing_l0(*a, **kw):
@@ -1230,7 +1231,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
             raise RuntimeError("gate crashed")
         return real_l0(*a, **kw)
 
-    monkeypatch.setattr(orch, "run_l0", crashing_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", crashing_l0)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.run_l0", crashing_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", crashing_l0)
@@ -1238,7 +1239,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     r = env.run_once(seats, ci_state=CI(by_sha={head1: list(RED_SCRIPT)},
                                         default=GREEN),
                      config=FactoryConfig(ci_wait_min=5))
-    monkeypatch.setattr(orch, "run_l0", real_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", real_l0)
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.run_l0", real_l0)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", real_l0)

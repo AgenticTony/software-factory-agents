@@ -857,6 +857,8 @@ def test_review16_a_cache_hit_needs_no_clone(tmp_path: Path, monkeypatch):
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", counting)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", counting)
 
     result = env.run(Seats())  # unchanged main: the cache must decide
 
@@ -1041,6 +1043,8 @@ def test_review23_an_up_to_date_pr_is_cached_too(tmp_path: Path, monkeypatch):
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", counting)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", counting)
 
     assert env.run(Seats()).outcome == "idle"  # unchanged heads
     assert made == []  # ls-remote answered; no clone, no fetch

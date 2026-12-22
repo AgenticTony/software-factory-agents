@@ -449,6 +449,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     fake = _FakeTime()
     monkeypatch.setattr("factory.orchestrator.time", fake)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
 
 
     def burn_wall_clock():

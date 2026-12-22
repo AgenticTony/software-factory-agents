@@ -6,15 +6,17 @@ F-55 S2d-1: `_fetch_sha` and `_ls_remote_heads` joined with the sweep; approve.p
 second from here, at call time. A leaf: it imports no module of the S2d groups, and never
 the orchestrator. It does not wrap git; :func:`factory.gates.hardened_git` does. This is the
 read a caller wants back as one stripped string.
+F-55 S2d-3: `_commit_work` joined from the orchestrator — the one commit of a round's work.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from factory.gates import git as hardened_git
 from factory.pipeline.gatesandbox import _IDENTITY_EMAIL, _IDENTITY_NAME
 from factory.publish import RemoteCallTimeout, remote_call
-from factory.runs import GIT_HARDENING, RunError
+from factory.runs import GIT_HARDENING, RunDir, RunError
 
 # F-73: the factory's commit identity — one source for the -c arguments
 # the parent commits with (_IDENTITY), the repo-local config the run
@@ -87,3 +89,35 @@ def _ls_remote_heads(remote: str, refs: tuple[str, ...]) -> dict[str, str]:
         sha, _, ref = line.partition("\t")
         heads[ref.removeprefix("refs/heads/")] = sha
     return heads
+
+
+def _commit_work(
+    work: RunDir, branch: str, base_sha: str, message: str
+) -> tuple[str | None, str | None]:
+    """Commit the working tree, point the run's branch at HEAD, check out it.
+
+    Returns:
+        ``(head_sha, None)``, or ``(None, finding)`` when the agent rewrote
+        history so the head no longer descends from the base.
+    """
+    hardened_git(work.root, "add", "-A")
+    staged = subprocess.run(
+        ["git", *GIT_HARDENING, "-C", str(work.root), "diff", "--cached", "--quiet"],
+        capture_output=True,
+    )
+    if staged.returncode == 1:
+        hardened_git(work.root, *_IDENTITY, "commit", "-q", "--no-verify", "-m", message)
+    head = _git_out(work.root, "rev-parse", "--verify", "HEAD^{commit}")
+    ancestor = subprocess.run(
+        ["git", *GIT_HARDENING, "-C", str(work.root), "merge-base", "--is-ancestor",
+         base_sha, head],
+        capture_output=True,
+    )
+    if ancestor.returncode != 0:
+        return None, (
+            f"history_rewritten: HEAD {head[:12]} does not descend from the base "
+            f"{base_sha[:12]}; the round is void"
+        )
+    hardened_git(work.root, "update-ref", f"refs/heads/{branch}", head)
+    hardened_git(work.root, "checkout", "-q", "--force", branch)
+    return head, None

@@ -3556,8 +3556,11 @@ SOURCE_READERS: dict = {
     "tests/test_f126.py::test_every_stored_report_hands_the_records_over": Reader(
         # F-55 S2c-3: the review's six store sites moved — two to reviewrun, the
         # four of the window stops to reviewstops.
+        # F-55 S2d-3: the L0 escalation's and the arbiter parks' three stores moved
+        # to gaterun; the pin reads its file.
         reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
-               "factory/pipeline/reviewstops.py", "factory/pipeline/acceptrecovery.py"),
+               "factory/pipeline/reviewstops.py", "factory/pipeline/acceptrecovery.py",
+               "factory/pipeline/gaterun.py"),
         about=("_arbiter_contract_park", "_arbiter_error_park", "_gates_l0_escalation",
                "_park_review_too_large", "_phase_implement", "_phase_round_error",
                "_phase_verdict", "_quota_exhausted", "_recover_accept_leased",
@@ -3580,9 +3583,10 @@ SOURCE_READERS: dict = {
                  "f127-review-parse-without-checklist")),
     "tests/test_f45.py::test_ac_1": Reader(  # every run dir under the run lease
         # F-55 S2d-1: the sweep, the re-validation and the gate pass moved to sweep (its
-        # create_run call sites are counted there).
+        # create_run call sites are counted there). F-55 S2d-3: the lint repair's
+        # second-pass clone moved to gaterun — it is counted there too.
         reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py",
-               "factory/pipeline/sweep.py"),
+               "factory/pipeline/sweep.py", "factory/pipeline/gaterun.py"),
         about=("_gates_lint_repair", "_recover_accept_leased", "_revalidate_gate_pass",
                "_run_task", "_sweep_stale_prs", "recover_accept_round", "revalidate_stale_pr",
                "run_once"),
@@ -4442,7 +4446,7 @@ def git_call_violations() -> list:
 ASSERTED_ABSENT: tuple[tuple[str, int, str], ...] = (
     ("tests/test_f12.py", 597,
      "F-12: `contract` no longer holds a private `_read`; `read_file` is the one name"),
-    ("tests/test_f26.py", 1273,
+    ("tests/test_f26.py", 1277,
      "F-26: `runs` no longer holds `_new_run_id`; `new_run_id` is the one name"),
 )
 

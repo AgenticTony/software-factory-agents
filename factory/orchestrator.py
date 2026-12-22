@@ -80,7 +80,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Sequence, cast
 
 from factory import wip as wipstore
 from factory.approvals import (
@@ -94,7 +94,6 @@ from factory.gates import (
     diff_name_status,
 )
 from factory.gates import git as hardened_git
-from factory.l0 import run_l0
 from factory.l1 import run_l1
 from factory.l2 import (
     L2Finding,
@@ -117,9 +116,7 @@ from factory.pipeline.accounting import (
     _quota_reason,
     _session_decider_line,
     _session_decider_record,
-    _session_turns,
     _stopped_entry,
-    _turns_by_seat,
     attempt_record,
     is_quota,
 )
@@ -131,16 +128,23 @@ from factory.pipeline.gatelayers import (
     GateLayer,
     gate_layer_names,
 )
+from factory.pipeline.gaterun import (
+    _arbiter_contract_park,
+    _arbiter_error_park,
+    _full_l0,
+    _gates_l0_escalation,
+    _gates_lint_repair,
+    _guarded_strike_keys,
+)
 from factory.pipeline.gatesandbox import (
     _ready_clone,
     gate_settings,
     reclaim_runs,
     sandboxed_runner,
 )
-from factory.pipeline.gitio import _IDENTITY, _fetch_sha, _git_out, _ls_remote_heads
+from factory.pipeline.gitio import _commit_work, _fetch_sha, _git_out, _ls_remote_heads
 from factory.pipeline.progress import _progress_best_effort
 from factory.pipeline.prpublish import (
-    _PR_OUTPUT_TAIL,
     _finish_unrecorded_publish,
     _keep_wip,
     _keep_work_pr,
@@ -161,10 +165,15 @@ from factory.pipeline.reviewstops import (
     RunTransitions,
     _abort_requeue_status,
 )
+from factory.pipeline.runprep import (
+    _prepare_run_state,
+    _refuse_over_red_ci,
+    _round_reset,
+    _round_stuck,
+)
 from factory.pipeline.runsupport import (
     FIX_ROUND_MIN_WALL_MIN,
     REVIEW_WALL_RESERVE_MIN,
-    _ci_bad_names,
     _esc,
     _forget_wip,
     _impl_window_refusal,
@@ -175,7 +184,6 @@ from factory.pipeline.runsupport import (
 from factory.pipeline.seatprompts import (
     _arbiter_prompt,
     _implementer_prompt,
-    _lint_repair_prompt,
 )
 from factory.pipeline.sweep import _close_merged_tasks, _sweep_stale_prs
 from factory.prbody import PRBodyError
@@ -248,15 +256,6 @@ __all__ = [
 SessionRunner = Callable[..., SessionRecord]
 OpenPR = Callable[[PullRequest], str]
 
-# L0 escalation classes, most severe first (one escalation per attempt).
-# credential_added leads: the model provider saw the token (rotate it), and
-# a passing retry would push the branch whose local history still contains
-# the credential commit — nothing is pushed at find time.
-_L0_ESCALATION_ORDER = (
-    "credential_added", "protected_path_touched", "sentinel_failed",
-    "new_dependency", "risk_path_touched",
-)
-
 # F-38 review finding 3: the smallest per-session turn cap a review seat
 # may meaningfully start with — a review that cannot take a tool turn and
 # answer is not a review. Since F-64 it is the floor the two caps below
@@ -297,18 +296,6 @@ ARBITER_TURN_CAP = 40
 # (never a remainder, never a number a session record funds); used by
 # factory.contractreview, which runs the seat outside any task run.
 CONTRACT_REVIEWER_TURN_CAP = 50
-# F-86 AC-1: the mechanical-gate repair round's fixed parent-side turn
-# cap — the named constant the WO demands (wo22 lost a 53-turn attempt
-# to one unused import; the repair must stay a SHORT round, not a
-# second implementation). Granted like every F-64 cap (never a number a
-# session record funds), then shrunk to what the attempt's implementer
-# budget still holds.
-LINT_REPAIR_TURN_CAP = 20
-# F-86: the smallest implementer-turn remainder that may fund a repair
-# round — below it the repair is refused (the refusal names the cap),
-# because a session that cannot take one turn cannot fix anything.
-LINT_REPAIR_MIN_TURNS = 1
-
 # The minimal implementer window a wall budget must hold beside the
 # reserve: a run that cannot grant the implementer one minute refuses at
 # attempt start rather than starting a seat it cannot review.
@@ -326,13 +313,6 @@ assert FIX_ROUND_MIN_WALL_MIN > _MIN_IMPLEMENTER_WALL_MIN, (
     "a fix-round floor at or below round 1's minimum changes round 1's "
     "rule (F-117 AC-1)")
 
-
-# F-72 AC-1: the guarded escalation classes that RETRY before they
-# escalate — a fixable slip (one revert) becomes an L0 FAIL finding for
-# the next round; only the SAME key in a second round escalates. The
-# other L0 classes keep their immediate escalation (credential_added
-# above all: a retry would push the credential's commit).
-_GUARDED_RETRIES = frozenset({"protected_path_touched", "sentinel_failed"})
 
 # F-72 AC-3: escalations that NEVER keep the work as a draft PR.
 # credential_added: the branch's local history holds the credential —
@@ -459,105 +439,6 @@ def _branch_name(task_id: str, run_id: str) -> str:
 
 
 
-class LintRepairFit(NamedTuple):
-    """F-86: one mechanical-gate repair round's budget fit — the turns
-    and wall-clock minutes it may have, or the ``refusal`` naming which
-    budget (or the peak window) denied it. Exactly one shape is
-    meaningful, like :class:`RetryFit`."""
-
-    turns: int
-    wall: float
-    refusal: str | None = None
-
-
-def _lint_repair_fit(budget: dict, records: list, session_seconds: float, *,
-                     now=None, peak_window=None) -> LintRepairFit:
-    """F-86 AC-1: whether the attempt's own budgets can fund ONE repair
-    round, and what it gets. The turns are the fixed parent cap
-    (:data:`LINT_REPAIR_TURN_CAP`) shrunk to what ``budget.max_turns``
-    still holds beyond the implementer turns already spent this attempt
-    — the repair's turns COUNT toward the implementer's budget, so it
-    can never spend turns the attempt does not have. The wall window is
-    what remains beyond :data:`REVIEW_WALL_RESERVE_MIN`, recomputed at
-    repair time from parent-measured time: the repair is an
-    implementer-class session, and F-64's rule that review is never
-    squeezed out holds for it too. A repair is a session start, so the
-    peak window refuses one exactly as it refuses any other.
-
-    Args:
-        budget: The task's ``budget`` mapping.
-        records: This attempt's session records so far (the implementer
-            turn count is read from them, telemetry only).
-        session_seconds: Parent-measured session time this attempt.
-        now: Clock for the peak-window check (aware datetime).
-        peak_window: The config's window (``None`` disables the check).
-
-    Returns:
-        The fit, or the refusal naming turns / wall clock / peak window.
-    """
-    spent = _turns_by_seat(records).get("implementer", 0)
-    granted = min(LINT_REPAIR_TURN_CAP, budget["max_turns"] - spent)
-    if granted < LINT_REPAIR_MIN_TURNS:
-        return LintRepairFit(0, 0.0, (
-            f"implementer turn budget: {granted} turn(s) remain of the "
-            f"{LINT_REPAIR_TURN_CAP}-turn repair cap "
-            f"({budget['max_turns']} granted, {spent} spent)"))
-    window = budget["wall_clock_min"] - session_seconds / 60.0 \
-        - REVIEW_WALL_RESERVE_MIN
-    if window <= 0:
-        return LintRepairFit(0, 0.0, (
-            f"wall-clock budget: {window:.1f} min remain beyond the "
-            f"{REVIEW_WALL_RESERVE_MIN:g}-min review reserve"))
-    if now is not None and in_peak_window(now, peak_window):
-        return LintRepairFit(0, 0.0, "peak window: no session starts inside it")
-    return LintRepairFit(granted, window)
-
-
-def _lint_repair_commands(profile: dict, l0) -> "list[str] | None":
-    """F-86 AC-1: the mechanical gate commands whose failures make a
-    repair round eligible — or ``None`` when this L0 failure is anything
-    else.
-
-    Eligible is: the verdict is FAIL, and EVERY failing finding is the
-    ``lint`` or ``typecheck`` command's own result — a ``new_error``
-    (its diagnostic ``file:line`` output) or a ``command_failed`` (no
-    parsable location / a failure marker), either way prefixed with the
-    command's name exactly as :func:`factory.l0.run_l0` writes it. The
-    wo22 shape (an F401 unused import) is a ``new_error``; the brief's
-    ``command_failed`` is the unparsable-output arm — both name their
-    command, both are purely mechanical. Anything else — a test
-    failure, a sentinel, a protected path, scope or dependency
-    findings, a timeout — returns ``None`` and the round keeps today's
-    failed-round path. Escalations are the caller's gate (a repair
-    never runs beside one).
-
-    Args:
-        profile: The loaded ``project.yaml`` mapping.
-        l0: The round's :class:`factory.l0.L0Report`.
-
-    Returns:
-        The failing mechanical command names in gate order, or ``None``.
-    """
-    commands = profile.get("commands") or {}
-    mechanical = [name for name in ("lint", "typecheck") if commands.get(name)]
-    if not mechanical or not l0.findings:
-        return None
-    triggered: list[str] = []
-    for finding in l0.findings:
-        if finding.id not in ("new_error", "command_failed"):
-            return None
-        owners = [
-            name for name in mechanical
-            if finding.text.startswith(f"{name}: ")
-            or finding.text.startswith(f"{name} exited ")
-        ]
-        if not owners:
-            return None
-        triggered.extend(name for name in owners if name not in triggered)
-    return triggered or None
-
-
-
 def _fix_findings(reports: dict, extra: list[str], l2, reviewed: bool,
                   last_valid_l2: dict | None,
                   secrets: "Sequence[str]" = ()) -> list[str]:
@@ -604,111 +485,6 @@ _NO_PROGRESS_NOTES = {
         "to fix"
     ),
 }
-
-
-def _round_stuck(l0, l1, l2) -> bool:
-    """Whether the no-progress stop applies to this round (F-23).
-
-    It is not enough that ``l2.no_progress`` is set: the stop may only
-    spend a round the deterministic gates passed. Today L2 runs solely
-    after L0 and L1 pass, but that ordering is a property of the wiring,
-    not of the data — a future advisory L1 or a reordered pipeline would
-    otherwise escalate `review_not_converging` on a round whose L0/L1
-    findings are fresh, actionable work.
-    """
-    return bool(
-        l2 is not None
-        and l2.no_progress
-        and l0 is not None
-        and l0.verdict == "pass"
-        and l1 is not None
-        and l1.verdict == "pass"
-    )
-
-
-def _guarded_strike_keys(l0) -> "list[tuple[str, str, str]]":
-    """This round's guarded hits as ``(strike key, class, name)`` — the
-    key is class + path for a protected touch, class + sentinel name for
-    a failing sentinel (F-72 AC-1). Deduplicated, deterministic order.
-
-    The strike key is computed from the PARENT's own L0 report — never a
-    session field — so the implementer cannot name its way out of a
-    strike. A path absent from this round's NET diff (the revert landed)
-    contributes no key: the round's L0 no longer sees it.
-    """
-    seen: list[tuple[str, str, str]] = []
-    for finding in l0.findings:
-        if finding.id == "protected_path_touched" and finding.file:
-            entry = (f"protected_path_touched:{finding.file}",
-                     "protected_path_touched", finding.file)
-            if entry not in seen:
-                seen.append(entry)
-    for result in l0.sentinel_results:
-        if result.get("verdict") == "fail":
-            name = str(result.get("name") or "?")
-            entry = (f"sentinel_failed:{name}", "sentinel_failed", name)
-            if entry not in seen:
-                seen.append(entry)
-    return seen
-
-
-def _guarded_instruction(cls: str, name: str, l0) -> str:
-    """The fix-round finding text for one guarded hit (F-72 AC-1): it
-    names the path or the sentinel (with its output tail, through the
-    existing caps) and the instruction — revert this; the contract may
-    not change it."""
-    if cls == "protected_path_touched":
-        return (
-            f"[L0 protected_path_touched] the protected path {name} was "
-            "changed — revert this; this contract may not change it (a "
-            "second round with the same path escalates to the owner, and "
-            "the contract or the project rule is then the likely problem)"
-        )
-    tail = ""
-    for result in l0.sentinel_results:
-        if result.get("name") == name and result.get("verdict") == "fail":
-            tail = str(result.get("detail") or "")[:_PR_OUTPUT_TAIL]
-            break
-    shown = f" Sentinel output tail: {tail}" if tail else ""
-    return (
-        f"[L0 sentinel_failed] the project sentinel {name} failed — revert "
-        "the change that trips it; this contract may not break the "
-        f"project's invariant.{shown} (a second round with the same "
-        "sentinel escalates to the owner, and the contract or the project "
-        "rule is then the likely problem)"
-    )
-
-
-def _commit_work(
-    work: RunDir, branch: str, base_sha: str, message: str
-) -> tuple[str | None, str | None]:
-    """Commit the working tree, point the run's branch at HEAD, check out it.
-
-    Returns:
-        ``(head_sha, None)``, or ``(None, finding)`` when the agent rewrote
-        history so the head no longer descends from the base.
-    """
-    hardened_git(work.root, "add", "-A")
-    staged = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(work.root), "diff", "--cached", "--quiet"],
-        capture_output=True,
-    )
-    if staged.returncode == 1:
-        hardened_git(work.root, *_IDENTITY, "commit", "-q", "--no-verify", "-m", message)
-    head = _git_out(work.root, "rev-parse", "--verify", "HEAD^{commit}")
-    ancestor = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(work.root), "merge-base", "--is-ancestor",
-         base_sha, head],
-        capture_output=True,
-    )
-    if ancestor.returncode != 0:
-        return None, (
-            f"history_rewritten: HEAD {head[:12]} does not descend from the base "
-            f"{base_sha[:12]}; the round is void"
-        )
-    hardened_git(work.root, "update-ref", f"refs/heads/{branch}", head)
-    hardened_git(work.root, "checkout", "-q", "--force", branch)
-    return head, None
 
 
 # -------------------------------------------------------------- the run --
@@ -1224,61 +1000,6 @@ def _count_open_prs(
     return open_urls, unresolved_urls
 
 
-def _refuse_over_red_ci(profile: dict, ci_state: Callable) -> None:
-    """F-58 AC-5: refuse to start while the default branch's CI is red.
-
-    For a repo that declares ``repo.branch_protection: unavailable``
-    (checked by the caller — with real protection this never runs and
-    the seam is never called), resolves the REMOTE default head — never
-    the local checkout's HEAD, which can be arbitrarily stale — and
-    asks about exactly that SHA:
-
-    * failed → refuse, naming the SHA and every failing check;
-    * unresolvable → refuse (fail closed, the F-45 rule: never guessed);
-    * none → refuse as the owner's policy question (this repo runs CI on
-      every PR; a SHA with no checks means the answer is missing, and
-      "green" must not be silently assumed);
-    * success or pending → proceed (a run merges nothing).
-
-    Raises:
-        RunError: per above — one named refusal before the queue is read.
-    """
-    repo = profile.get("repo") or {}
-    branch = repo.get("default_branch", "main")
-    heads = _ls_remote_heads(repo.get("remote", ""), (branch,))
-    sha = heads.get(branch)
-    if not sha:
-        raise RunError(
-            f"cannot resolve the remote default head of {branch!r} at "
-            f"{repo.get('remote', '')!r}: the self-enforced green-CI check "
-            "(repo.branch_protection: unavailable) refuses to judge an "
-            "unknown base — check the remote and gh credentials, then retry"
-        )
-    state = ci_state(repo["remote"], sha)
-    if state.state == "failed":
-        raise RunError(
-            f"default branch {branch}@{sha[:12]} has failing CI "
-            f"({_ci_bad_names(state)}): with repo.branch_protection: "
-            "unavailable the factory enforces green CI itself — fix or "
-            "re-run the failing checks before `factory run` starts "
-            "(nothing was picked or recorded)"
-        )
-    if state.state == "unresolvable":
-        raise RunError(
-            f"CI state for {branch}@{sha[:12]} is unresolvable "
-            f"({state.detail[:200]}): never guessed (F-45) — fix gh and "
-            "retry; the self-enforced green-CI check refuses to assume green"
-        )
-    if state.state == "none":
-        raise RunError(
-            f"no CI checks are reported for {branch}@{sha[:12]}: the "
-            "self-enforced green-CI rule (repo.branch_protection: "
-            "unavailable) has nothing to verify — if this repo truly runs "
-            "no CI, that needs an explicit owner decision (a future "
-            "repo.required_checks setting), not a silent pass. Refusing"
-        )
-
-
 def _build_on_remote_default(work: RunDir, remote: str, default_branch: str) -> None:
     """Point the work clone at the remote's default branch before anything runs.
 
@@ -1640,52 +1361,6 @@ def finish(ctx: _Ctx, st: _RunState, attempt, status, findings,
     return result
 
 
-def _full_l0(ctx: _Ctx, st: _RunState, clean_, head: str):
-    """One FULL L0 pass on the clean clone ``clean_`` (already
-    checked out at ``head``): gate settings, the sandboxed
-    runner, the whole gate (every command, the diff policy, the
-    sentinels), the report, the trace rows and the F-65
-    out-of-scope counting.
-
-    F-86 runs it at most TWICE per round — once for the round,
-    once more after a mechanical repair round commits — so the
-    second pass is this same code, never a fork of it: whatever
-    L0 judges (protected paths, scope, sentinels, dependencies,
-    every command) judges the repair's diff exactly as the
-    round's own.
-
-    The CLONE is the caller's: it is created and bound to
-    ``st.clean`` BEFORE this call, so the round's ``finally``
-    always owns the CURRENT clone — a pass that dies never leaks
-    one, and never leaves the cleanup reading a name that was
-    never bound (review R1's GateError probe).
-    """
-    gate_settings(st.profile, clean_, ctx.factory_root)
-    runner_ = sandboxed_runner(
-        clean_.root, clean_.settings_path,
-        srt_bin_path=ctx.srt_bin_path,
-        on_escapee=st.trace.append, profile=st.profile)
-    with st.trace.phase("L0"):
-        l0_ = run_l0(st.profile, clean_.root, st.base_sha, head,
-                     task=st.task, runner=runner_,
-                     timeout_sec=ctx.gate_timeout_sec)
-        st.reports["L0"] = l0_.to_dict()
-        st.trace.gate_checks(st.reports["L0"])  # F-30 AC-3
-        # F-126: what the observing rules would have refused, stamped
-        # with THIS pass's head (a lint repair's second pass has its own).
-        for record in l0_.would_refuse:
-            st.observe(record, head)
-        # F-65 AC-3: this round's out-of-scope paths, counted from
-        # the parent's own findings.
-        for finding in l0_.findings:
-            if finding.id == "out_of_scope" \
-                    and finding.file:
-                st.scope_repeats[finding.file] = (
-                    st.scope_repeats.get(finding.file, 0) + 1
-                )
-    return runner_, l0_
-
-
 def _refuse_wall_budget(st: _RunState) -> RunResult:
     """F-64 AC-1: a wall budget too small to hold the review
     reserve plus a minimal implementer window refuses at attempt
@@ -1866,118 +1541,6 @@ def _phase_prepare(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         raise RunError(f"the project's provider cannot run here: {exc}") \
             from exc
     return None
-
-
-def _prepare_run_state(ctx: _Ctx, st: _RunState) -> None:
-    """Seed the run-scoped state the rounds share: convergence
-    (prior/raised/frontier), the F-41 final-review budget, the F-65
-    scope and F-72 guard strike counters, the arbiter seat, the
-    F-75 CI-fix state and the F-79/F-86 round locals — plus the
-    F-76 pre-seed when a sweep-started fix round enters."""
-    # F-23 review-convergence state, living across this run's rounds. The
-    # prior finding keys seed from the task's progress log (an earlier run
-    # or a rejected-PR fix round), so a finding raised there is carried
-    # here; their raise shas are gone with the old clone, hence None.
-    prior: dict[str, str | None] = {}
-    for entry in st.log.entries():
-        for key in entry.get("finding_keys") or []:
-            prior.setdefault(key, None)
-    st.prior = prior
-    st.raised = []  # this run's findings, for the next round's prompt
-    st.last_reviewed = None  # the head sha L2 last saw
-    st.last_valid_l2 = None  # the last parseable verdict's report
-    # F-96 round 4: every parent-ruled sibling ANY settled review of
-    # this attempt kept (key -> stored finding dict), deduped by key —
-    # the publish's follow-up carries them all, not only the last
-    # round's (a sibling kept by round 2 and never re-raised must not
-    # vanish with round 3's report).
-    st.sibling_pool = {}
-    st.prev_findings = None  # the failed round's fix list
-    # F-41: the final full review's state. ``final_repeats_left`` bounds
-    # how often a failed final review may send its findings to one more
-    # implementer round and repeat (config, default 1); when it is spent
-    # the task escalates ``review_not_converging`` — nothing publishes
-    # with an unresolved blocking or major finding. ``final_pending``
-    # marks the round that owes the repeat: its review IS the repeat,
-    # over the full diff, not another delta pass.
-    st.final_repeats_left = ctx.config.final_review_repeats
-    st.final_pending = False
-    # F-65 AC-3: out-of-scope paths this run's own L0 findings have
-    # flagged, counted from the PARENT's findings — never a session
-    # field. The same path twice means the implementer will not revert
-    # it: escalate scope_change_needed instead of spending the budget
-    # on a third round (before review_not_converging, which needs a
-    # review verdict L0-blocked rounds never produce).
-    st.scope_repeats = {}
-    # F-72 AC-1: this run's guarded-strike counts (class+path / class+
-    # sentinel -> rounds seen). A strike key's count is never RESET by a
-    # round that misses it: a different path in round 2 is a NEW first
-    # strike, not a reset of the original's count (A, B, A escalates on
-    # the third round's second A — the alternation attack). Counts live
-    # per run, exactly like scope_repeats.
-    st.guard_strikes = {}
-    st.guard_retried = False  # a guarded strike was converted: publish squashed
-    # R1-F2: whether the run's CURRENT net diff still carries a guarded
-    # hit (a converted strike that no later round reverted, or a fresh
-    # one). While it does, _keep_work refuses to push under any MASKED
-    # escalation class (attempts/budget exhaustion, review stops): the
-    # push would publish exactly the content the guard refused, wearing
-    # a class that does not name it. A REPEATED-strike guarded escalation
-    # still keeps its work (the class names the content; the owner's
-    # answer depends on seeing it).
-    st.guard_pending = False
-    st.guard_repeated = False  # this round's guarded escalation was a repeat
-    # F-72 AC-2: one arbiter session per run — a second non-convergence
-    # (after any ruling) escalates review_not_converging with the
-    # rulings attached.
-    st.arbiter_used = False
-    st.arbiter_rulings = None
-    st.round_no = 0
-    # F-75: this run's published PR and its CI state, across rounds.
-    # Once a validated publish has opened the PR, a red CI (after its
-    # one flake re-run) turns the next round into a CI FIX ROUND on the
-    # same branch and the same PR: the task hops in_review → in_progress
-    # (the fix-round edge), every later publish UPDATES the branch
-    # (fast-forward, leased) instead of opening a PR, and every later
-    # escalation keeps THIS PR (drafted) instead of a second one.
-    st.ci_pr_url = None
-    st.ci_pushed_sha = None  # the sha the remote branch holds
-    st.ci_rerun_heads = set()  # SHAs whose failed runs were re-run once
-    st.ci_fix_findings = None  # rides the fix round's prompt
-    # F-79 AC-1: kept fix-round work. ``kept`` is what THIS run was
-    # seeded from (a sweep-started round whose task held a valid WIP);
-    # it rides the first implementer prompt only. ``round_wip`` is the
-    # commit THIS round kept (set when its change passed L0 and L1 on an
-    # open PR), so the round's end can store its fix list beside it.
-    st.kept = None
-    st.round_wip = None
-    # F-86 AC-3: this round's mechanical-gate repair, when one ran —
-    # which commands triggered it, the turns it spent and whether the
-    # second full L0 passed. Round-local like ``round_wip``: it rides
-    # every attempt record the round writes (pass, fail or escalation
-    # after a repair all describe the same repair).
-    st.round_lint_repair = None
-    if st.ci_fix is not None:
-        # F-76 AC-3: a sweep-started fix round enters with F-75's state
-        # pre-seeded — the PR is open, the proved head is the pushed
-        # SHA, the persisted once-per-head set carries over, and the
-        # first implementer round carries the CI findings. From here on
-        # the round loop is F-75's own, unchanged.
-        st.ci_pr_url = st.ci_fix.pr_url
-        st.ci_pushed_sha = st.ci_fix.head_sha
-        st.ci_rerun_heads = set(st.ci_fix.rerun_heads)
-        st.ci_fix_findings = list(st.ci_fix.findings)
-    # F-45 AC-4 (m-13): whether this round's finish() already recorded its
-    # attempt. The error path below must never append a second attempt for
-    # a round whose first one landed (one failure = exactly one attempt);
-    # the flag resets with every round.
-    st.round_attempt_landed = False
-    # F-118: pre-round shapes for the writers that read them — the
-    # entry refusals above (attempts already spent, no window) record
-    # escalated attempts BEFORE any round ran, and attempt_record's
-    # reason builder reads them.
-    st.reports = {"L0": None, "L1": None, "L2": None}
-    st.extra_findings = []
 
 
 
@@ -2174,37 +1737,6 @@ def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     return None
 
 
-def _round_reset(st: _RunState) -> None:
-    """This round's state, initialised before anything can raise: the
-    error path records its attempt from whatever exists."""
-    st.round_no += 1
-    st.round_attempt_landed = False
-    st.guard_repeated = False  # R1-F2: per-round escalation state
-    st.round_wip = None  # F-79: what this round kept, if anything
-    st.round_lint_repair = None  # F-86: this round's repair, if any
-    st.records = []
-    # F-54: seeded from the registered sequence — same all-None shape
-    # for the built-ins, and a registered layer's key starts the round
-    # null exactly like L0's does.
-    st.reports = {name: None for name in gate_layer_names(BUILTIN_LAYER_RUNS)}
-    st.extra_findings = []
-    st.l0 = st.l1 = st.l2 = None
-    st.head_sha = None
-    st.changed = []
-    st.path = None
-    st.pushed = False
-    st.opened = False
-    st.round_keys = []  # this round's L2 finding keys (F-23)
-    st.reviewed = False  # did this round's review produce a verdict?
-    st.delta = None  # this round's review delta (None = full diff)
-    st.delta_files = None
-    st.review_files = None  # F-124: set by the round's first review
-    st.final_field = None  # the final review's attempt-record summary
-    st.final_exhausted = False  # a failed final review, repeats spent
-    st.would_refuse = []  # F-126: this round's observed refusals
-    st.verify_evidence = None  # F-128: this round's verify evidence
-
-
 def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     """Run the round's implementer session: the prompt (carrying the
     fix findings, the CI findings and the kept work as seeded), the
@@ -2357,229 +1889,6 @@ def _phase_implement(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     return None
 
 
-def _gates_lint_repair(ctx: _Ctx, st: _RunState) -> "RunResult | None":
-    """F-86 AC-1: ONE repair round for a purely mechanical gate
-    failure. Eligible only when L0 failed, nothing escalated, no
-    repair has run this attempt, and EVERY failing finding is the
-    lint or typecheck command's own output — a test failure, a
-    sentinel, a protected path, a scope or dependency finding keeps
-    today's failed-round path (and so does a repair that already
-    happened: one per attempt). The repair is an implementer-seat
-    session in THIS clone at the parent-granted cap, funded by the
-    attempt's own budgets — turns count toward the implementer's,
-    time toward the wall clock (the fit names the constant when it
-    refuses)."""
-    if not (st.l0.verdict == "fail" and not st.l0.escalations
-            and st.round_lint_repair is None):
-        return None
-    repair_commands = _lint_repair_commands(st.profile, st.l0)
-    fit = _lint_repair_fit(
-        st.budget, st.records, st.session_seconds,
-        now=ctx.now(), peak_window=ctx.config.peak_window)
-    if repair_commands is not None and fit.refusal is not None:
-        st.trace.append({
-            "type": "lint_repair",
-            "commands": repair_commands,
-            "outcome": "skipped",
-            "reason": fit.refusal,
-        })
-    elif repair_commands is not None:
-        t0 = time.monotonic()
-        try:
-            with st.trace.phase("implementer") as repair_spend:
-                repair = ctx.session_runner(
-                    "implementer",
-                    _lint_repair_prompt(
-                        st.task, st.attempt_no,
-                        repair_commands, st.l0,
-                        st.egress_secrets),
-                    st.work.root, st.profile,
-                    factory_root=ctx.factory_root,
-                    role="implementer",
-                    config=ctx.config,
-                    max_turns=fit.turns,
-                    timeout_min=fit.wall,
-                    protected=st.protected,
-                    system_prompt=st.implementer_system,
-                    srt_bin_path=ctx.srt_bin_path,
-                    run_id=st.work.run_id,
-                    task_id=st.task_id,
-                    trace_sink=st.trace.append,  # F-30
-                    toolkit=st.toolkit_implementer,
-                    declared_dependencies=st.declared_deps,
-                )
-                repair_spend.add(repair)
-        except Exception as exc:  # noqa: BLE001 — F-85's shape: the recovery never fails the round
-            st.session_seconds += time.monotonic() - t0
-            st.trace.append({
-                "type": "lint_repair",
-                "commands": repair_commands,
-                "outcome": "error",
-                "reason": (
-                    f"{type(exc).__name__}: {exc}"
-                )[:300] + (
-                    "; the attempt fails on the "
-                    "first L0"),
-            })
-            # nothing changed: the round falls
-            # through to today's failed-round
-            # path on the FIRST L0's findings.
-        else:
-            st.session_seconds += time.monotonic() - t0
-            st.records.append(repair)
-            _log_vents(st.log, repair, "implementer",
-                       st.work.run_id, st.task_id,
-                       st.egress_secrets)
-            st.trace.session_end(repair, "implementer")
-            if is_quota(repair):
-                st.round_lint_repair = {
-                    "commands": repair_commands,
-                    "turns": _session_turns(repair),
-                    "outcome": "aborted",
-                }
-                st.trace.append({
-                    "type": "lint_repair",
-                    "commands": repair_commands,
-                    "turns": _session_turns(repair),
-                    "status": repair.status,
-                    "outcome": "quota",
-                })
-                return _quota_exhausted(ctx, st, repair)
-            # Commit whatever the repair left —
-            # a session that hit its cap may
-            # still have landed the fix — and
-            # run the FULL gate again on the
-            # new head (a no-op repair changes
-            # nothing and saves the pass).
-            repair_head, void = _commit_work(
-                st.work, st.branch, st.base_sha,
-                f"{st.task_id}: attempt {st.attempt_no} "
-                "gate repair")
-            if void is not None:
-                st.extra_findings.append(
-                    f"[gate repair] {void}")
-            elif repair_head is not None \
-                    and repair_head != st.head_sha:
-                st.head_sha = cast(str, repair_head)
-                # The superseded pass's clone is
-                # dead the moment the second L0
-                # runs on a fresh one — clean it
-                # here, or it lingers until the
-                # idle-run sweep reclaims it.
-                cleanup_run(st.clean)
-                st.clean = create_run(
-                    st.project, st.work.root,
-                    factory_root=ctx.factory_root,
-                    ref=st.head_sha)
-                st.runner, st.l0 = _full_l0(ctx, st, st.clean,
-                                            st.head_sha)
-            st.round_lint_repair = {
-                "commands": repair_commands,
-                "turns": _session_turns(repair),
-                "outcome": ("pass"
-                            if st.l0.verdict == "pass"
-                            else "fail"),
-            }
-            st.trace.append({
-                "type": "lint_repair",
-                "commands": repair_commands,
-                "turns": _session_turns(repair),
-                "status": repair.status,
-                "head": st.head_sha[:12],
-                "outcome": st.round_lint_repair["outcome"],
-            })
-    return None
-
-
-def _gates_l0_escalation(ctx: _Ctx, st: _RunState) -> "RunResult | None":
-    """F-72 AC-1: a GUARDED-only hit (protected path, failing
-    sentinel) on its first strike for every key becomes an L0 FAIL
-    finding for the next fix round — nothing is pushed, no PR is
-    opened, the round counts like any L0 FAIL round. Any IMMEDIATE
-    class beside it (a credential, a manifest, a risk flag) keeps
-    today's at-once escalation — a retry under an immediate class
-    would be a gate weakened. R1-F2: never convert when NO next
-    round can run — the promised retry would never happen, the
-    class would be masked behind attempts_exhausted, and the kept
-    work would publish the refused content. The strike escalates
-    as its own class."""
-    l0 = st.l0
-    immediate = [e for e in l0.escalations
-                 if e not in _GUARDED_RETRIES]
-    guarded_now = _guarded_strike_keys(l0)
-    repeated: list[tuple[str, str, str]] = []
-    if not immediate:
-        for key, cls, name in guarded_now:
-            st.guard_strikes[key] = (
-                st.guard_strikes.get(key, 0) + 1)
-            if st.guard_strikes[key] >= 2:
-                repeated.append((key, cls, name))
-    if (not immediate and not repeated and guarded_now
-            and st.attempt_no < st.max_attempts):
-        st.guard_retried = True
-        for _key, cls, name in guarded_now:
-            st.extra_findings.append(
-                _guarded_instruction(cls, name, l0))
-        # fall through: the L0 verdict is FAIL for
-        # both classes, so the round takes the
-        # normal failed-round path below.
-        return None
-    if repeated:
-        st.guard_repeated = True
-        escalation = next(
-            e for e in _L0_ESCALATION_ORDER
-            if e in {c for _, c, _ in repeated})
-        note = (
-            "the same guarded change in two "
-            "rounds of this run ("
-            + ", ".join(sorted(
-                name for _, _, name in repeated))
-            + ") — the contract or the project "
-            "rule is the likely problem, not "
-            "the implementation; L0 "
-            "escalations: "
-            + ", ".join(l0.escalations))
-    else:
-        escalation = next(
-            e for e in _L0_ESCALATION_ORDER
-            if e in l0.escalations)
-        note = ("L0 escalations: "
-                + ", ".join(l0.escalations))
-    if l0.risk_flags_added:
-        st.task["risk"] = sorted(
-            set(st.task.get("risk") or [])
-            | set(l0.risk_flags_added))
-        st.task["gates"]["merge"] = "human"
-    st.path = _store(st.reports_dir, st.work.run_id,
-                     st.attempt_no, st.reports, would_refuse=st.would_refuse,
-                     judged_tree=_judged_tree(
-                         st.work.root, st.head_sha), builtin_runs=BUILTIN_LAYER_RUNS)
-    if escalation in _GUARDED_RETRIES:
-        # R2-F1 part 1: the guarded classes
-        # keep no work on GitHub — the note
-        # names the stored report the owner
-        # judges from (reports stay on disk).
-        note += f"; L0 report: {st.path}"
-    url, escalation, note = _keep_work(
-        ctx, st, escalation, note)
-    attempt = attempt_record(
-        ctx, st, st.attempt_no, st.started, "escalated", st.records,
-        st.path, builtin_runs=BUILTIN_LAYER_RUNS,
-        escalation=escalation,
-        note=note,
-        sentinels=list(l0.sentinel_results),
-        pr=url,
-    )
-    finish(ctx, st, attempt, "needs_human",
-           _numbered_findings(
-               st.reports,
-               [f"[L0 escalation] {escalation}"], builtin_runs=BUILTIN_LAYER_RUNS,
-               secrets=(*st.egress_secrets,)))
-    return _result(st, "needs_human", st.task_id,
-                   escalation=escalation, pr=url,
-                   reports=st.reports)
-
-
 def _phase_gates(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     """The gates on the round's clean clone (``st.clean``, created and
     finally-cleaned by the driver) — the registered gate sequence
@@ -2606,7 +1915,7 @@ def _layer_l0(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     escalation exit — today's exact order, kept inside the callable so
     the sequence loop stays uniform."""
     st.runner, st.l0 = _full_l0(ctx, st, st.clean, cast(str, st.head_sha))
-    result = _gates_lint_repair(ctx, st)
+    result = _gates_lint_repair(ctx, st, transitions=RUN_TRANSITIONS)
     if result is not None:
         return result
     # R1-F2: the net diff's guarded state — True while
@@ -2614,7 +1923,9 @@ def _layer_l0(ctx: _Ctx, st: _RunState) -> "RunResult | None":
     # reverted), False once it does not.
     st.guard_pending = bool(_guarded_strike_keys(st.l0))
     if st.l0.escalations:
-        result = _gates_l0_escalation(ctx, st)
+        result = _gates_l0_escalation(
+            ctx, st, transitions=RUN_TRANSITIONS,
+            builtin_runs=BUILTIN_LAYER_RUNS)
         if result is not None:
             return result
     return None
@@ -2792,12 +2103,18 @@ def _phase_review(ctx: _Ctx, st: _RunState) -> "RunResult | None":
                     "the arbiter session ended: "
                     + _esc(st, arb_record.reason or "no reason"))
     if arb_error is not None:
-        return _arbiter_error_park(ctx, st, arb_error)
+        return _arbiter_error_park(
+            ctx, st, arb_error,
+            transitions=RUN_TRANSITIONS,
+            builtin_runs=BUILTIN_LAYER_RUNS)
 
     contract_rulings = [r for r in (st.arbiter_rulings or [])
                         if r["ruling"] == "contract"]
     if contract_rulings:
-        return _arbiter_contract_park(ctx, st, contract_rulings)
+        return _arbiter_contract_park(
+            ctx, st, contract_rulings,
+            transitions=RUN_TRANSITIONS,
+            builtin_runs=BUILTIN_LAYER_RUNS)
 
     valid_rulings = [r for r in (st.arbiter_rulings or [])
                      if r["ruling"] != "contract"]
@@ -2851,92 +2168,6 @@ def _phase_review(ctx: _Ctx, st: _RunState) -> "RunResult | None":
             st.final_pending = True
             st.final_exhausted = False
     return None
-
-
-def _arbiter_error_park(ctx: _Ctx, st: _RunState, arb_error: str) -> RunResult:
-    """The arbiter could not settle the non-convergence (it failed,
-    its rulings did not parse, or a second stop followed a ruling):
-    the review_not_converging park, with the rulings so far and the
-    arbiter's error on the record."""
-    rulings_note = ""
-    if st.arbiter_rulings:
-        rulings_note = " Rulings so far: " + "; ".join(
-            f"{r['id']}->{r['ruling']} ({_esc(st, r['reason'])})"
-            for r in st.arbiter_rulings)
-    st.reports["L2"] = {**st.reports["L2"],
-                        "arbiter_rulings": st.arbiter_rulings
-                        or []}
-    note = (f"review_not_converging and the arbiter "
-            f"could not settle it — {arb_error}."
-            f"{rulings_note}")
-    st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
-                     judged_tree=_judged_tree(
-                         st.work.root, st.head_sha))
-    url, escalation, note = _keep_work(
-        ctx, st, "review_not_converging", note)
-    attempt = attempt_record(
-        ctx, st, st.attempt_no, st.started, "escalated",
-        st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
-        escalation=escalation, note=note,
-        sentinels=list(st.l0.sentinel_results)
-        if st.l0 is not None else None,
-        review_drops=_review_drops(st.l2),
-        review_rerates=_review_rerates(st.l2),
-        final_review=st.final_field,
-        pr=url,
-    )
-    finish(ctx, st, attempt, "needs_human",
-           _numbered_findings(
-               st.reports, [*st.extra_findings,
-                            f"[L2 arbiter] {arb_error}"], builtin_runs=BUILTIN_LAYER_RUNS,
-               secrets=(*st.egress_secrets,)),
-           finding_keys=st.round_keys)
-    return _result(st, "needs_human", st.task_id,
-                   escalation=escalation, pr=url,
-                   reports=st.reports)
-
-
-def _arbiter_contract_park(ctx: _Ctx, st: _RunState,
-                           contract_rulings: list) -> RunResult:
-    """The arbiter ruled the CONTRACT at fault: the same park, with
-    the ruling reasons — the contract, not the code, needs the
-    owner."""
-    st.reports["L2"] = {**st.reports["L2"],
-                        "arbiter_rulings": st.arbiter_rulings}
-    reason = "; ".join(
-        f"{r['id']} ({_esc(st, r['reason'])})"
-        for r in contract_rulings)
-    note = (f"the arbiter ruled the contract at fault: "
-            f"{reason} — the contract, not the code, "
-            "needs the owner")
-    st.path = _store(st.reports_dir, st.work.run_id, st.attempt_no,
-                     st.reports, builtin_runs=BUILTIN_LAYER_RUNS, would_refuse=st.would_refuse,
-                     judged_tree=_judged_tree(
-                         st.work.root, st.head_sha))
-    url, escalation, note = _keep_work(
-        ctx, st, "review_not_converging", note)
-    attempt = attempt_record(
-        ctx, st, st.attempt_no, st.started, "escalated",
-        st.records, st.path, builtin_runs=BUILTIN_LAYER_RUNS,
-        escalation=escalation, note=note,
-        sentinels=list(st.l0.sentinel_results)
-        if st.l0 is not None else None,
-        review_drops=_review_drops(st.l2),
-        review_rerates=_review_rerates(st.l2),
-        final_review=st.final_field,
-        pr=url,
-    )
-    finish(ctx, st, attempt, "needs_human",
-           _numbered_findings(
-               st.reports, [*st.extra_findings,
-                            f"[L2 arbiter] contract: "
-                            f"{reason}"], builtin_runs=BUILTIN_LAYER_RUNS,
-               secrets=(*st.egress_secrets,)),
-           finding_keys=st.round_keys)
-    return _result(st, "needs_human", st.task_id,
-                   escalation=escalation, pr=url,
-                   reports=st.reports)
 
 
 
@@ -3291,7 +2522,7 @@ def _run_task(ctx: _Ctx, slice_: dict | None,
             result = _phase_round_entry(ctx, st)
             if result is not None:
                 return result
-            _round_reset(st)
+            _round_reset(st, builtin_runs=BUILTIN_LAYER_RUNS)
             try:
                 result = _phase_implement(ctx, st)
                 if result is not None:

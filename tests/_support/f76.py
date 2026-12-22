@@ -135,7 +135,7 @@ class GateScript:
         """Bind the seams onto factory.orchestrator's module globals."""
         import factory.orchestrator as orch
 
-        monkeypatch.setattr(orch, "run_l0", self.run_l0)
+        monkeypatch.setattr("factory.pipeline.gaterun.run_l0", self.run_l0)
         # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
         monkeypatch.setattr("factory.pipeline.sweep.run_l0", self.run_l0)
         monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", self.run_l0)
@@ -230,13 +230,15 @@ class Env76(Env75):
         import factory.l0
         import factory.l1
         import factory.orchestrator as orch
+        from factory.pipeline import gaterun
 
-        saved = (orch.run_l0, orch.run_l1)
-        orch.run_l0, orch.run_l1 = factory.l0.run_l0, factory.l1.run_l1
+        # F-55 S2d-3: the full L0 pass reads run_l0 in factory.pipeline.gaterun now.
+        saved = (gaterun.run_l0, orch.run_l1)
+        gaterun.run_l0, orch.run_l1 = factory.l0.run_l0, factory.l1.run_l1
         try:
             assert self.run_once(**(extra or {})).outcome == "pr_opened"
         finally:
-            orch.run_l0, orch.run_l1 = saved
+            gaterun.run_l0, orch.run_l1 = saved
         url = self.task(task_id)["links"]["pr"]
         if conflict:
             self.advance_remote_main(

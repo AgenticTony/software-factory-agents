@@ -34,7 +34,7 @@ import factory.orchestrator as orch
 from factory.config import FactoryConfig
 from factory.contract import load_tasks
 from factory.mergeorder import CIState
-from factory.pipeline import prpublish
+from factory.pipeline import gitio, prpublish
 from factory.publish import PublishError
 
 # The pushed history's explicit identity (F-72's CI lesson: CI has no
@@ -593,7 +593,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     env = Env75(tmp_path / "rewritten")
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     _seams(monkeypatch, env, actions)
-    real_commit = orch._commit_work
+    real_commit = gitio._commit_work
     commit_calls = []
 
     def rewriting_commit(work, branch, base_sha, message):
@@ -606,6 +606,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         return real_commit(work, branch, base_sha, message)
 
     monkeypatch.setattr(orch, "_commit_work", rewriting_commit)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun._commit_work", rewriting_commit)
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
                      ci_state("pending", checks=((CHECK_NAME, "in_progress"),)),
                      ci_state("failed", checks=((CHECK_NAME, "failure"),))])

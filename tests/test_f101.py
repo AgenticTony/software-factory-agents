@@ -113,6 +113,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", spy)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", spy)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", spy)
 
     assert parked.accept() == "in_review"
     accept_ref = f"refs/factory/accept/{parked.branch}"
@@ -203,6 +205,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", spy)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", spy)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", spy)
 
     seats = f101.CleanSeats()
     assert parked.accept(session_runner=seats) == "in_review"
@@ -340,6 +344,8 @@ def test_remote_rewritten_between_fetch_and_clone(tmp_path: Path,
     # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
     monkeypatch.setattr("factory.pipeline.sweep.create_run", spy)
     monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", spy)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", spy)
 
     with pytest.raises(ApprovalError, match="lease|moved|stale") as exc:
         parked.accept()

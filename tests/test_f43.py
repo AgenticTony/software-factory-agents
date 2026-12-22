@@ -717,6 +717,11 @@ _PIPELINE_ALLOW = {
     # _publish_ci_wait's needs_human landing and its two results, through the
     # transitions (there they were called `finish` and `_result`, and allowed).
     "factory/pipeline/prpublish.py": {"scrub_session_text", "finish", "result"},
+    # F-55 S2d-3: the L0 escalation and the two arbiter parks moved here from the
+    # orchestrator. `result` — each one's `transitions.result(...)` call builds
+    # the run's result with the reports beside it (there it was called `_result`,
+    # and allowed).
+    "factory/pipeline/gaterun.py": {"result"},
 }
 for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):
     _relative = _module.relative_to(REPO_ROOT).as_posix()
