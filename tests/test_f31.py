@@ -57,6 +57,13 @@ KNOWN_DEPENDENCIES = {
     "rfc3339-validator==0.1.4",
     "PyYAML>=6",
     "claude-agent-sdk==0.2.168",
+    # F-133 (amendment #237, owner-approved 2026-12-10): the per-session
+    # CA and leaf of the credential gateway (contract validation's
+    # backend was F-49's; this is F-133's — neither is a dashboard
+    # dependency, and the dashboard's "no new dependency" contract is
+    # unchanged by it). It was already in every install, transitively
+    # (claude-agent-sdk -> mcp -> PyJWT); F-133 depends on it directly.
+    "cryptography==51.0.1",
 }
 
 

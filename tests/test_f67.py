@@ -258,10 +258,13 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         == by_kind["import_repair"]["proposal_file"]
     assert by_kind["import"]["proposal_file"]
 
-    # (b) a session-written record claiming provider zai on a BEDROCK
-    # profile is overwritten by the parent's resolution; the model stays
-    # what the session reported (the profile's model lives in the
-    # provider block).
+    # (b) F-133: an import on a BEDROCK profile cannot run yet — the
+    # credential gateway does not carry Bedrock's bearer token until
+    # F-120 — so it is refused by name before a session runs, and nothing
+    # is recorded. (This case once ran a scripted bedrock session and
+    # read the record back stamped bedrock. "The parent's resolution
+    # overwrites a forged session claim" is still covered, on a kind the
+    # gateway carries, by tests/test_f59.py.)
     bedrock_repo = build_repo(tmp_path / "bedrock", bedrock=True)
     root_b = tmp_path / "froot-b"
     importer_fixture_approve(root_b, bedrock_repo)
@@ -273,14 +276,11 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         "factory.provider._keychain_token",
         lambda service: "tok" if service == "factory-bedrock" else None)
-    result = run_import(bedrock_repo, factory_root=root_b,
-                        queue_path=tmp_path / "fresh-b.json",
-                        confirm=lambda s: True, confirm_drop=_accept_drop)
-    assert result.applied
-    (record,) = import_records(root_b)
-    assert record["provider"]["kind"] == "bedrock"
-    assert record["provider"]["model"] == "model-imp"
-    assert record["model"] == "glm-4.7"
+    with pytest.raises(ImportRefused, match="F-120"):
+        run_import(bedrock_repo, factory_root=root_b,
+                   queue_path=tmp_path / "fresh-b.json",
+                   confirm=lambda s: True, confirm_drop=_accept_drop)
+    assert import_records(root_b) == []
 
     # (c) a refused import still writes its record — both sessions
     # refused, two records on the refusal path, beside the kept outputs.

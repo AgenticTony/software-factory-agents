@@ -114,6 +114,23 @@ def _client_bedrock(tmp_path: Path, **extra) -> dict:
     )
 
 
+def _client_anthropic(tmp_path: Path, **extra) -> dict:
+    """The runnable counterpart of ``_client_bedrock`` — the same client
+    shape on a kind the credential gateway carries. F-133: a bedrock
+    seat is refused (the gateway does not carry Bedrock's bearer token
+    yet, F-120), so a bedrock profile can no longer carry a session and
+    the sub-cases that need one run on this."""
+    return _profile_dict(
+        tmp_path,
+        data_owner="client",
+        model_restrictions={"value": "none", "answered_by": "owner",
+                            "answered_at": "2026-11-19T08:00:00Z"},
+        providers_allowed=["zai"],
+        provider=_provider_block("anthropic"),
+        **extra,
+    )
+
+
 # --- AC-1: project.yaml gains data_owner and provider -----------------------
 
 
@@ -462,11 +479,15 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     assert got_none, "an ANTHROPIC_* token reached the bedrock lookup"
     from factory.session import SessionConfigError as _SCE
     from factory.session import run_session_sandboxed as _rss
-    with pytest.raises(_SCE, match="factory-bedrock"):
+    # F-133: a bedrock seat is refused before any credential is looked
+    # up — the gateway cannot carry Bedrock's bearer token yet (F-120).
+    # Still no fallback: the refusal names the kind and the work order.
+    with pytest.raises(_SCE, match="F-120") as bedrock_refused:
         _rss("implementer", "p", tmp_path, _client_bedrock(tmp_path),
              config=FactoryConfig(),
              factory_root=tmp_path, settings_path=tmp_path / "s.json",
              max_turns=1, timeout_min=1, srt_bin_path=None)
+    assert "bedrock" in str(bedrock_refused.value)
 
     # (d2) The provider-prefix strip is the guard against a future
     # widening of AMBIENT_ENV_ALLOWLIST: even with an ambient name
@@ -1124,9 +1145,10 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
     client_profile = _client_bedrock(tmp_path)
 
-    # missing credential: the session refuses, naming the provider and
-    # its keychain item — it does NOT fall back to Z.ai's credential.
-    with pytest.raises(SessionConfigError, match="factory-bedrock"):
+    # missing credential: the session refuses, it does NOT fall back to
+    # Z.ai's credential. F-133: for a bedrock seat the refusal now comes
+    # first from the gateway rule (naming F-120), whatever the keychain.
+    with pytest.raises(SessionConfigError, match="F-120") as bedrock_refused:
         run_session_sandboxed(
             "implementer", "p", tmp_path, client_profile,
             config=FactoryConfig(),
@@ -1134,6 +1156,7 @@ def test_ac_5(tmp_path: Path, monkeypatch):
             max_turns=2, timeout_min=1,
             srt_bin_path=None,
         )
+    assert "bedrock" in str(bedrock_refused.value)
 
     # quota: Bedrock's throttle shape still classifies as quota (so
     # F-64's requeue works on the SAME provider) — and the requeue
@@ -1180,10 +1203,23 @@ def test_ac_5(tmp_path: Path, monkeypatch):
 # --- AC-6: one resolution for run, import and eval ---------------------------
 
 
+def _gateway_facts(launcher) -> dict:
+    """F-133: what the credential gateway of one captured session would
+    have carried — the seam's pre-launch hook is the bound ``start()`` of
+    that session's gateway. A plain snapshot (never started, never the
+    process): the real credential, the endpoint host, the placeholder."""
+    gateway = getattr(launcher, "__self__", None)
+    if gateway is None:
+        return {}
+    return {"credential": gateway._credential,      # noqa: SLF001
+            "host": gateway.host, "placeholder": gateway.placeholder}
+
+
 class _CapturedSandbox:
-    """Monkeypatched factory.sandbox.run_sandboxed capturing the env and
-    the settings each sandboxed session is launched with (the F-57 test
-    pattern: the real construction functions run up to the exec)."""
+    """Monkeypatched factory.sandbox.run_sandboxed capturing the env, the
+    settings and the gateway facts each sandboxed session is launched
+    with (the F-57 test pattern: the real construction functions run up
+    to the exec)."""
 
     def __init__(self, monkeypatch, record_text):
         self.calls: list[dict] = []
@@ -1205,11 +1241,18 @@ class _CapturedSandbox:
             spec = {}
             if spec_file:
                 spec = json.loads(Path(spec_file[0]).read_text())
+            # F-133: the seam hands the real run a pre-launch hook — the
+            # bound start() of the session's CredentialGateway. It is
+            # recorded (never started: that is the real run's job), so a
+            # test can see WHICH credential and WHICH host the gateway
+            # for this session would have carried.
+            launcher = kwargs.get("pre_launch")
             outer.calls.append({
                 "argv": [str(a) for a in cmd],
                 "env": dict(env or {}),
                 "settings": settings,
                 "spec": spec,
+                "gateway": _gateway_facts(launcher),
             })
             # The F-56 record transport: write the planted record where
             # the orchestrator will read it back — one scripted text per
@@ -1259,58 +1302,38 @@ def test_ac_6(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
 
     profile = _client_bedrock(tmp_path)
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"],
-                   check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email",
-                    "fixture@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name",
-                    "Fixture"], check=True)
-    (repo / "docs").mkdir()
-    (repo / "docs" / "plan.md").write_text("# plan\n")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"],
-                   check=True)
 
-    # The importer's session construction for the client project.
-    captured = _CapturedSandbox(monkeypatch, _PASSING_IMPLEMENTER.replace(
-        '"implementer"', '"reviewer"').replace("model-impl", "model-imp"))
-    try:
+    # F-133 (this criterion as it stood for Bedrock): the gateway does
+    # not carry Bedrock's bearer token yet, so a bedrock seat is refused
+    # at the same point in BOTH constructions — the importer's session
+    # and `factory run`'s — naming F-120, and nothing is launched: no
+    # clone, no env, no settings; the keychain's bedrock token stays put.
+    # (Before F-133 this block asserted that the two constructions built
+    # the same Bedrock env and host. A sandboxed seat's env holds a
+    # per-session PLACEHOLDER for every kind that can run; the
+    # credential/host consistency this criterion is about is asserted at
+    # the gateway in R2-5 below.)
+    from factory.importer import ImportRefused
+    from factory.session import SessionConfigError
+
+    captured = _CapturedSandbox(monkeypatch, _PASSING_IMPLEMENTER)
+    with pytest.raises(ImportRefused, match="F-120"):
         sdk_import_session(
-            "review the docs", repo, profile=profile,
+            "review the docs", tmp_path / "repo", profile=profile,
             queue_path=None, factory_root=tmp_path,
             max_turns=2, timeout_min=1,
         )
-    except Exception as exc:  # the refusal-after-session paths are fine
-        assert "could not run" not in str(exc), exc
-    import_call = captured.last()
-    assert import_call["spec"]["env_keys"], "the spec carries env_keys"
-
-    # What `factory run` builds for the same profile (the implementer
-    # seat through the real run_session_sandboxed).
     run_dir = tmp_path / "runs" / "clientproj" / "20260101T000000Z-ac6"
     run_dir.mkdir(parents=True)
-    run_session_sandboxed(
-        "implementer", "p", run_dir, profile,
-        config=FactoryConfig(),
-        factory_root=tmp_path, max_turns=2, timeout_min=1,
-        srt_bin_path=None,
-    )
-    run_call = captured.last()
-
-    # The resolved provider, the env key set and the egress hosts are
-    # the SAME, driven through the real construction functions.
-    for call in (import_call, run_call):
-        assert set(call["env"]) == {
-            "CLAUDE_CODE_USE_BEDROCK", "AWS_BEARER_TOKEN_BEDROCK",
-            "AWS_REGION", "API_TIMEOUT_MS"}
-        assert call["env"]["AWS_BEARER_TOKEN_BEDROCK"] == "bed-secret"
-        assert call["env"]["AWS_REGION"] == BEDROCK_EU
-        assert call["settings"]["network"]["allowedDomains"] == [
-            BEDROCK_EU_HOST]
-        assert ZAI_HOST not in json.dumps(call["settings"])
-    assert import_call["spec"]["env_keys"] == run_call["spec"]["env_keys"]
+    with pytest.raises(SessionConfigError, match="F-120"):
+        run_session_sandboxed(
+            "implementer", "p", run_dir, profile,
+            config=FactoryConfig(),
+            factory_root=tmp_path, max_turns=2, timeout_min=1,
+            srt_bin_path=None,
+        )
+    assert captured.calls == [], captured.calls     # nothing was launched
+    assert not (tmp_path / "sandbox").exists()      # no settings written
 
     # R1-2: the REPAIR is an import session too — it resolves the
     # importer role's provider and sends THAT provider's own credential
@@ -1378,19 +1401,26 @@ def test_ac_6(tmp_path: Path, monkeypatch):
     assert len(captured2.calls) == 2, [
         c["env"].get("ANTHROPIC_BASE_URL") for c in captured2.calls]
     for call in captured2.calls:
-        env, domains = call["env"], call["settings"]["network"][
-            "allowedDomains"]
+        env, gateway = call["env"], call["gateway"]
+        domains = call["settings"]["network"]["allowedDomains"]
         # Z16: the importer ROLE's model on both sessions — the
         # reviewer's override/model never leaks into an import seat.
         assert call["spec"]["model"] == "IMPORTER-MODEL", call["spec"]
         # The triple is consistent: the anthropic credential, the
         # anthropic env shape, the anthropic host — on BOTH import
         # sessions. No AWS name carries the anthropic key; the bedrock
-        # host never appears.
-        assert env.get("ANTHROPIC_AUTH_TOKEN") == "ANTH-KEY-0123456789", env
+        # host never appears. F-133: the sandbox env carries this
+        # session's placeholder under the anthropic name; the real
+        # anthropic credential is the GATEWAY's, for the anthropic host,
+        # and appears nowhere the session can read.
+        assert env.get("ANTHROPIC_AUTH_TOKEN") == gateway["placeholder"], env
+        assert gateway["credential"] == "ANTH-KEY-0123456789", gateway
+        assert gateway["host"] == ANTHROPIC_HOST, gateway
         assert "AWS_BEARER_TOKEN_BEDROCK" not in env, env
         assert domains == [ANTHROPIC_HOST], domains
         assert BEDROCK_EU_HOST not in json.dumps(call["settings"])
+        assert "ANTH-KEY-0123456789" not in json.dumps(
+            [call["env"], call["spec"], call["settings"]])
 
     # R2-5: at the point of SENDING — for every seat kind the resolver
     # produces, with credentials present for EVERY kind (distinct
@@ -1441,35 +1471,9 @@ def test_ac_6(tmp_path: Path, monkeypatch):
             "provider": profile_case})
         r25_dir = tmp_path / "runs" / "clientproj" / f"20260101T000000Z-{kind}"
         r25_dir.mkdir(parents=True)
-
-        captures_r25: list[dict] = []
-
-        def capture_r25(cmd, run_dir, settings_path, *, env=None,
-                        timeout=None, srt_bin_path=None,
-                        on_stdout_line=None, **kwargs):
-            settings = json.loads(Path(settings_path).read_text())
-            spec = {}
-            sf = [a for a in cmd if str(a).endswith("spec.json")]
-            if sf:
-                spec = json.loads(Path(sf[0]).read_text())
-            captures_r25.append({"env": dict(env or {}),
-                                 "settings": settings, "spec": spec})
-            rp = Path(settings_path).with_name(
-                Path(settings_path).name + "-record")
-            rp.mkdir(parents=True, exist_ok=True)
-            seat = spec.get("seat") or "implementer"
-            (rp / "record.json").write_text(json.dumps({
-                "seat": seat, "status": "completed", "result": "ok"}))
-            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-        monkeypatch.setattr("factory.session.run_sandboxed", capture_r25)
-        # Single session (implementer seat).
-        run_session_sandboxed(
-            "implementer", "p", r25_dir, r25_profile,
-            config=FactoryConfig(),
-            factory_root=tmp_path, max_turns=1, timeout_min=1,
-            srt_bin_path=None)
-        # Real fan-out (reviewer seat, same profile/kind).
+        # A committed repo from the start: the fan-out's spanning guard
+        # reads the run dir's git state BEFORE any seat is admitted or
+        # refused (so a refused kind meets the refusal, not the guard).
         subprocess.run(["git", "-C", str(r25_dir), "init", "-q", "-b", "main"],
                        check=True, capture_output=True)
         subprocess.run(["git", "-C", str(r25_dir), "config",
@@ -1482,6 +1486,58 @@ def test_ac_6(tmp_path: Path, monkeypatch):
                        check=True, capture_output=True)
         subprocess.run(["git", "-C", str(r25_dir), "commit", "-qm", "b"],
                        check=True, capture_output=True)
+
+        captures_r25: list[dict] = []
+
+        def capture_r25(cmd, run_dir, settings_path, *, env=None,
+                        timeout=None, srt_bin_path=None,
+                        on_stdout_line=None, **kwargs):
+            settings = json.loads(Path(settings_path).read_text())
+            spec = {}
+            sf = [a for a in cmd if str(a).endswith("spec.json")]
+            if sf:
+                spec = json.loads(Path(sf[0]).read_text())
+            captures_r25.append({"env": dict(env or {}),
+                                 "settings": settings, "spec": spec,
+                                 "gateway": _gateway_facts(
+                                     kwargs.get("pre_launch"))})
+            rp = Path(settings_path).with_name(
+                Path(settings_path).name + "-record")
+            rp.mkdir(parents=True, exist_ok=True)
+            seat = spec.get("seat") or "implementer"
+            (rp / "record.json").write_text(json.dumps({
+                "seat": seat, "status": "completed", "result": "ok"}))
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr("factory.session.run_sandboxed", capture_r25)
+        if kind == "bedrock":
+            # F-133: refused at the seam by name, in both constructions,
+            # before anything is launched (see the Bedrock block above).
+            for construct in (
+                    lambda: run_session_sandboxed(
+                        "implementer", "p", r25_dir, r25_profile,
+                        config=FactoryConfig(),
+                        factory_root=tmp_path, max_turns=1, timeout_min=1,
+                        srt_bin_path=None),
+                    lambda: run_sessions_parallel(
+                        [("reviewer", "r")], r25_dir, r25_profile,
+                        config=FactoryConfig(),
+                        factory_root=tmp_path, max_turns=1,
+                        timeout_min=1)):
+                with pytest.raises(SessionConfigError, match="F-120"):
+                    construct()
+            assert captures_r25 == [], (kind, captures_r25)
+            monkeypatch.undo()
+            monkeypatch.setattr("factory.provider._keychain_token",
+                                lambda service: ALL_CREDS.get(service))
+            continue
+        # Single session (implementer seat).
+        run_session_sandboxed(
+            "implementer", "p", r25_dir, r25_profile,
+            config=FactoryConfig(),
+            factory_root=tmp_path, max_turns=1, timeout_min=1,
+            srt_bin_path=None)
+        # Real fan-out (reviewer seat, same profile/kind).
         run_sessions_parallel([("reviewer", "r")], r25_dir, r25_profile,
                               config=FactoryConfig(),
                               factory_root=tmp_path, max_turns=1,
@@ -1489,11 +1545,28 @@ def test_ac_6(tmp_path: Path, monkeypatch):
         assert len(captures_r25) == 2, (kind, len(captures_r25))
         others = [v for k, v in ALL_CREDS.items() if v != own_token]
         for call in captures_r25:
-            env = call["env"]
-            assert env.get(cred_key) == own_token, (kind, env)
-            blob = json.dumps(call)
+            env, gateway = call["env"], call["gateway"]
+            # F-133: at the point of SENDING, the sandbox's env holds a
+            # per-session PLACEHOLDER under this kind's credential key —
+            # never the real token — and the credential gateway of THIS
+            # session carries exactly this kind's own token (never
+            # another kind's) for exactly this kind's own endpoint host.
+            # The triple is consistent where it now lives: the gateway.
+            token = env.get(cred_key)
+            assert token == gateway["placeholder"], (kind, env)
+            assert len(token) >= 32 and token != own_token, (kind, env)
+            assert gateway["credential"] == own_token, (kind, gateway)
+            network = call["settings"]["network"]
+            assert network["mitmProxy"] == {
+                "socketPath": network["mitmProxy"]["socketPath"],
+                "domains": [gateway["host"]]}, (kind, network)
+            assert network["allowedDomains"][0] == gateway["host"]
+            # ... and no real token — not another kind's, not this
+            # kind's own, not an ambient one — is anywhere the SESSION
+            # can read: its env, the spec it is handed, its settings.
+            blob = json.dumps([call["env"], call["spec"], call["settings"]])
             for foreign in others + ["AMBIENT-TOKEN-aaa",
-                                     "AMBIENT-BEDROCK-bbb"]:
+                                     "AMBIENT-BEDROCK-bbb", own_token]:
                 assert foreign not in blob, (kind, foreign)
         monkeypatch.undo()
         monkeypatch.setattr("factory.provider._keychain_token",
@@ -1503,9 +1576,10 @@ def test_ac_6(tmp_path: Path, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://foreign.example")
 
     # R2-1: a session-written record claiming provider.kind zai on a
-    # client bedrock run: the PARENT re-stamps the record's provider
-    # from ITS resolver's spec, so the returned record, the attempt's
-    # breakdown and the status table all show bedrock — no zai row.
+    # client anthropic run (F-133: bedrock until it could no longer run
+    # a session): the PARENT re-stamps the record's provider from ITS
+    # resolver's spec, so the returned record, the attempt's breakdown
+    # and the status table all show anthropic — no zai row.
     z21_dir = tmp_path / "runs" / "clientproj" / "20260101T000000Z-r21"
     z21_dir.mkdir(parents=True)
     forged_record = {
@@ -1530,14 +1604,14 @@ def test_ac_6(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr("factory.session.run_sandboxed", forge_provider)
     returned = run_session_sandboxed(
-        "implementer", "p", z21_dir, _client_bedrock(tmp_path),
+        "implementer", "p", z21_dir, _client_anthropic(tmp_path),
         config=FactoryConfig(),
         factory_root=tmp_path, max_turns=1, timeout_min=1,
         srt_bin_path=None)
     # F-100: the record carries role and stack beside the F-59 shape
     # (AC-4's facts ride the same parent-stamped block).
-    assert returned.provider == {"kind": "bedrock", "model": "model-impl",
-                                 "region": BEDROCK_EU,
+    assert returned.provider == {"kind": "anthropic", "model": "model-impl",
+                                 "endpoint_host": ANTHROPIC_HOST,
                                  "role": "implementer",
                                  "stack": "standard"}, returned.provider
     # The TIMEOUT path re-stamps too: a runner that hung AFTER the entry
@@ -1554,12 +1628,13 @@ def test_ac_6(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr("factory.session.run_sandboxed", hang_after_write)
     hung = run_session_sandboxed(
-        "implementer", "p", z21_dir, _client_bedrock(tmp_path),
+        "implementer", "p", z21_dir, _client_anthropic(tmp_path),
         config=FactoryConfig(),
         factory_root=tmp_path, max_turns=1, timeout_min=1,
         srt_bin_path=None)
-    assert hung.provider == {"kind": "bedrock", "model": "model-impl",
-                             "region": BEDROCK_EU, "role": "implementer",
+    assert hung.provider == {"kind": "anthropic", "model": "model-impl",
+                             "endpoint_host": ANTHROPIC_HOST,
+                             "role": "implementer",
                              "stack": "standard"}, hung.provider
     monkeypatch.undo()
 

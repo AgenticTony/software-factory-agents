@@ -164,6 +164,7 @@ from factory.gates import (
 )
 from factory.provider import (
     ProviderError,
+    gateway_refusal,
     keychain_service,
     provider_token,
     run_secrets,
@@ -4658,6 +4659,12 @@ def sdk_import_session(
     except ProviderError as exc:
         raise ImportRefused(f"the importer session cannot run: {exc}") \
             from exc
+    # F-133: a kind the credential gateway cannot carry (Bedrock until
+    # F-120) is refused with the session seam's own message — here,
+    # where it costs no clone and no session.
+    refusal = gateway_refusal(spec.kind)
+    if refusal is not None:
+        raise ImportRefused(f"the importer session cannot run: {refusal}")
     token = provider_token(spec.kind, base_url=spec.base_url)
     if not token:
         raise ImportRefused(
