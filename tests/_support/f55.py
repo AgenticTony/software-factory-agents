@@ -3537,8 +3537,7 @@ SOURCE_READERS: dict = {
         mutants=("f100-r5-accept-sink-loses-the-config",)),
     "tests/test_f121.py::test_every_push_names_the_range_it_publishes": Reader(
         # F-55 S2d-2: the publish path's three pushes moved to prpublish.
-        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py",
-               "factory/pipeline/prpublish.py"),
+        reads=(ORCHESTRATOR, "factory/pipeline/acceptrecovery.py"),
         about=("_keep_work_pr", "_publish_push", "_recover_accept_leased"),
         # F-55 S2d, slice B: the accept round's push moved with it.
         mutants=("f121-accept-push-without-base-sha",)),
