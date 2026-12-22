@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-11T07:47:34Z",
+  "updated_at": "2026-12-22T13:30:45Z",
   "tasks": [
     {
       "id": "F-00",
@@ -5816,7 +5816,7 @@
       "source": "BUILD-ORDER.md#f-69--guided-project-onboarding",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "ready",
       "depends_on": [
         "F-31",
         "F-59",
@@ -5964,7 +5964,10 @@
             "AC-7"
           ]
         }
-      ]
+      ],
+      "acceptance_hash": "06926e79eabbb3aed93a3a9721845e8426df27aaa1b74c02fa96f6a0a4603ca2",
+      "approved_at": "2026-12-22T13:30:45Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-70",
