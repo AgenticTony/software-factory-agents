@@ -4263,8 +4263,14 @@ def test_ac_6():
 
 
 def test_ac_6_test_ids(tmp_path):
-    """AC-6's collected-ids half, against the ids recorded at the base."""
-    problems = f55.test_id_violations(tmp_path)
+    """AC-6's collected-ids half, against the ids recorded at the base;
+    and every recorded mutant's killers are test ids, each one collected
+    now — the mutant guard's mode with ids, on the tree's own collection
+    (F-55, the merge of main: that mode had raised instead of judging)."""
+    live_ids = f55.collected_ids()
+    problems = f55.test_id_violations(tmp_path, live_ids)
+    assert not problems, "\n".join(problems)
+    problems = f55.mutant_violations(live_ids)
     assert not problems, "\n".join(problems)
 
 

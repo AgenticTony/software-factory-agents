@@ -3907,7 +3907,7 @@ MUTANTS: dict = {
         file='tests/test_f43.py',
         old='for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):\n',
         new='for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("g*.py")):\n',
-        killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'],)),
+        killers=('tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split',)),
     "f43-egress-flow-unguarded": Mutant(
         file='factory/pipeline/reviewrun.py',
         old='        repaired = parse_verifier_vote(record.result, findings)\n',
@@ -3922,7 +3922,7 @@ MUTANTS: dict = {
              '    },\n'),
         new=('        "result", "run_verifier_fanout", "id",\n'
              '    },\n'),
-        killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'],)),
+        killers=('tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split',)),
     # F-55 S2d (2026-12-19): the normalisation test built its Stage on a hand-made MonkeyPatch.
     # Never undone: every later test on that xdist worker ran under the golden counters,
     # and the reach recorder logged their calls under their own ids. The patch is a
@@ -3946,6 +3946,25 @@ MUTANTS: dict = {
         old='_CEILINGS = {\n    "run_once": 331,\n}\n',
         new='_CEILINGS = {}\n',
         killers=("tests/test_f55.py::test_ac_5",)),
+    # F-55, the merge of main: two rows held killers=([…],), a tuple containing a list, and the
+    # reader guard's mode with ids raised instead of judging. This plant puts one killer back
+    # into a list: mutant_violations names the row, and test_ac_6_test_ids reads that on the
+    # tree's own collection.
+    "f43-killers-back-in-a-list": Mutant(
+        file="tests/_support/f55.py",
+        old=(
+            '        new=(\'        "result", "run_verifier_fanout", "id",\\n\'\n'
+            "             '    },\\n'),\n"
+            "        killers=('tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'"
+            ',)),\n'
+        ),
+        new=(
+            '        new=(\'        "result", "run_verifier_fanout", "id",\\n\'\n'
+            "             '    },\\n'),\n"
+            "        killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'"
+            '],)),\n'
+        ),
+        killers=("tests/test_f55.py::test_ac_6_test_ids",)),
 }
 
 
@@ -4142,6 +4161,27 @@ def source_reader_violations(test_ids: "set | None" = None) -> list:
         for mutant_id in reader.mutants:
             if mutant_id not in MUTANTS:
                 problems.append(f"{key} names an unrecorded mutant `{mutant_id}`")
+    problems += mutant_violations(test_ids)
+    # RENAMED_READERS and this registry are read together: an entry the registry
+    # does not follow (F-55 S2c-3 — the slice whose rename made the table) is a
+    # problem of the registry's own, whether or not a reader happens to show it.
+    followed = reader_moved()
+    for base, new in sorted(RENAMED_READERS.items()):
+        if followed.get(base) in (None, ORCHESTRATOR):
+            problems.append(f"RENAMED_READERS names `{base}` (now `{new}`) but the registry "
+                            "does not follow it to a home outside the orchestrator")
+    return problems
+
+
+def mutant_violations(test_ids: "set | None" = None) -> list:
+    """Every recorded mutant still has its anchor, and names killers that
+    are test ids — a tuple of strings — and, given the collected ids, each
+    killer is one of them. (F-55, the merge of main: two rows held
+    ``([…],)``, a tuple containing a list, and the mode with ids raised
+    instead of judging. ``test_ac_6_test_ids`` reads this on the tree's own
+    collection, so that mode runs in every suite.)
+    """
+    problems = []
     for mutant_id, mutant in sorted(MUTANTS.items()):
         try:
             source = (REPO / mutant.file).read_text(encoding="utf-8")
@@ -4152,22 +4192,19 @@ def source_reader_violations(test_ids: "set | None" = None) -> list:
             problems.append(f"mutant {mutant_id}: its anchor occurs "
                             f"{source.count(mutant.old)} times in {mutant.file}, "
                             f"not {mutant.count}")
-        if not mutant.killers:
+        killers = mutant.killers
+        if not (isinstance(killers, tuple)
+                and all(isinstance(killer, str) for killer in killers)):
+            problems.append(f"mutant {mutant_id}: its killers are not a tuple of "
+                            f"test ids: {killers!r}")
+        elif not killers:
             problems.append(f"mutant {mutant_id} names no killer")
-        if test_ids is not None:
-            for killer in mutant.killers:
+        elif test_ids is not None:
+            for killer in killers:
                 if not any(item == killer or item.startswith(killer + "[")
                            for item in test_ids):
                     problems.append(f"mutant {mutant_id}: its killer `{killer}` is "
                                     "not a collected test")
-    # RENAMED_READERS and this registry are read together: an entry the registry
-    # does not follow (F-55 S2c-3 — the slice whose rename made the table) is a
-    # problem of the registry's own, whether or not a reader happens to show it.
-    followed = reader_moved()
-    for base, new in sorted(RENAMED_READERS.items()):
-        if followed.get(base) in (None, ORCHESTRATOR):
-            problems.append(f"RENAMED_READERS names `{base}` (now `{new}`) but the registry "
-                            "does not follow it to a home outside the orchestrator")
     return problems
 
 
