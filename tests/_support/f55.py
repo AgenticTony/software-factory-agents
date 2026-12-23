@@ -3687,6 +3687,17 @@ SOURCE_READERS: dict = {
                mutants=("f43-egress-glob-narrowed", "f43-egress-flow-unguarded",
                         "f43-egress-name-unneeded",
                         "f43-egress-flow-unguarded-in-the-stops")),
+    # F-55, the merge of main: F-133's structural test reads EVERY module of the package,
+    # recursively, for the one env-passing call into the sandbox runner. The base orchestrator
+    # functions whose code carries that property — the callers of the session runner — stand in
+    # the orchestrator and, since the split, in reviewrun and acceptrecovery: the reader names
+    # each home, and carries the plant of its property under the pipeline.
+    "tests/test_f133.py::test_site_level_the_seam_is_the_one_way_into_a_session_sandbox":
+        Reader(reads=(ORCHESTRATOR, "factory/pipeline/reviewrun.py",
+                     "factory/pipeline/acceptrecovery.py"),
+               about=("_recover_accept_leased", "_rerun_review_seat", "_review_final",
+                      "_review_round", "recover_accept_round", "run_once", "run_verifier_fanout"),
+               mutants=("f133-an-env-passing-call-under-the-pipeline",)),
 }
 
 #: The recorded mutants (``id -> Mutant``): one per reader whose code has
@@ -3986,6 +3997,18 @@ MUTANTS: dict = {
         old='                tls_writer.close()\n',
         new='                writer.close()\n',
         killers=("tests/test_f133.py::test_a_refusal_is_followed_by_a_tls_close",)),
+    # F-55, the merge of main: the second way into a session sandbox, planted where the split's own
+    # code calls the low-level runner — the gate sandbox hands it the host's environment. The
+    # structural test's scan had to become recursive to see it (its proof kept the old scan's miss).
+    "f133-an-env-passing-call-under-the-pipeline": Mutant(
+        file="factory/pipeline/gatesandbox.py",
+        old='                timeout=timeout_sec, srt_bin_path=srt_bin_path, venv=venv,\n',
+        new=(
+            '                timeout=timeout_sec, srt_bin_path=srt_bin_path, venv=venv, '
+            'env=dict(sys.environ),\n'
+        ),
+        killers=("tests/test_f133.py::test_site_level_the_seam_is_the_one_way_into_a_session_"
+                 "sandbox",)),
 }
 
 
