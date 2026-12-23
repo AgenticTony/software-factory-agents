@@ -60,9 +60,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from factory.egress import check_secrets, strip_control_sequences
-from factory.runs import RUN_ID_RE, project_component
+from factory.runs import RUN_ID_RE, now_iso, project_component
 from factory.sentinels import redact_credentials, scrub_literal
-from factory.state import now_iso
 
 
 class TraceError(Exception):

@@ -970,7 +970,7 @@ def test_ac_6(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(state.os, "open", open_spy)
     monkeypatch.setattr(state.os, "fsync", fsync_spy)
 
-    state._atomic_write_json(target, {"tasks": []})
+    state.atomic_write_json(target, {"tasks": []})
 
     assert "replace" in events, "the atomic write never renamed"
     replace_at = events.index("replace")
@@ -1006,7 +1006,7 @@ def test_ac_6(tmp_path: Path, monkeypatch):
             continue
         assert "os.replace(" not in module.read_text(), (
             f"{module.name} renames on its own: atomic writes must go "
-            f"through state._atomic_write_json"
+            f"through state.atomic_write_json"
         )
 
     # And a real queue save goes through the same path end-to-end.

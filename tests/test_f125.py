@@ -2755,7 +2755,8 @@ def test_the_same_model_through_another_provider_id_is_still_self_grading(
     # The deprecated provider.models block is named where it sits too
     # (the guard itself, on the profile dict: a whole profile carrying
     # that block moves every other seat off the workhorse).
-    from factory.models import ProviderError, resolve_grader
+    from factory.models import resolve_grader
+    from factory.provider import ProviderError
 
     pinned = load_profile(profile_path, config=world.config())
     with pytest.raises(ProviderError) as info:

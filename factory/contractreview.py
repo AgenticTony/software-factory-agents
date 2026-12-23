@@ -86,14 +86,14 @@ from factory.l2 import (
 )
 from factory.prbody import fence
 from factory.provider import ProviderError, run_secrets
-from factory.runs import RunError, cleanup_run, create_run, project_component
+from factory.runs import RunError, cleanup_run, create_run, now_iso, project_component
 from factory.sandbox import preflight_host
 from factory.session import (
     SessionRecord,
     probe_session_interpreter,
     run_session_sandboxed,
 )
-from factory.state import TaskQueue, atomic_install, now_iso
+from factory.state import TaskQueue, atomic_install
 
 __all__ = [
     "LENSES",

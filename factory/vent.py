@@ -35,8 +35,7 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from factory.egress import check_secrets, scrub_session_text
 from factory.progress import ProgressLog, ProgressLogError
-from factory.runs import project_component
-from factory.state import now_iso
+from factory.runs import now_iso, project_component
 
 if TYPE_CHECKING:  # pragma: no cover — import cycle avoidance, typing only
     from claude_agent_sdk import McpSdkServerConfig, SdkMcpTool

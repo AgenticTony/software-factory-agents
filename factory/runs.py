@@ -51,6 +51,17 @@ class ProjectSlugError(RunError):
     the factory root (or outside it) the factory writes or reads."""
 
 
+def now_iso() -> str:
+    """UTC now in the queue's timestamp style (second precision, Z).
+
+    Public so every writer stamps timestamps identically (F-04 approval
+    fields, queue ``updated_at``).
+    """
+    return (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
+
+
 def project_component(name: str) -> str:
     """Validate ``name`` as a project path component and return it.
 

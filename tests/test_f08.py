@@ -14,8 +14,8 @@ accepting ``commands.test_ref``.
 import subprocess
 from pathlib import Path
 
-from factory.gates import ref_path
-from factory.l1 import contract_test_refs, run_l1
+from factory.gates import contract_test_refs, ref_path
+from factory.l1 import run_l1
 
 PROFILE = {"name": "fixture", "commands": {}}
 

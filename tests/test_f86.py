@@ -422,7 +422,7 @@ def test_gate_crash_first_pass_no_leak(tmp_path, monkeypatch):
     cleans its clone, and the attempt's note carries the gate's own
     error — never an UnboundLocalError masking it."""
     import factory.orchestrator as orch
-    from factory.l0 import GateError
+    from factory.gates import GateError
 
     env = env86(tmp_path, tasks=[_task(budget=_budget(1))])
     created = []
@@ -462,7 +462,7 @@ def test_gate_crash_second_pass_no_leak(tmp_path, monkeypatch):
     pass (after a repair committed) cleans THAT clone too — the pass
     that raised owns its clone, whichever pass it is."""
     import factory.orchestrator as orch
-    from factory.l0 import GateError
+    from factory.gates import GateError
     from factory.pipeline import gaterun
 
     env = env86(tmp_path, tasks=[_task(budget=_budget(1))])

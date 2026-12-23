@@ -40,8 +40,9 @@ from factory.l2 import (
     parse_verdict,
     parse_verifier_vote,
 )
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
 from factory.prompts import assemble_reviewer_prompt
+from factory.publish import PullRequest
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 

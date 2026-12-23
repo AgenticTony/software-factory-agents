@@ -33,9 +33,9 @@ from factory.config import FactoryConfig
 from factory.contract import acceptance_hash, load_profile
 from factory.gates import FileChange
 from factory.importer import ImportRefused, run_import
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
 from factory.progress import ProgressLog
-from factory.publish import PushRefused, check_pr_text
+from factory.publish import PullRequest, PushRefused, check_pr_text
 from factory.replay import patch_findings
 from factory.session import SessionConfigError, SessionRecord, _save_session_stdout
 from factory.state import TaskQueue

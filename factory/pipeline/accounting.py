@@ -30,9 +30,10 @@ from factory.pipeline.gatelayers import gate_layer_names
 from factory.pipeline.progress import _progress_best_effort
 from factory.pipeline.report import _numbered_findings
 from factory.progress import ProgressLog
+from factory.runs import now_iso
 from factory.session import SessionRecord
 from factory.siblings import followup_scope_refusal, normalise_path, tracked_paths
-from factory.state import ConcurrentWriteError, StateError, TaskQueue, TransitionError, now_iso
+from factory.state import ConcurrentWriteError, StateError, TaskQueue, TransitionError
 
 # F-122: the provider HTTP statuses that end a run as QUOTA, as data.
 # A failed session whose ``api_status`` is one of these is quota whatever

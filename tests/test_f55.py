@@ -6480,3 +6480,68 @@ def test_the_structural_test_s_reader_is_about_every_base_caller_of_the_runner()
                              for name in ast.walk(node)))
     assert len(callers) >= 7, callers
     assert f55.SOURCE_READERS[key].about == tuple(callers)
+
+
+def test_now_iso_is_one_function_through_every_module_that_stamps():
+    """AC-1 (F-55): ``now_iso`` is defined in factory/runs.py, and state.py
+    and the ten modules that stamp with it all hold THAT one function — a
+    second definition left behind in state.py would stamp by another
+    function's code. Its stamp is the queue's: UTC, seconds, a trailing Z."""
+    import importlib
+    import re
+    from datetime import datetime, timezone
+
+    import factory.runs as runs
+    import factory.state as state
+
+    stampers = ("factory.pipeline.accounting", "factory.pipeline.sweep",
+                "factory.trace", "factory.approve", "factory.importer",
+                "factory.approvals", "factory.contractreview", "factory.session",
+                "factory.orchestrator", "factory.vent")
+    assert state.now_iso is runs.now_iso
+    for name in stampers:
+        assert importlib.import_module(name).now_iso is runs.now_iso, name
+    stamp = runs.now_iso()
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp), stamp
+    then = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert abs((datetime.now(timezone.utc) - then).total_seconds()) < 5, stamp
+
+
+def test_the_json_writer_is_one_public_function_through_every_module_that_writes():
+    """AC-1 (F-55): the JSON writer is public — ``atomic_write_json`` — and
+    state.py, importer.py, gateway.py and session.py all hold THAT one
+    function. The private name is bound nowhere: no alias stays behind a
+    rename, so no module can quietly keep writing by the old name."""
+    import importlib
+
+    import factory.state as state
+
+    one = state.atomic_write_json
+    assert "_atomic_write_json" not in vars(state)
+    for name in ("factory.importer", "factory.gateway", "factory.session"):
+        module = importlib.import_module(name)
+        assert module.atomic_write_json is one, name
+        assert "_atomic_write_json" not in vars(module), f"{name} still binds the private name"
+
+
+def test_the_json_writer_writes_whole_and_leaves_nothing_behind(tmp_path):
+    """AC-1 (F-55): the public writer is the old one in all but its name:
+    the document whole with one newline and its non-ASCII written
+    literally; no temp file left after a write; and a destination that
+    cannot be replaced refusing with OSError, the old document untouched
+    and nothing left behind."""
+    import factory.state as state
+
+    write = state.atomic_write_json
+    target = tmp_path / "state.json"
+    whole = '{\n  "tasks": [],\n  "name": "åäö"\n}\n'
+    write(target, {"tasks": [], "name": "åäö"})
+    assert target.read_text(encoding="utf-8") == whole
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["state.json"], \
+        "a temp file is left behind"
+    (tmp_path / "adir").mkdir()
+    with pytest.raises(OSError):
+        write(tmp_path / "adir", {"x": 1})
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["adir", "state.json"], \
+        "a refused write leaves a file behind"
+    assert target.read_text(encoding="utf-8") == whole, "a refused write touched the old document"

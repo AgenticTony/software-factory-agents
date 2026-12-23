@@ -503,13 +503,13 @@ def test_ac_4(tmp_path: Path, monkeypatch):
                       os.O_CREAT | os.O_WRONLY)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        real_write = importer._atomic_write_json
+        real_write = importer.atomic_write_json
 
         def watched_write(path, doc):
             entered.set()
             return real_write(path, doc)
 
-        monkeypatch.setattr("factory.importer._atomic_write_json", watched_write)
+        monkeypatch.setattr("factory.importer.atomic_write_json", watched_write)
         outcome: list = []
 
         def apply_c():
@@ -521,7 +521,7 @@ def test_ac_4(tmp_path: Path, monkeypatch):
         assert started.wait(timeout=5.0), "the fresh write never started"
         # Past its validation and inside the window, the write MUST be
         # stuck on the lock: with the lock held there is no path to
-        # _atomic_write_json (today there is — the m-6 defect).
+        # atomic_write_json (today there is — the m-6 defect).
         assert not entered.wait(timeout=0.5), (
             "the fresh-queue write reached the disk write while another "
             "writer held the queue lock (m-6: the write does not take it)"

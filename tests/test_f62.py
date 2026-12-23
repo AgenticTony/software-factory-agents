@@ -1134,7 +1134,7 @@ def test_mismatched_queue_and_profile_refuses(tmp_path: Path):
     """A queue and a profile that disagree never load together: run_once,
     the importer and the dashboard all refuse, naming both projects."""
     from factory.importer import ImportRefused, run_import
-    from factory.orchestrator import RunError
+    from factory.runs import RunError
 
     # run_once: queue says "otherproj", profile says "fixture".
     env = _Env(tmp_path, queue_project="otherproj")

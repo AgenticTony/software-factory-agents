@@ -62,6 +62,7 @@ from factory.contract import (
 )
 from factory.gates import scope_matches
 from factory.prbody import open_finding_line
+from factory.runs import now_iso
 
 # All task statuses. MIRRORS the schema's status enum
 # (factory/data/schema/tasks.schema.json $defs/status); keep both in sync.
@@ -888,17 +889,6 @@ def open_owner_steps(task: dict) -> list:
     return [step for step in (task.get("owner_steps") or []) if not step.get("done")]
 
 
-def now_iso() -> str:
-    """UTC now in the queue's timestamp style (second precision, Z).
-
-    Public so every writer stamps timestamps identically (F-04 approval
-    fields, queue ``updated_at``).
-    """
-    return (
-        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    )
-
-
 
 @contextlib.contextmanager
 def queue_writer_lock(queue_path: Path):
@@ -932,7 +922,7 @@ def queue_writer_lock(queue_path: Path):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _atomic_write_json(path: Path, doc: dict) -> None:
+def atomic_write_json(path: Path, doc: dict) -> None:
     """Write ``doc`` to ``path`` atomically: temp file, then rename, then
     fsync of the parent DIRECTORY.
 
@@ -978,7 +968,7 @@ def _atomic_write_json(path: Path, doc: dict) -> None:
 
 def atomic_install(tmp: Path, path: Path) -> None:
     """Move an already-written temp file into place atomically — the
-    non-JSON sibling of :func:`_atomic_write_json` (F-79: a git bundle
+    non-JSON sibling of :func:`atomic_write_json` (F-79: a git bundle
     git itself wrote). Same durability order: the file is fsynced, then
     renamed, then the parent directory is fsynced. ``tmp`` must live in
     ``path``'s directory. This module stays the only one that renames
@@ -2693,7 +2683,7 @@ class TaskQueue:
                         "loaded (another writer?); reload the queue and retry"
                     )
                 _check_attempts_append_only(disk_now, candidate)
-                _atomic_write_json(self.path, candidate)
+                atomic_write_json(self.path, candidate)
         except BaseException:
             self.doc = copy.deepcopy(self._disk_doc)
             raise

@@ -21,14 +21,8 @@ from _support.f07 import (
     _run,
 )
 
-from factory.l0 import (
-    GateError,
-    contract_test_files,
-    diff_file_changes,
-    parse_errors,
-    parse_test_count,
-    repo_owned,
-)
+from factory.gates import GateError, contract_test_files, diff_file_changes
+from factory.l0 import parse_errors, parse_test_count, repo_owned
 
 # --- AC-1: modified protected file -> FAIL with protected_path_touched ---
 

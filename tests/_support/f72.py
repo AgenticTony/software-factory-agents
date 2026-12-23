@@ -31,7 +31,8 @@ from zoneinfo import ZoneInfo
 from _support.f63 import ledger_approve
 from _support.tokens import fake_aws_key, fake_token
 from factory.contract import acceptance_hash
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
+from factory.publish import PullRequest
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 

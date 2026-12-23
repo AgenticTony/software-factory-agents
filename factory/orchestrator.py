@@ -216,6 +216,7 @@ from factory.runs import (
     cleanup_run,
     create_run,
     new_run_id,
+    now_iso,
     project_component,
 )
 from factory.sandbox import (
@@ -234,7 +235,6 @@ from factory.state import (
     _is_merged,
     attempt_budget_used,
     merged_recovery_eligible,
-    now_iso,
     park_label,
     recovery_task_eligible,
 )

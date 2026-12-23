@@ -75,7 +75,7 @@ from factory.gates import (
 from factory.mergeorder import gh_pr_state
 from factory.progress import ProgressLog, ProgressLogError
 from factory.publish import PublishError, PushRefused, gh_pr_ready
-from factory.runs import FACTORY_ROOT_DEFAULT
+from factory.runs import FACTORY_ROOT_DEFAULT, now_iso
 from factory.state import (
     ELIGIBLE_KINDS,
     RunInProgressError,
@@ -84,7 +84,6 @@ from factory.state import (
     credential_recovery_eligible,
     holds_normal_pr,
     keep_pr_eligible,
-    now_iso,
     open_owner_steps,
     park_class,
     park_label,

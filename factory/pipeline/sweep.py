@@ -59,13 +59,13 @@ from factory.runs import (
     cleanup_run,
     create_run,
     new_run_id,
+    now_iso,
     project_component,
 )
 from factory.state import (
     TaskQueue,
     _is_merged,
     attempt_budget_used,
-    now_iso,
     open_owner_steps,
     park_class,
     recovery_task_eligible,

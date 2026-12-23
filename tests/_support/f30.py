@@ -20,7 +20,8 @@ import yaml
 from _support.f63 import ledger_approve
 from factory.contract import acceptance_hash
 from factory.mergeorder import Protection
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
+from factory.publish import PullRequest
 from factory.session import SessionRecord
 from factory.trace import trace_path
 

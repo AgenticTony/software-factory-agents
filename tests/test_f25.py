@@ -31,8 +31,9 @@ from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_pr
 from factory.gates import FileChange
 from factory.l0 import run_l0
 from factory.l1 import L1Report
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
 from factory.prbody import PRBodyError, build_pr_body, check_pr_body
+from factory.publish import PullRequest
 from factory.sentinels import (
     BUILTIN_SENTINELS,
     builtin_sentinel_findings,

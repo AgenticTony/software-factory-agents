@@ -177,6 +177,7 @@ from factory.runs import (
     cleanup_run,
     create_run,
     new_run_id,
+    now_iso,
     project_component,
     sandbox_settings_path,
 )
@@ -191,9 +192,8 @@ from factory.state import (
     ELIGIBLE_KINDS,
     RunInProgressError,
     TaskQueue,
-    _atomic_write_json,
+    atomic_write_json,
     contract_change_action,
-    now_iso,
     queue_writer_lock,
 )
 from factory.trace import TraceWriter
@@ -1211,7 +1211,7 @@ class ProposeCollector:
         if self.scratch_dir is None:
             return
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(
+        atomic_write_json(
             self.scratch_dir / PROPOSAL_OUTPUT_NAME,
             {"project": self.project, "tasks": self.tasks()},
         )
@@ -3129,7 +3129,7 @@ def apply_import(
                     raise stale
                 from factory.state import _check_attempts_append_only
                 _check_attempts_append_only(raw, doc)
-                _atomic_write_json(path, doc)
+                atomic_write_json(path, doc)
             return True
         queue = TaskQueue(path)
         # The baseline check: the queue this instance loaded must be the
@@ -3162,7 +3162,7 @@ def apply_import(
             # queue has no TaskQueue instance yet, so the temp+rename
             # write is used directly — same-package use of the one writer
             # primitive, now under the one writer lock.
-            _atomic_write_json(path, doc)
+            atomic_write_json(path, doc)
     return True
 
 

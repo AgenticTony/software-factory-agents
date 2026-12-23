@@ -251,9 +251,9 @@ def test_ac_3(tmp_path: Path):
     restriction answers, and the F-59 client/zai refusal they replace."""
     from factory.approvals import ApprovalLedger, changed_groups
     from factory.contract import ContractError, load_profile
-    from factory.models import ProviderError as ModelsProviderError
     from factory.models import check_profile_stack
     from factory.provider import ProviderError
+    from factory.provider import ProviderError as ModelsProviderError
 
     cfg = load_config(config_path(tmp_path))
 

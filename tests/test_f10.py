@@ -40,11 +40,7 @@ from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_pr
 from factory.gates import CommandResult
 from factory.l1 import L1Report
 from factory.mergeorder import Protection
-from factory.orchestrator import (
-    PullRequest,
-    run_loop,
-    run_once,
-)
+from factory.orchestrator import run_loop, run_once
 from factory.pipeline.gatesandbox import reclaim_runs
 from factory.prbody import (
     REQUIRED_SECTIONS,
@@ -57,7 +53,7 @@ from factory.prbody import (
 )
 from factory.progress import ProgressLog, ProgressLogError
 from factory.prompts import PROMPTS_DIR, prompt_versions
-from factory.publish import PushRefused, gh_pr_create, push_branch
+from factory.publish import PullRequest, PushRefused, gh_pr_create, push_branch
 from factory.runs import GIT_HARDENING, RunError, create_run
 from factory.session import SessionRecord
 from factory.state import TaskQueue
