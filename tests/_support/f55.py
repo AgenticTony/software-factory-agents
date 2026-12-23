@@ -3965,6 +3965,27 @@ MUTANTS: dict = {
             '],)),\n'
         ),
         killers=("tests/test_f55.py::test_ac_6_test_ids",)),
+    # F-55, the merge of main: F-133's two gateway tests set their seam on an instance of their own
+    # (the gateway, the event loop), where the seam guard can resolve nothing, so they set it
+    # directly now. Each still kills a defect of its own kind, read before that edit and after
+    # it: a policy whose defect is swallowed and the request answered, and a refusal that
+    # closes the raw transport under a live TLS session.
+    "f133-a-defective-policy-lets-through": Mutant(
+        file="factory/gateway.py",
+        old='        decision = gateway.policy(line, headers)\n',
+        new=(
+            '        try:  # a plant: a defective policy lets the request through\n'
+            '            decision = gateway.policy(line, headers)\n'
+            '        except Exception:\n'
+            '            decision = type(gateway).policy(gateway, line, headers)\n'
+        ),
+        killers=("tests/test_f133.py::test_a_defect_inside_the_relay_fails_closed_and_is_"
+                 "recorded",)),
+    "f133-a-refusal-closes-the-raw-transport": Mutant(
+        file="factory/gateway.py",
+        old='                tls_writer.close()\n',
+        new='                writer.close()\n',
+        killers=("tests/test_f133.py::test_a_refusal_is_followed_by_a_tls_close",)),
 }
 
 

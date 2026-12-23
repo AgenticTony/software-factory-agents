@@ -2389,7 +2389,7 @@ def test_a_defect_inside_the_relay_fails_closed_and_is_recorded(
             raise RuntimeError(leaked)
         return real_policy(line, headers)
 
-    monkeypatch.setattr(gateway, "policy", defective)
+    gateway.policy = defective  # type: ignore[method-assign]  # the instance is this test's own: set directly, no seam on a local (F-55, the merge of main)
     loop = asyncio.new_event_loop()
     unlogged: "list[Any]" = []
     loop.set_exception_handler(lambda _loop, context: unlogged.append(context))
@@ -2732,7 +2732,7 @@ def test_a_refusal_is_followed_by_a_tls_close(tmp_path: Path, monkeypatch):
             return app
         return upgrade()
 
-    monkeypatch.setattr(loop, "start_tls", spied_start_tls)
+    loop.start_tls = spied_start_tls  # type: ignore[method-assign]  # the instance is this test's own: set directly, no seam on a local (F-55, the merge of main)
     ready = threading.Event()
     holder: dict = {}
 
