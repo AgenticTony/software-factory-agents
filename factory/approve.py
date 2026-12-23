@@ -53,7 +53,6 @@ from factory.contract import (
     ContractError,
     acceptance_hash,
     budget_floor,
-    load_profile,
 )
 from factory.contractreview import approval_lines as contract_review_lines
 from factory.egress import escape_approval_text
@@ -73,6 +72,7 @@ from factory.gates import (
     scope_matches as _scope_match,
 )
 from factory.mergeorder import gh_pr_state
+from factory.profile import load_profile
 from factory.progress import ProgressLog, ProgressLogError
 from factory.publish import PublishError, PushRefused, gh_pr_ready
 from factory.runs import FACTORY_ROOT_DEFAULT, now_iso
@@ -1023,7 +1023,7 @@ def _recover_revalidate_task(
     never called.
     """
     from factory.approvals import require_profile_approval
-    from factory.contract import contract_hash, load_profile
+    from factory.contract import contract_hash
     from factory.pipeline.sweep import revalidate_stale_pr
     from factory.publish import PublishError as _PublishError
 
@@ -1174,7 +1174,7 @@ def _vouch_revalidate_head(
     vouch unblocks a round that will run gates — acting).
     """
     from factory.approvals import ApprovalLedger, require_profile_approval
-    from factory.contract import contract_hash, load_profile
+    from factory.contract import contract_hash
     from factory.pipeline import gitio
     from factory.publish import PublishError as _PublishError
 

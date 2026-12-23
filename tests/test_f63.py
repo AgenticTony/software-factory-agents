@@ -31,13 +31,13 @@ from factory.approve import render_contract
 from factory.contract import (
     ContractError,
     acceptance_hash,
-    load_profile,
     load_tasks,
 )
 from factory.gates import FileChange
 from factory.l0 import check_diff_policy
 from factory.mergeorder import CIState, Protection
 from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 

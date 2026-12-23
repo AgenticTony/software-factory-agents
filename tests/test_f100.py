@@ -250,8 +250,9 @@ def test_ac_3(tmp_path: Path):
     """Selection and precedence, the providers_allowed guard, the
     restriction answers, and the F-59 client/zai refusal they replace."""
     from factory.approvals import ApprovalLedger, changed_groups
-    from factory.contract import ContractError, load_profile
+    from factory.contract import ContractError
     from factory.models import check_profile_stack
+    from factory.profile import load_profile
     from factory.provider import ProviderError
     from factory.provider import ProviderError as ModelsProviderError
 

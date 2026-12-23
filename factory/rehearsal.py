@@ -60,12 +60,12 @@ from factory.approvals import ApprovalLedger, ensure_fixture_profile_approval
 from factory.contract import (
     acceptance_hash,
     apply_profile_defaults,
-    load_profile,
     load_tasks,
 )
 from factory.gates import git as hardened_git
 from factory.mergeorder import Protection
 from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.publish import PullRequest
 from factory.runs import GIT_HARDENING
 from factory.session import SessionRecord

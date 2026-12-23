@@ -38,6 +38,7 @@ MORE_JUDGE_MODULES = [
     "factory/replay.py",      # F-33 corpus gate over the sentinels
     "factory/mergeorder.py",  # F-26 admission + self-enforced up-to-date
     "factory/contract.py",    # F-02 validating loader, acceptance_hash
+    "factory/profile.py",     # F-55: the profile's validating loader (load_profile) and its checks
     "factory/approve.py",     # F-04 human spec-approval gate
     "factory/tick.py",        # F-29 human owner-step gate
     "factory/state.py",       # F-03 allowed-transition table, picker
@@ -163,7 +164,7 @@ def test_future_work_orders_can_create_their_contract_tests(path):
 
 
 def test_profile_still_validates():
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     load_profile(REPO / ".factory" / "project.yaml")
 

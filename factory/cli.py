@@ -24,7 +24,7 @@ from factory.approve import (
     recover_task,
 )
 from factory.config import CONFIG_FILE, ConfigError, load_config
-from factory.contract import ContractError, load_profile, load_tasks, read_file
+from factory.contract import ContractError, load_tasks, read_file
 from factory.contractreview import finding_lines, review_contract
 from factory.dashboard import DEFAULT_PORT, make_server
 from factory.egress import escape_approval_text
@@ -46,6 +46,7 @@ from factory.importer import (
 )
 from factory.orchestrator import run_loop, run_once
 from factory.prbody import PRBodyError
+from factory.profile import load_profile
 from factory.progress import ProgressLogError
 from factory.provider import run_secrets
 from factory.publish import PublishError, PushRefused

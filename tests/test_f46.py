@@ -32,11 +32,12 @@ from pathlib import Path
 import yaml
 
 from factory.attribution import attribution_match, title_attribution_match
-from factory.contract import load_profile, runner_config_policy
+from factory.contract import runner_config_policy
 from factory.eval import eval_profile
 from factory.gates import FileChange, diff_file_changes
 from factory.l0 import attribution_findings, check_diff_policy, run_l0
 from factory.l1 import run_l1
+from factory.profile import load_profile
 from factory.sentinels import builtin_sentinel_findings, matched_risk_flags
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

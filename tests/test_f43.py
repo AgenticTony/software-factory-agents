@@ -30,10 +30,11 @@ from _support.f63 import importer_fixture_approve, ledger_approve
 from _support.tokens import fake_jwt, fake_token, fake_zai_key
 
 from factory.config import FactoryConfig
-from factory.contract import acceptance_hash, load_profile
+from factory.contract import acceptance_hash
 from factory.gates import FileChange
 from factory.importer import ImportRefused, run_import
 from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.progress import ProgressLog
 from factory.publish import PullRequest, PushRefused, check_pr_text
 from factory.replay import patch_findings

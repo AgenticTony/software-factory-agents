@@ -41,7 +41,8 @@ from factory.approvals import (
     require_profile_approval,
 )
 from factory.approve import approve_profile, render_profile_security
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
+from factory.profile import load_profile
 from factory.runs import create_run
 from factory.sandbox import (
     SandboxError,

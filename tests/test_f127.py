@@ -68,8 +68,9 @@ from factory.checklist import (
     unreadable_reports,
 )
 from factory.config import FactoryConfig
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
 from factory.pipeline import reviewrun, seatprompts
+from factory.profile import load_profile
 from factory.runs import GIT_HARDENING
 from factory.state import TaskQueue
 

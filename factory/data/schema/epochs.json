@@ -215,6 +215,20 @@
       "migration": {
         "kind": "none",
         "note": "an optional additive key: no profile needs to change"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-23",
+      "wo": "F-55",
+      "surfaces": [
+        "profile"
+      ],
+      "change": "F-55 (AC-2): the profile's loader and its checks move from factory/contract.py to the new factory/profile.py (load_profile, _check_profile_semantics, _check_profile_toolkit), so contract.py no longer imports factory.toolkit — the contract/toolkit cycle's one edge that could go. Four helpers take public names, nothing else: _profile_semantic_violations is profile_semantic_violations, _control_string_violations is control_string_violations, _provider_semantic_violations is provider_semantic_violations and _allowlist_host_violations is allowlist_host_violations. fingerprint_surfaces reads factory/profile.py beside factory/contract.py and its name pattern gains provider_* and allowlist_*, so no rule surface leaves the fingerprint (35 before, 35 after: the same bodies, by a move or a rename). The loader's schema call is validate_against_schema, the public twin of the private _validate it called — the same call. No rule changes: nothing that loaded before refuses. One difference is declared (the reviewer, 08:12): a schema_path passed as a str — outside the annotation Path | None, and by no caller — now loads where it raised AttributeError (the public twin takes Path(schema_path)). A second difference is declared (the reviewer, 09:24): in two functions of factory/approve.py, _recover_revalidate_task and _vouch_revalidate_head, the function-local re-import of load_profile is gone and they read their module's own import — the same function object unless one of the two names is patched, and no test patches either; a pin may not grow, and the first form of this move split that import in two.",
+      "tightens": false,
+      "migration": {
+        "kind": "none",
+        "note": "a move and four renames: no queue or profile needs to change"
       },
       "fingerprint": {
         "schemas": {
@@ -233,7 +247,7 @@
           "_check_task_scope": "1bdaf88c96e77677775879763ef319336db804e9e7cee5bf9412fa0a3591c82d",
           "_DISALLOWED_CONTROL_RE": "a553d028cf8f16e220bdc748caf6a809d8c7e46aacf297dcb0ed0462917ed035",
           "_TASK_FREE_TEXT_KEYS": "134635132980fb1b1c85490b45e0f10cfced957a43fbd2211c2b96f9783d39d9",
-          "_check_control_strings": "8c90ef1775db852d7e362b4c7f40c2337e071bbb7fca7124b3740962ba073bef",
+          "_check_control_strings": "3c0a3374db189165d179533854f9865dd8626d1fd9b211b81db27783a94f8b8c",
           "_check_semantics": "7c2ce0783a68fc56045908710d015743e01dd55883b2b96d685a0eab294adcde",
           "_validate": "c992146f4378b6bee6d78a69969a7e8cdf09ae5b46adc198fd552eb0447ee2bb",
           "validate_against_schema": "bcd10d776424d8289af9e679f24b6207b94f6f0849492be99d0f8f497a2ef881",
@@ -247,16 +261,16 @@
           "_BASE_URL_KIND": "5ee64ade3cf4888e40a2301770e60c30f6b68d47e0cc7cbfe8287fa445977954",
           "_provider_field_error": "6a98a7a4bbd4c3104b157771b85d72154ed2258c93239100dd945b5afb5b11b1",
           "_provider_base_url_error": "0c99d55db336cfb8f8a618e89ed2de2f8761c08594d321c83774214223bc9e4a",
-          "_check_provider_semantics": "19185dedfe0065d06ab4e3dd3f0f9a2b2479e32e1f132cea98c1c6eb2952bb81",
-          "_provider_semantic_violations": "e0bf3088adb6c9a568cee46200836245c0d5bcfad9e7aacf218798b5de9ffda5",
-          "_check_allowlist_hosts": "2852dc82b524bc31be8d895a2f295bf070f0b8d2ef22c1d06cba34d6691c50e2",
-          "_allowlist_host_violations": "f50ee8b0fbd95ff962f2271b96a1a7f7558c2e100e1c7fd782fd5661cb424aaa",
-          "_check_profile_semantics": "f9234e8a3985e7da039c014389bb4466825027788d1597ebae543e8ef1802816",
+          "_check_provider_semantics": "bdc34a578380faba0a3dd242d15b105b0c8bf8a1e1b295e6b238b728584a469f",
+          "provider_semantic_violations": "38406b56815b9d5b57a16116c73e6673eb98e3d3bff5281f01f7e688d0ade8a5",
+          "_check_allowlist_hosts": "c6ef8bf42a8204dcfe4d93d76f31674a97f9b8d5ab3f533bfbfbe73c9e575c5b",
+          "allowlist_host_violations": "47411156a4292d19e14209b0357cf27f28e8adc0ab90a6e47582e616802f674f",
           "budget_caps": "9c2e3f99b1ccb9645235b156a1eadec15be45681dd7fa54138b5b47c68e041ca",
           "budget_floor": "b678df03283a3569f397c88a233aa95f115dd56b15f5f7402d8b07c19d9c0959",
           "apply_profile_defaults": "4e7185a84bd5780e9c5719a211805b4bf2511f4b04ddce9fd9372cbe16bc8eef",
-          "_check_profile_toolkit": "1d939efc9897cd18f90b4c0990bdcd506d909e4cb8c92818784288bfc3a24ed2",
-          "load_profile": "0c5addc68f346f9ce466cca8d9c4ebc23ae85196ee5e20bc1a97f08eaa44cef7"
+          "_check_profile_semantics": "a7c67dabd371556d8872b1d300c865812270b44539dcea20a088092f137b1854",
+          "_check_profile_toolkit": "6258219bc0b144da1db0547615b6a9fe89efe39ddb3f6f0547775bcf259fcd62",
+          "load_profile": "3abfd83aa0ed000b48beaf8269f233ca6e2c4935bd2d6181ff2b2499dac554ed"
         }
       }
     }

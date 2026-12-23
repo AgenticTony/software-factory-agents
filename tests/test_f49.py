@@ -35,7 +35,7 @@ from _support.f63 import importer_fixture_approve
 
 from factory import contract, importer, state
 from factory.cli import main
-from factory.contract import ContractError, load_profile, load_tasks
+from factory.contract import ContractError, load_tasks
 from factory.importer import (
     ImportRefused,
     build_import_prompt,
@@ -44,6 +44,7 @@ from factory.importer import (
     read_out_of_scope,
     run_import,
 )
+from factory.profile import load_profile
 
 REPO = Path(__file__).resolve().parent.parent
 

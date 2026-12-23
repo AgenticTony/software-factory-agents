@@ -97,7 +97,6 @@ from factory.contract import (
     acceptance_hash,
     escape_recorded_text,
     iter_schema_violations,
-    load_profile,
     load_tasks,
 )
 from factory.epochs import current_epoch
@@ -125,6 +124,7 @@ from factory.l1 import DEFAULT_TEST_REF, _ref_command, not_collected_evidence
 # (gates.run_command is the fixtures-only shape its own docstring
 # disclaims for production).
 from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
+from factory.profile import load_profile
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
     GIT_HARDENING,

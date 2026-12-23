@@ -36,7 +36,7 @@ from _support.f63 import ledger_approve
 from factory import l0 as l0_module
 from factory import l1 as l1_module
 from factory.config import ConfigError, PeakWindow, in_peak_window, load_config
-from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_profile
+from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.gates import CommandResult
 from factory.l1 import L1Report
 from factory.mergeorder import Protection
@@ -51,6 +51,7 @@ from factory.prbody import (
     door,
     how_to_revert,
 )
+from factory.profile import load_profile
 from factory.progress import ProgressLog, ProgressLogError
 from factory.prompts import PROMPTS_DIR, prompt_versions
 from factory.publish import PullRequest, PushRefused, gh_pr_create, push_branch

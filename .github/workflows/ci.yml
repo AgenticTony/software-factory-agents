@@ -170,12 +170,13 @@ jobs:
           import os
           import pathlib
           import factory.contract as contract
+          import factory.profile as profile_mod
           import factory.prompts as prompts
           import factory.toolkit as toolkit
 
           repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
           tasks = contract.load_tasks(repo / ".factory" / "tasks.json")
-          profile = contract.load_profile(repo / ".factory" / "project.yaml")
+          profile = profile_mod.load_profile(repo / ".factory" / "project.yaml")
           assert tasks and profile, "contract load through the wheel failed"
           index = toolkit.load_index(toolkit.default_toolkit_dir())
           assert index.get("items") is not None, "toolkit index missing"

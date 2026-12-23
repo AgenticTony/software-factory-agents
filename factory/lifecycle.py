@@ -46,8 +46,9 @@ import yaml
 
 from factory import approvals, status
 from factory.config import CONFIG_FILE, ConfigError, FactoryConfig, load_config
-from factory.contract import ContractError, load_profile, load_tasks
+from factory.contract import ContractError, load_tasks
 from factory.gates import BUILTIN_REPORT_KEYS
+from factory.profile import load_profile
 from factory.runs import RUN_ID_RE, ProjectSlugError, project_component
 from factory.state import park_label, run_lease_held
 
@@ -125,7 +126,7 @@ def _yaml_error_text(path: Path, exc: yaml.YAMLError) -> str:
 
 
 def load_profile_safely(path: Path) -> dict:
-    """:func:`factory.contract.load_profile` with the one difference the
+    """:func:`factory.profile.load_profile` with the one difference the
     pages depend on (review round 1, A1b): a YAML parse error's message
     is rebuilt without the source snippet (see :func:`_yaml_error_text`).
     Every other failure — schema, semantic, unreadable — passes through

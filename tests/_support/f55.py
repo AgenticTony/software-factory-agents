@@ -2143,7 +2143,7 @@ def _seat_prompts(env) -> dict:
     golden holds the text (platform-independent once the interpreter path is
     normalised) where the hash alone would hold only this machine's venv
     location."""
-    from factory.contract import load_profile
+    from factory.profile import load_profile
     from factory.prompts import (
         assemble_implementer_prompt,
         assemble_verifier_prompt,
@@ -2489,7 +2489,6 @@ PINNED_LONG_FUNCTIONS = {
     "factory/bench.py:_hidden_pins": 227,
     "factory/bench.py:_replay_one": 175,
     "factory/cli.py:build_parser": 668,
-    "factory/contract.py:_profile_semantic_violations": 184,
     "factory/contract.py:resolve_test_ref": 161,
     "factory/contractreview.py:review_contract": 348,
     "factory/doctor.py:project_report": 234,
@@ -2512,6 +2511,7 @@ PINNED_LONG_FUNCTIONS = {
     "factory/l2.py:apply_vote": 196,
     "factory/l2.py:combine_finding_votes": 194,
     "factory/l2.py:_extract_json": 168,
+    "factory/profile.py:profile_semantic_violations": 184,
     "factory/publish.py:check_push_content": 186,
     "factory/sandbox.py:build_settings": 359,
     "factory/sandbox.py:run_sandboxed": 260,
@@ -2526,6 +2526,18 @@ PINNED_LONG_FUNCTIONS = {
     "factory/status.py:gates_report": 222,
     "factory/status.py:render_status": 219,
     "factory/status.py:render_task_status": 197,
+}
+
+
+#: Pins whose function the base holds under ANOTHER key: pin key -> the base's key. Read by
+#: :func:`pin_list_violations` only when a pin's own key is not the base's (F-55 AC-2:
+#: ``_profile_semantic_violations`` left factory/contract.py for factory/profile.py under its
+#: public name). Under a mapping every pin's rule holds — the base function was over the cap,
+#: and the pin is at or below its base length — and a mapping whose pin is gone is a
+#: violation: nothing stands here unused.
+PIN_BASE_KEYS = {
+    "factory/profile.py:profile_semantic_violations":
+        "factory/contract.py:_profile_semantic_violations",
 }
 
 
@@ -2571,23 +2583,39 @@ def base_long_functions() -> dict:
     return out
 
 
-def pin_list_violations(pins: dict | None = None, base: dict | None = None) -> list:
+def pin_list_violations(pins: dict | None = None, base: dict | None = None,
+                        moved: dict | None = None) -> list:
     """The pin list is a SUBSET of the base's over-cap functions, each pinned
     at or below its base length. A dropped pin is allowed (``shape_violations``
     then holds the function to 150, so a pin cannot be dropped to dodge it);
     an added pin and a raised one are refused — a pin may only ever drop or
-    lower. ``pins`` and ``base`` are the two lists; a test plants a mistake
-    by passing others."""
-    pins = PINNED_LONG_FUNCTIONS if pins is None else pins
+    lower. A pin the base holds under another key is read through ``moved``
+    (:data:`PIN_BASE_KEYS` when the lists are the registry's own), under the
+    same two rules; a mapping without its pin is refused. ``pins``, ``base``
+    and ``moved`` are the three records; a test plants a mistake by passing
+    others."""
+    own = pins is None
+    pins = PINNED_LONG_FUNCTIONS if own else pins
     base = base_long_functions() if base is None else base
+    moved = (PIN_BASE_KEYS if own else {}) if moved is None else moved
     problems = []
     for key in sorted(pins):
-        if key not in base:
+        was = key if key in base else moved.get(key)
+        if was is None:
             problems.append(f"{key} is pinned at {pins[key]} lines but was not over the "
                             "cap at the base: a pin may only be dropped or lowered")
-        elif pins[key] > base[key]:
+        elif was not in base:
+            problems.append(f"{key} is pinned at {pins[key]} lines and is mapped to {was}, "
+                            "which was not over the cap at the base: a mapping must name "
+                            "the base's own key of a function that was")
+        elif pins[key] > base[was]:
+            as_ = "" if was == key else f" as {was}"
             problems.append(f"{key} is pinned at {pins[key]} lines; at the base it "
-                            f"was {base[key]}: a pin may only be dropped or lowered")
+                            f"was {base[was]}{as_}: a pin may only be dropped or lowered")
+    for key in sorted(moved):
+        if key not in pins:
+            problems.append(f"{key} is mapped to {moved[key]} but no pin of that key "
+                            "stands: every mapping must be used")
     return problems
 
 
@@ -4478,11 +4506,25 @@ def collected_ids() -> set:
     return {opaque_id(line.strip()) for line in out.splitlines() if "::" in line}
 
 
+#: Test ids collected NOWHERE at the base and standing outside tests/test_f55.py, each
+#: allowed BY NAME with the reason it was added (the reviewer, 2026-12-23 09:05). An id is
+#: written as pytest prints it — its parameter in text — and read through :func:`opaque_id`,
+#: as every collected id is: the member a digest stands for is read here. An allowance is
+#: one id, never a file or a prefix: a second new id outside tests/test_f55.py is refused,
+#: and an allowed id that is not collected any more is a violation.
+ADDED_TEST_IDS = {
+    "tests/test_profile_review.py::test_every_judge_module_is_protected[factory/profile.py]":
+        "F-55 AC-2: factory/profile.py joins MORE_JUDGE_MODULES — the profile's loader "
+        "left factory/contract.py for it",
+}
+
+
 def test_id_violations(tmp_path: Path, live_ids: set | None = None) -> list:
     """AC-6's collection half: the ids collected at the base are all still
     collected (renamed only as BOOTSTRAP lists); nothing new outside this
-    work order's own test file; and no test gained a skip or an xfail. A
-    missing ids record is itself a problem."""
+    work order's own test file, what :data:`ADDED_TEST_IDS` allows by name
+    excepted; and no test gained a skip or an xfail. A missing ids record
+    is itself a problem."""
     problems = []
     if not IDS_BASE.is_file():
         return [f"{IDS_BASE.relative_to(REPO).as_posix()} is missing: the ids collected "
@@ -4502,10 +4544,15 @@ def test_id_violations(tmp_path: Path, live_ids: set | None = None) -> list:
         elif new not in live_ids:
             problems.append(f"BOOTSTRAP renames `{old}` -> `{new}` but `{new}` is "
                             "not collected")
+    allowed = {opaque_id(name): reason for name, reason in ADDED_TEST_IDS.items()}
     for extra in sorted(live_ids - base_ids - set(renames.values())):
-        if not extra.startswith("tests/test_f55.py::"):
+        if not extra.startswith("tests/test_f55.py::") and extra not in allowed:
             problems.append(f"`{extra}` is new and is not a rename: a test was added "
                             "outside tests/test_f55.py")
+    for extra, reason in sorted(allowed.items()):
+        if extra not in live_ids:
+            problems.append(f"`{extra}` is allowed as added ({reason}) but is not "
+                            "collected any more")
     if tmp_path is None:
         return problems
     base_skips = static_skips(_base_test_tree(tmp_path))
@@ -4621,7 +4668,7 @@ def git_call_violations() -> list:
 ASSERTED_ABSENT: tuple[tuple[str, int, str], ...] = (
     ("tests/test_f12.py", 597,
      "F-12: `contract` no longer holds a private `_read`; `read_file` is the one name"),
-    ("tests/test_f26.py", 1277,
+    ("tests/test_f26.py", 1278,
      "F-26: `runs` no longer holds `_new_run_id`; `new_run_id` is the one name"),
 )
 

@@ -46,9 +46,10 @@ from _support.f22 import (
 from _support.f63 import ledger_approve
 
 from factory.config import FactoryConfig
-from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_profile
+from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.mergeorder import Protection
 from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.session import SessionRecord, build_options, run_session
 from factory.toolkit import (
     ALLOWED_LICENCES,

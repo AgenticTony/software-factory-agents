@@ -67,7 +67,6 @@ from factory.contract import (
     ContractError,
     contract_hash,
     contract_view,
-    load_profile,
 )
 from factory.egress import (
     escape_approval_text,
@@ -85,6 +84,7 @@ from factory.l2 import (
     validate_contract_findings,
 )
 from factory.prbody import fence
+from factory.profile import load_profile
 from factory.provider import ProviderError, run_secrets
 from factory.runs import RunError, cleanup_run, create_run, now_iso, project_component
 from factory.sandbox import preflight_host

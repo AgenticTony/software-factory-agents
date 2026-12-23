@@ -25,10 +25,11 @@ from _support.f128 import (
 
 from factory import gatemodes
 from factory.approvals import PROFILE_SECURITY_GROUPS, ApprovalLedgerError
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
 from factory.gates import run_command
 from factory.l0 import run_l0
 from factory.prbody import build_pr_body, check_pr_body
+from factory.profile import load_profile
 from factory.prompts import PROMPTS_DIR
 
 # The pin's line in tests/test_f09.py: no test imports another test module

@@ -29,7 +29,7 @@ import pytest
 import yaml
 from _support.f63 import ledger_approve
 
-from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_profile
+from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.mergeorder import (
     CIState,
     MergeOrderError,
@@ -39,6 +39,7 @@ from factory.mergeorder import (
     gh_branch_protection,
 )
 from factory.orchestrator import run_loop, run_once
+from factory.profile import load_profile
 from factory.progress import ProgressLog
 from factory.publish import PullRequest
 from factory.runs import RunError

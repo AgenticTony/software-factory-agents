@@ -43,7 +43,8 @@ import yaml
 from _support.tokens import fake_aws_key, fake_token
 from factory.approvals import ApprovalLedger
 from factory.config import FactoryConfig, load_config
-from factory.contract import acceptance_hash, load_profile
+from factory.contract import acceptance_hash
+from factory.profile import load_profile
 from factory.session import SessionRecord
 
 __all__ = [

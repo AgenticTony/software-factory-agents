@@ -1090,7 +1090,7 @@ def test_ac_3(tmp_path: Path):
         "live_checks": {}, "docs_allowlist": [],
     }))
     with pytest.raises(ContractError, match="abc"):
-        from factory.contract import load_profile
+        from factory.profile import load_profile
         load_profile(profile)
 
     # Every routed builder refuses instead of building an escaped path.

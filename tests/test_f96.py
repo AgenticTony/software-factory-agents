@@ -393,7 +393,7 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # per-finding prompts the run sent, and the attempt's
     # prompt_versions carries the verifier hash.
     attempt = env.task()["attempts"][-1]
-    from factory.contract import load_profile
+    from factory.profile import load_profile
     from factory.prompts import prompt_versions
 
     loaded = load_profile(env.queue_path.parent / "project.yaml")
@@ -1246,7 +1246,7 @@ def test_eval_starved_pool_voids_the_review(tmp_path: Path, monkeypatch):
 
     from factory import eval as eval_module
     from factory import orchestrator
-    from factory.contract import load_profile
+    from factory.profile import load_profile
     from factory.session import run_settings_base  # noqa: F401 (shape)
 
     class _Burn:
@@ -1294,7 +1294,7 @@ def test_eval_pool_never_shrinks_per_session_timeouts(tmp_path: Path):
     sized SEAT_TIMEOUT_MIN x sessions, so no late session starves or
     runs on a shrunken window."""
     from factory import eval as eval_module
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     captured: list[dict] = []
     minors = [_finding(f"R6-FULL minor {i}: wording {i}", severity="minor")

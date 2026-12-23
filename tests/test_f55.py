@@ -5885,7 +5885,7 @@ def test_the_accept_round_refuses_a_profile_changed_after_its_approval(tmp_path,
     made, as it does for a missing contract approval — no waiver, no clone,
     no session, no push, no ready mark — and the task stays ``needs_human``."""
     from factory.approvals import ApprovalLedgerError, changed_groups
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     sessions, seen, note = [], {}, {}
 
@@ -6545,3 +6545,149 @@ def test_the_json_writer_writes_whole_and_leaves_nothing_behind(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["adir", "state.json"], \
         "a refused write leaves a file behind"
     assert target.read_text(encoding="utf-8") == whole, "a refused write touched the old document"
+
+
+def test_the_fingerprint_refuses_a_rule_surface_bound_in_two_modules(tmp_path, monkeypatch):
+    """AC-2 (F-55): the fingerprint reads factory/contract.py and factory/profile.py
+    under bare names. A rule surface both modules bind would be read as one
+    — the later for the earlier — so the read refuses it (EpochError) instead
+    of fingerprinting half of it. The two modules are planted: the real ones
+    are not read. The plant goes through the one seam the fingerprint has,
+    the paths it reads; how those paths are built from the module's own
+    place is watched by the fingerprint's rows, not by this test.
+    """
+    import factory.epochs as epochs
+
+    (tmp_path / "first.py").write_text("def _check_twice():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "second.py").write_text("def _check_twice():\n    return 2\n", encoding="utf-8")
+    planted = (tmp_path / "first.py", tmp_path / "second.py")
+    monkeypatch.setattr(epochs, "_rule_module_paths", lambda: planted)
+    refused = r"_check_twice is a rule surface in more than one module"
+    with pytest.raises(epochs.EpochError, match=refused):
+        epochs.fingerprint_surfaces()
+    (tmp_path / "second.py").write_text("def _check_once():\n    return 2\n", encoding="utf-8")
+    assert sorted(epochs.fingerprint_surfaces()["functions"]) == ["_check_once", "_check_twice"], \
+        "a name each module binds once is two surfaces, read clean"
+
+
+def test_a_pin_the_base_holds_under_another_key_is_read_through_its_mapping():
+    """AC-5's pin list after a move (F-55 AC-2; the reviewer, 2026-12-23
+    09:05). ``_profile_semantic_violations`` left factory/contract.py for
+    factory/profile.py under its public name: the base holds it under the
+    old key, the pin stands under the new one, and one mapping joins them.
+    Under the mapping every pin's rule holds, and each mistake is refused:
+    the pin raised; the mapping to a base function that was not over the
+    cap; the mapping to a key the base does not have; a mapping without
+    its pin.
+    """
+    key = "factory/profile.py:profile_semantic_violations"
+    was = "factory/contract.py:_profile_semantic_violations"
+    base = f55.base_long_functions()
+    assert base.get(was) == 184 and key not in base, (base.get(was), key in base)
+    assert f55.PIN_BASE_KEYS == {key: was}, f55.PIN_BASE_KEYS
+    assert f55.pin_list_violations() == [], "the registry's own list, with its mapping"
+    assert f55.pin_list_violations({key: 184}, base, {key: was}) == [], \
+        "a pin read through its mapping, at its base length"
+    assert f55.pin_list_violations({key: 185}, base, {key: was}) == [
+        f"{key} is pinned at 185 lines; at the base it was 184 as {was}: "
+        "a pin may only be dropped or lowered"], "the pin raised"
+    within = "factory/contract.py:canonical_json"       # at the base, under the cap
+    absent = "factory/contract.py:no_such_function"     # not at the base at all
+    for wrong in (within, absent):
+        assert f55.pin_list_violations({key: 184}, base, {key: wrong}) == [
+            f"{key} is pinned at 184 lines and is mapped to {wrong}, which was not over "
+            "the cap at the base: a mapping must name the base's own key of a function "
+            "that was"], wrong
+    gone = "factory/profile.py:no_such_pin"
+    assert f55.pin_list_violations({key: 184}, base, {key: was, gone: was}) == [
+        f"{gone} is mapped to {was} but no pin of that key stands: every mapping must "
+        "be used"], "a mapping without its pin"
+
+
+def test_the_one_test_id_allowed_by_name_is_one_id_and_is_collected():
+    """AC-6's collection half after a list gains a member (F-55 AC-2; the
+    reviewer, 2026-12-23 09:05). ``factory/profile.py`` joins
+    MORE_JUDGE_MODULES, and the parametrised test of
+    tests/test_profile_review.py gains one id outside tests/test_f55.py: it
+    is allowed BY NAME, its parameter written as pytest prints it. The
+    allowance is one id: a second new id is refused as before, and an
+    allowed id that is not collected any more is a violation.
+    """
+    import ast
+    import hashlib
+
+    source = f55.REPO / "tests" / "test_profile_review.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    members = next(ast.literal_eval(n.value) for n in tree.body
+                   if isinstance(n, ast.Assign)
+                   and any(getattr(t, "id", "") == "MORE_JUDGE_MODULES" for t in n.targets))
+    assert "factory/profile.py" in members, members
+    test = "tests/test_profile_review.py::test_every_judge_module_is_protected"
+    written = test + "[factory/profile.py]"
+    assert list(f55.ADDED_TEST_IDS) == [written], f55.ADDED_TEST_IDS
+    allowed = {f55.opaque_id(name) for name in f55.ADDED_TEST_IDS}
+    digest = "[" + hashlib.sha256(b"factory/profile.py").hexdigest()[:16] + "]"
+    assert allowed == {test + digest}, allowed
+    live_ids = f55.collected_ids()
+    assert allowed <= live_ids, sorted(allowed - live_ids)
+    second = "tests/test_f02.py::test_a_second_new_test"
+    assert f55.test_id_violations(None, live_ids | {second}) == [
+        f"`{second}` is new and is not a rename: a test was added outside tests/test_f55.py"], \
+        "a second new id outside tests/test_f55.py is still refused"
+    (reason,) = f55.ADDED_TEST_IDS.values()
+    assert f55.test_id_violations(None, live_ids - allowed) == [
+        f"`{sorted(allowed)[0]}` is allowed as added ({reason}) but is not collected any more"], \
+        "an allowed id that is no longer collected"
+
+
+def test_the_fingerprint_reads_its_rule_modules_from_their_own_home(tmp_path):
+    """AC-2 (F-55): the fingerprint finds its rule modules from the
+    module's own place, whatever directory the process runs in. The
+    hold's test plants the paths, so it no longer watches how they are
+    built: this does, in a child whose directory is an empty one. The
+    child first says where ITS ``factory`` came from, and must read the
+    same file this process does: no PYTHONPATH and no other install
+    may stand in for the package under test."""
+    import subprocess
+    import sys
+
+    import factory
+    import factory.epochs as epochs
+
+    here = sorted(epochs.fingerprint_surfaces()["functions"])
+    code = (
+        "import factory, factory.epochs as e; "
+        "print('FACTORY_FROM', factory.__file__); "
+        "print(chr(10).join(sorted(e.fingerprint_surfaces()['functions'])))"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=tmp_path,
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-400:]
+    where, *names = proc.stdout.splitlines()
+    print(where)
+    assert where == f"FACTORY_FROM {factory.__file__}", where
+    assert names == here
+
+
+def test_the_fingerprint_resolves_its_modules_through_a_link(tmp_path, monkeypatch):
+    """AC-2 (F-55): the rule modules are read from where the module's
+    file REALLY is, not from where a link to it stands. epochs.py is
+    loaded here through a link in an empty directory, under a name of
+    its own. The true line resolves the link to factory/ and reads the
+    same surfaces; a line that does not resolve looks beside the link,
+    finds no contract.py there, and raises."""
+    import importlib.util
+    import sys
+
+    import factory.epochs as epochs
+
+    link = tmp_path / "epochs_by_a_link.py"
+    link.symlink_to(epochs.__file__)
+    name = "factory._epochs_loaded_through_a_link_under_test"
+    spec = importlib.util.spec_from_file_location(name, link)
+    assert spec is not None and spec.loader is not None
+    loaded = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, loaded)
+    spec.loader.exec_module(loaded)
+    assert loaded.__file__ == str(link), loaded.__file__
+    assert loaded.fingerprint_surfaces() == epochs.fingerprint_surfaces()

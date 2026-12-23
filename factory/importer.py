@@ -144,7 +144,6 @@ from factory.contract import (
     budget_floor,
     canonical_json,
     iter_schema_violations,
-    load_profile,
     load_tasks,
     read_file,
     scope_pattern_error,
@@ -162,6 +161,7 @@ from factory.gates import (
     default_branch_files,
     scope_risk_flags,
 )
+from factory.profile import load_profile
 from factory.provider import (
     ProviderError,
     gateway_refusal,

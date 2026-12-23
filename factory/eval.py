@@ -88,7 +88,7 @@ from typing import Any, Mapping, Sequence, TypeGuard
 
 from factory import escapes
 from factory.approvals import ensure_fixture_profile_approval
-from factory.contract import ContractError, apply_profile_defaults, load_profile
+from factory.contract import ContractError, apply_profile_defaults
 from factory.egress import scrub_session_text, scrub_session_value
 from factory.gates import GateError, git_rc
 from factory.gates import git as hardened_git
@@ -102,6 +102,7 @@ from factory.l2 import (
     settle_review_verdict,
     verifier_sessions_for,
 )
+from factory.profile import load_profile
 from factory.prompts import (
     SEAT_PROMPT_FILES,
     assemble_grader_prompt,

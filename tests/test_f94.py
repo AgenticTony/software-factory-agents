@@ -193,7 +193,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
 
 
 def _loaded_profile(env) -> dict:
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     return load_profile(env.queue_path.parent / "project.yaml")
 

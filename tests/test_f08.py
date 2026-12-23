@@ -516,7 +516,7 @@ def test_ref_path_strips_the_file_half():
 
 
 def test_schema_accepts_test_ref(tmp_path):
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     profile = tmp_path / "profile.yaml"
     profile.write_text(

@@ -25,8 +25,8 @@ import yaml
 from _support.tokens import fake_token
 
 from factory.cli import main as cli_main
-from factory.contract import load_profile
 from factory.gates import FileChange
+from factory.profile import load_profile
 from factory.sentinels import (
     BUILTIN_SENTINELS,
     builtin_sentinel_findings,

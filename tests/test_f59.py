@@ -24,7 +24,8 @@ import pytest
 import yaml
 
 from factory.config import FactoryConfig, load_config
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
+from factory.profile import load_profile
 from factory.sandbox import build_settings, sandbox_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

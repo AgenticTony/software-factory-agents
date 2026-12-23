@@ -36,7 +36,8 @@ from _support.f38 import (
 )
 
 from factory.config import ConfigError, FactoryConfig, load_config
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
+from factory.profile import load_profile
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 

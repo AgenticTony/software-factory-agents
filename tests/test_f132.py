@@ -1463,10 +1463,10 @@ def test_usage_is_recorded_per_case(tmp_path):
     what their sessions reported — tokens, cache reads, the reported
     ``total_cost_usd`` — and the stack each case ran on, read off the
     real ``run_stored_cases`` path with metered scripted seats."""
-    from factory.contract import load_profile
     from factory.escapes import load_cases
     from factory.eval import run_stored_cases, usage_summary
     from factory.models import resolve_grader, resolve_role
+    from factory.profile import load_profile
     from factory.session import SessionRecord
 
     # usage_summary: every session counted once; an unknown is never a 0.
@@ -2000,7 +2000,7 @@ def _real_profiles(tmp_path: Path) -> "list[dict | None]":
     standards files) and the two project adapters — plus a synthetic
     project with two standards and every mechanic the implementer prompt
     carries, and no profile at all."""
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     own = load_profile(REPO / ".factory" / "project.yaml")
     assert len(own.get("standards") or []) == 2

@@ -88,7 +88,6 @@ from factory.approvals import (
     require_profile_approval,
 )
 from factory.config import CONFIG_FILE, FactoryConfig, in_peak_window, load_config
-from factory.contract import load_profile
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
 from factory.gates import (
     diff_name_status,
@@ -187,6 +186,7 @@ from factory.pipeline.seatprompts import (
 )
 from factory.pipeline.sweep import _close_merged_tasks, _sweep_stale_prs
 from factory.prbody import PRBodyError
+from factory.profile import load_profile
 from factory.progress import ProgressLog
 from factory.prompts import (
     assemble_implementer_prompt,

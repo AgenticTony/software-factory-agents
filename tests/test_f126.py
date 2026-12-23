@@ -57,7 +57,8 @@ from _support.f72 import (
 from _support.f126 import same_run as _same_run
 from _support.tokens import fake_aws_key
 
-from factory.contract import ContractError, load_profile, load_tasks
+from factory.contract import ContractError, load_tasks
+from factory.profile import load_profile
 
 REPO = Path(__file__).resolve().parent.parent
 RULE, SECOND = f126.RULE, f126.SECOND_RULE
@@ -1100,7 +1101,7 @@ entry = sys.argv[3]
 out = {"before": before}
 try:
     if entry == "loader":
-        from factory.contract import load_profile
+        from factory.profile import load_profile
         out["mode"] = gatemodes.mode_for(load_profile(sys.argv[1]), "f126_owned_a")
     elif entry == "rules":
         out["rules"] = [rule.id for rule in gatemodes.rules()]

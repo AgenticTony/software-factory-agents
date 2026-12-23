@@ -54,10 +54,11 @@ import jsonschema
 from jsonschema.exceptions import best_match
 
 from factory import approvals, status
-from factory.contract import SCHEMA_DIR, ContractError, load_profile, load_tasks
+from factory.contract import SCHEMA_DIR, ContractError, load_tasks
 from factory.gates import GateError, git_rc
 from factory.gates import git as hardened_git
 from factory.lifecycle import accept_repo, read_validator_report
+from factory.profile import load_profile
 from factory.publish import RemoteCallTimeout, remote_call
 from factory.runs import (
     GIT_HARDENING,

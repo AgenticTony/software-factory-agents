@@ -16,7 +16,8 @@ from factory.approvals import (
     ApprovalLedger,
     changed_groups,
 )
-from factory.contract import load_profile, load_tasks
+from factory.contract import load_tasks
+from factory.profile import load_profile
 from factory.state import CONTRACT_FROZEN_STATUSES
 
 # Statuses whose tasks need a ledger entry: everything that implies a

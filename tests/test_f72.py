@@ -46,8 +46,9 @@ from _support.f72 import (
 from factory.approvals import ApprovalLedger
 from factory.approve import ApprovalError, recover_task
 from factory.config import FactoryConfig
-from factory.contract import contract_hash, load_profile
+from factory.contract import contract_hash
 from factory.orchestrator import LoopResult, run_loop
+from factory.profile import load_profile
 from factory.provider import resolve_provider
 from factory.publish import PublishError
 from factory.state import TaskQueue

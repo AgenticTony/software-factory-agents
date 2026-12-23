@@ -846,11 +846,12 @@ def test_ac_8(tmp_path: Path):
         [str(VENV_PY), "-c", "\n".join([
             "import pathlib",
             "import factory.contract as contract",
+            "import factory.profile as profile_mod",
             "import factory.prompts as prompts",
             "import factory.toolkit as toolkit",
             f"repo = pathlib.Path({str(export)!r})",
             "tasks = contract.load_tasks(repo / '.factory' / 'tasks.json')",
-            "profile = contract.load_profile(repo / '.factory' / 'project.yaml')",
+            "profile = profile_mod.load_profile(repo / '.factory' / 'project.yaml')",
             "assert tasks and profile",
             "index = toolkit.load_index(toolkit.default_toolkit_dir())",
             "assert index.get('items') is not None",

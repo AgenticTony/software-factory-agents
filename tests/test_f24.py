@@ -36,8 +36,8 @@ import yaml
 from factory import l1 as l1_module
 from factory import orchestrator as orchestrator_module
 from factory import sandbox as sandbox_module
-from factory.contract import load_profile
 from factory.gates import git as hardened_git
+from factory.profile import load_profile
 from factory.rehearsal import (
     RehearsalError,
     RehearsalFixture,
