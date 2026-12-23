@@ -4692,9 +4692,9 @@ def test_a_source_reader_is_judged_on_what_it_names(monkeypatch):
         f"{literals}::test_getattr_of_an_attribute": ("factory.orchestrator",),
     }, ("a literal names the module — the import machinery, sys.modules, getattr — "
         "and a name held in a variable, or a rebound `sys`, names none")
-    registered = [problem for problem in f55.source_reader_violations()
-                  if "registered" in problem or "drop the entry" in problem]
-    assert not registered, "no reader of the real tree is unregistered, stale or mislisted"
+    real = f55.source_reader_violations()
+    assert not real, ("no reader of the real tree is unregistered, stale or mislisted, or "
+                     "records no mutant of its property: " + "\n".join(real))
     split = ["factory.orchestrator", "factory.pipeline", "factory.pipeline.accounting"]
     files = ["factory/orchestrator.py", "factory/pipeline/__init__.py",
              "factory/pipeline/accounting.py"]
@@ -6391,3 +6391,92 @@ def test_the_seam_guard_judges_each_reset_of_a_name_on_its_own():
                       if seam.file == path and seam.status == f55.DEAD)
         assert read == flagged, (path, read,
                                  [seam.render() for seam in report if seam.file == path])
+
+
+def test_ac_5_the_ceiling_rule_holds_on_planted_inputs():
+    """AC-5 as the owner amended it (#245), on planted inputs — the shape
+    guard's ceiling rule where the tree itself keeps within it: the allowlist
+    is read from tests/test_f53.py and held to exactly {"run_once": 331};
+    run_once has that ceiling and every other function of the split the cap;
+    each is named when exceeded (F-55, the merge of main).
+    """
+    cap, ceiling, allow = f55.FUNCTION_CAP, f55.F53_CEILING, dict(f55.F53_CEILINGS)
+    run_once, other = f55.RUN_ONCE, "factory/orchestrator.py:_phase_implement"
+    real = f55.factory_functions()
+
+    def shaped(functions: dict, ceilings: dict) -> list:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(f55, "factory_functions",
+                       lambda: {**real, **functions})
+            mp.setattr(f55, "_f53_ceilings", lambda: ceilings)
+            return f55.shape_violations()
+
+    assert shaped({}, allow) == [], "the tree as it stands: nothing over"
+    assert f"{run_once} is {ceiling + 1} lines (cap {ceiling})" in shaped(
+        {run_once: ceiling + 1}, allow), "run_once one line over its ceiling"
+    assert f"{other} is {cap + 1} lines (cap {cap})" in shaped(
+        {other: cap + 1}, allow), "another function of the split one over the cap"
+    for wrong in ({"run_once": ceiling + 1}, {}, {**allow, "_phase_implement": cap + 1}):
+        problems = shaped({}, wrong)
+        assert f"tests/test_f53.py _CEILINGS is not exactly {allow}: {wrong}" in problems, (
+            wrong, problems)
+
+
+def test_the_mutant_guard_judges_planted_rows():
+    """AC-6's mutant guard on planted rows (F-55, the merge of main): a row
+    whose killers is not a tuple of test ids is named, so is a row that names
+    no killer and — given the collected ids — a killer that is not one of
+    them; its anchor is judged still; and the reader guard reports what the
+    mutant guard reads.
+    """
+    def judged(rows: dict, ids=None) -> list:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(f55, "MUTANTS", rows)
+            return f55.mutant_violations() if ids is None else f55.mutant_violations(ids)
+
+    good = f55.Mutant(file="tests/test_f53.py", old='_CEILINGS = {\n    "run_once": 331,\n}\n',
+                      new="_CEILINGS = {}\n", killers=("tests/test_f55.py::test_ac_5",))
+    assert judged({"good": good}) == [], "a well-formed row whose anchor sits: nothing"
+    # with the collected ids the killer must be among them: the set holds the good row's own killer
+    assert judged({"good": good}, {"tests/test_f55.py::test_ac_5"}) == []
+    listed = f55.Mutant(file="tests/test_f53.py", old="no such anchor", new="none",
+                        killers=(["tests/test_f55.py::test_ac_5"],))
+    not_a_tuple = ("mutant bad: its killers are not a tuple of test ids: "
+                   "(['tests/test_f55.py::test_ac_5'],)")
+    assert not_a_tuple in judged({"bad": listed}, set()), \
+        "a killer put back into a list is named, and is not iterated"
+    empty = f55.Mutant(file="tests/test_f53.py", old="no such anchor", new="none", killers=())
+    assert "mutant bad names no killer" in judged({"bad": empty}), "a row that names no killer"
+    gone = f55.Mutant(file="tests/test_f53.py", old="no such anchor", new="none",
+                      killers=("tests/test_f55.py::test_no_such_test",))
+    assert judged({"bad": gone}) == [
+        "mutant bad: its anchor occurs 0 times in tests/test_f53.py, not 1"], \
+        "without the collected ids the anchor is judged and the killer is not"
+    not_collected = ("mutant bad: its killer `tests/test_f55.py::test_no_such_test` "
+                     "is not a collected test")
+    assert not_collected in judged({"bad": gone}, set()), \
+        "with them, a killer pytest does not collect"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f55, "MUTANTS", {"bad": empty})
+        assert any(problem.startswith("mutant bad names no killer")
+                   for problem in f55.source_reader_violations()), \
+            "the reader guard reports the mutant guard's problems"
+
+
+def test_the_structural_test_s_reader_is_about_every_base_caller_of_the_runner():
+    """AC-6's reader record for F-133's structural test (F-55, the merge of
+    main): its ``about`` is every function the BASE orchestrator defines that
+    names the sandboxed session runner — read there by this test, never typed.
+    """
+    import ast
+
+    key = ("tests/test_f133.py::test_site_level_the_seam_is_the_one_way_"
+           "into_a_session_sandbox")
+    tree = ast.parse(f55.base_source(f55.ORCHESTRATOR))
+    callers = sorted(node.name for node in tree.body
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and any(isinstance(name, ast.Name)
+                             and name.id in ("run_session_sandboxed", "run_sessions_parallel")
+                             for name in ast.walk(node)))
+    assert len(callers) >= 7, callers
+    assert f55.SOURCE_READERS[key].about == tuple(callers)
