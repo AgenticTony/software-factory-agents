@@ -6121,9 +6121,10 @@ def test_ac_6_every_reference_follows_the_code():
     and its import went with the code that read it) — but a ``hasattr``
     asking the same question passes in silence, and so does a ``getattr``
     with a default. Only an entry of ``f55.ASSERTED_ABSENT`` may ask for a
-    name a module does not bind, each with its file, line and reason; an
-    entry that matches nothing is red by itself, so the list cannot go
-    stale.
+    name a module does not bind — each keyed on content: its file, the test
+    that asks, the module and the name, with its reason. An entry that
+    matches nothing is red by itself, so the list cannot go stale; a line
+    that moves under an edit is no longer any entry's key (F-55 S3-7).
     """
     problems = f55.unbound_reference_violations()
     assert not problems, "\n".join(problems)
@@ -6168,23 +6169,32 @@ def test_ac_6_every_reference_follows_the_code():
                       "the module binds no such name"], inside
     plants = {**bound, package_reader: f"from {module} import VALUE\n"}
     assert f55.unbound_reference_violations(planted_modules=plants, keys=(package_reader,)) == []
-    # An absence entry lets a reference through, and only where it stands;
-    # an entry that matches nothing is a problem of its own.
+    # An absence entry lets a reference through, and only for the scope, the
+    # module and the name it names; an entry that matches nothing is a problem
+    # of its own.
     the_read = {"planted_tests": {reader: head + forms[0][2]},
                 "planted_modules": bound, "keys": (reader,)}
     allowed = f55.unbound_reference_violations(
-        **the_read, absent=((reader, 5, "a proof: the read is asked for on purpose"),))
+        **the_read, absent=((reader, "test_planted", module, "build_pr_body",
+                             "a proof: the read is asked for on purpose"),))
     assert allowed == [], allowed
     elsewhere = f55.unbound_reference_violations(
-        **the_read, absent=((reader, 3, "a proof: the entry names another line"),))
+        **the_read, absent=((reader, "test_planted", module, "VALUE",
+                             "a proof: the entry names another name"),))
     the_read_named = (f"{reader}:5: a read of `build_pr_body` on `{module}`: "
                       "the module binds no such name")
     assert elsewhere == [the_read_named,
-                         f"{reader}:3: an absence entry that matches no reference — "
-                         "a proof: the entry names another line"], elsewhere
-    twice = ((reader, 5, "a proof: entered twice"), (reader, 5, "a proof: entered twice"))
+                         f"{reader}: test_planted: an absence entry that matches no "
+                         "reference — a proof: the entry names another name"], elsewhere
+    twice = ((reader, "test_planted", module, "build_pr_body", "a proof: entered twice"),
+             (reader, "test_planted", module, "build_pr_body", "a proof: entered twice"))
     with pytest.raises(AssertionError, match="an absence entry twice"):
         f55.unbound_reference_violations(**the_read, absent=twice)
+    # an entry keyed on a line, the form before S3-7, is refused by its shape
+    with pytest.raises(AssertionError,
+                       match=r"an absence entry is \(path, scope, module, name, reason\)"):
+        f55.unbound_reference_violations(
+            **the_read, absent=((reader, 5, "a proof: keyed on a line"),))
 
 
 def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypatch):
@@ -8235,3 +8245,145 @@ def test_rehearsal_run_reads_the_ancestor_with_exactly_what_it_passes(tmp_path, 
         rehearsal.run_rehearsal(fixture, tmp_path / "factory-stale")
     assert seen == [(ancestor(stale), {"capture_output": True, "text": True})]
     assert "does not contain the remote's default-branch commit" in str(caught.value)
+
+
+# ---- AC-4a and AC-6 (F-55 S3-7): two guards read by content, and a plain assignment seen ---------
+# Two proofs of the list's items 1 and 7, appended on S3-6's tree, where each reads RED — the
+# guards do not yet see what it asserts — and GREEN from this cut on. The first: an entry of
+# ASSERTED_ABSENT is keyed on (path, scope, module, name), so a reference that moves under an
+# edit above it keeps its entry, and a reference gone from its scope leaves the entry matching
+# nothing. The second: a plain assignment of a factory module's attribute is a seam, judged as
+# a setattr call is — live, dead, or no seam at all — and its family whole or partial.
+
+
+def test_an_absence_entry_is_keyed_on_content_not_on_its_line():
+    """F-55 S3-7 (the list's item 1): an entry of ``f55.ASSERTED_ABSENT`` is
+    ``(path, scope, module, name, reason)`` — the file, the test that asks,
+    the module asked and the name asked for — never a line. A reference
+    that moves under an edit above it is still allowed by its entry; a
+    reference gone from its scope leaves the entry matching nothing, which
+    is red; a reference under another scope, or on another module, is not
+    the entry's.
+    """
+    assert all(len(entry) == 5 for entry in f55.ASSERTED_ABSENT), (
+        "an absence entry is keyed on content: (path, scope, module, name, reason)")
+    module, other = "factory.sample_planted", "factory.sample_other"
+    reader = "tests/test_planted.py"
+    bound = {module: "VALUE = 1\n", other: "VALUE = 1\n"}
+    head = "import factory.sample_planted as sample\n\n\ndef test_planted(monkeypatch):\n"
+    the_line = '    assert not hasattr(sample, "build_pr_body")\n'
+    stale = (f"{reader}: test_planted: an absence entry that matches no reference — "
+             "a proof: asked for on purpose")
+    entry = ((reader, "test_planted", module, "build_pr_body", "a proof: asked for on purpose"),)
+    moved = {"planted_tests": {reader: head + "    \n" + the_line},
+             "planted_modules": bound, "keys": (reader,)}
+    # the reference on line 6, wherever the entry was first written for: allowed
+    assert f55.unbound_reference_violations(**moved, absent=entry) == []
+    # the reference gone from the scope: the entry matches nothing
+    gone = {**moved, "planted_tests": {reader: head + '    assert not hasattr(sample, "VALUE")\n'}}
+    assert f55.unbound_reference_violations(**gone, absent=entry) == [stale]
+    # the same reference under another scope: the entry is not its
+    helper = {**moved, "planted_tests": {
+        reader: "import factory.sample_planted as sample\n\n\ndef helper():\n" + the_line}}
+    named = (f"{reader}:5: hasattr of `build_pr_body` on `{module}`: "
+             "the module binds no such name")
+    assert f55.unbound_reference_violations(**helper, absent=entry) == [named, stale]
+    # a from-import inside a function: its scope is the function's own, not the module's
+    from_reader = "tests/test_planted_from.py"
+    from_entry = ((from_reader, "helper", module, "_keep_wip",
+                   "a proof: asked for on purpose"),)
+    inside = {**moved, "keys": (from_reader,),
+              "planted_tests": {from_reader: "def helper():\n"
+                                        "    from factory.sample_planted import _keep_wip\n"}}
+    assert f55.unbound_reference_violations(**inside, absent=from_entry) == []
+    assert f55.unbound_reference_violations(**inside, absent=(
+        (from_reader, "<module>", module, "_keep_wip", "a proof: asked for on purpose"),)) == [
+        f"{from_reader}:2: the from-import of `_keep_wip` on `{module}`: "
+        "the module binds no such name",
+        f"{from_reader}: <module>: an absence entry that matches no reference — "
+        "a proof: asked for on purpose"]
+    # the same reference in the same scope, on another module: not its either
+    elsewhere = {**moved, "planted_tests": {
+        reader: head.replace("sample_planted", "sample_other") + "    \n" + the_line}}
+    named = (f"{reader}:6: hasattr of `build_pr_body` on `{other}`: "
+             "the module binds no such name")
+    assert f55.unbound_reference_violations(**elsewhere, absent=entry) == [named, stale]
+
+
+def test_a_name_set_on_a_module_by_plain_assignment_is_a_seam():
+    """F-55 S3-7 (the list's item 7): a plain assignment of a factory
+    module's attribute — ``mod.name = value``, an unpacked, an annotated or
+    an augmented one — is a seam, judged as a ``setattr`` call is: the
+    module binds the name and something reads it through that module, and
+    the family it stands in still reaches every reader it reached at the
+    base. An attribute of anything else is no seam.
+    """
+    read, unread = "factory.sample_planted", "factory.sample_unread"
+    shapes, dead, objects = ("tests/_planted_f55_assign_shapes.py",
+                             "tests/_planted_f55_assign_dead.py",
+                             "tests/_planted_f55_assign_objects.py")
+    rounds, whole = "tests/_planted_f55_assign_rounds.py", "tests/_planted_f55_assign_whole.py"
+    mixed = "tests/_planted_f55_assign_mixed.py"
+    head = "import factory.sample_planted as sample\n\n\ndef test_planted():\n"
+    clock = ("import factory.orchestrator as orch\n"
+             "from factory.pipeline import acceptrecovery, gaterun\n\n\n"
+             "def test_two_rounds():\n    clock, later = object(), object()\n"
+             "    orch.time = clock\n    gaterun.time = clock\n    acceptrecovery.time = clock\n"
+             "    run()\n    orch.time = later\n    acceptrecovery.time = later\n")
+    report = f55.seam_report(
+        planted_tests={
+            shapes: head + "    sample.VALUE = 2\n"
+                          "    sample.VALUE, sample.LOAD = 2, 3\n"
+                          "    sample.VALUE: int = 2\n"
+                          "    sample.LOAD += 1\n"
+                          "    sample.VALUE: int\n",
+            dead: head.replace("sample_planted", "sample_unread")
+                      + "    sample.VALUE = 2\n    sample.LOAD = 3\n    sample.OTHER = 4\n",
+            objects: "import json\n\n\nclass Helper:\n    def set(self):\n"
+                     "        self.calls = 1\n        json.dumps = 2\n",
+            rounds: clock,
+            whole: clock.replace("    orch.time = later\n    acceptrecovery.time = later\n",
+                                 "    orch.time = later\n    gaterun.time = later\n"
+                                 "    acceptrecovery.time = later\n"),
+            mixed: "import factory.pipeline.gaterun as gaterun\n"
+                   "from factory.pipeline import acceptrecovery\n\n\n"
+                   "def test_mixed(monkeypatch):\n    clock = object()\n"
+                   "    monkeypatch.setattr(\"factory.orchestrator.time\", clock)\n"
+                   "    gaterun.time = clock\n    acceptrecovery.time = clock\n"},
+        planted_modules={read: "VALUE = 1\nLOAD = 1\ndef reads():\n    return VALUE, LOAD\n",
+                         unread: "VALUE = 1\nLOAD = 1\n"})
+
+    def of(path: str, status: str | None = None) -> list:
+        """The rendered seams of one planted file — of one status when asked."""
+        return sorted(seam.render() for seam in report
+                      if seam.file == path and (status is None or seam.status == status))
+
+    # every shape is a seam with its line, its module and its name; an annotation alone is none
+    listed = sorted(((seam.line, seam.target, seam.name) for seam in report if seam.file == shapes),
+                    key=lambda row: (row[0], row[2]))
+    assert listed == [(5, read, "VALUE"), (6, read, "LOAD"), (6, read, "VALUE"),
+                      (7, read, "VALUE"), (8, read, "LOAD")], of(shapes)
+    assert of(shapes, f55.DEAD) == [], of(shapes, f55.DEAD)
+    # a setattr seam's rule: dead when nothing reads the name through the module, or it is unbound
+    binds = (f"`{unread}` binds `VALUE` but nothing reads it through that module",
+             f"`{unread}` binds `LOAD` but nothing reads it through that module",
+             f"no attribute `OTHER` on `{unread}`")
+    expected = [f"{dead}:{line}: violation {unread}.{name}: {reason}"
+                for line, name, reason in ((5, "VALUE", binds[0]), (6, "LOAD", binds[1]),
+                                           (7, "OTHER", binds[2]))]
+    assert of(dead, f55.DEAD) == expected, of(dead, f55.DEAD)
+    # an attribute of something that is not a factory module is no seam
+    assert of(objects) == [], of(objects)
+    # a family set by plain assignments is judged as the setattr form beside it is: the clock's
+    # second round without its gaterun twin is a partial family, and both its seams are named
+    flagged = sorted((seam.line, seam.target) for seam in report
+                     if seam.file == rounds and seam.status == f55.DEAD)
+    assert flagged == [(11, "factory.orchestrator"),
+                       (12, "factory.pipeline.acceptrecovery")], of(rounds, f55.DEAD)
+    assert of(whole, f55.DEAD) == [], of(whole, f55.DEAD)
+    # a setattr seam and plain assignments on one name, next to each other: ONE family, judged whole
+    family = sorted(((seam.line, seam.target) for seam in report
+                     if seam.file == mixed and seam.name == "time"))
+    assert family == [(7, "factory.orchestrator"), (8, "factory.pipeline.gaterun"),
+                      (9, "factory.pipeline.acceptrecovery")], of(mixed)
+    assert of(mixed, f55.DEAD) == [], of(mixed, f55.DEAD)

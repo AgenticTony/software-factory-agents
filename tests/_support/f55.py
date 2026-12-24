@@ -5,10 +5,11 @@ unsplit code (BUILD-ORDER §F-55, AC-4). Each one names, at ``file:line``,
 the mistake a move makes:
 
 * :func:`seam_report` — seam integrity (AC-4a). Every ``*.setattr(...)``
-  call in ``tests/`` is resolved; a seam whose target is a factory module
-  must name an attribute that exists on that module AND that is read at
-  call time through that module's namespace — by every reader it reached
-  at the F-55 base (:func:`_partial_seam`).
+  call in ``tests/`` — and every plain assignment of a factory module's
+  attribute, judged as the call is (F-55 S3-7) — is resolved; a seam whose
+  target is a factory module must name an attribute that exists on that
+  module AND that is read at call time through that module's namespace —
+  by every reader it reached at the F-55 base (:func:`_partial_seam`).
 * :func:`fence_violations` — fence coverage (AC-4b). Every module holding
   the orchestrator's code is matched by ``paths.protected`` and by each
   risk glob that matched ``orchestrator.py`` at the F-55 base.
@@ -100,7 +101,8 @@ IRRELEVANT = "skipped"
 
 @dataclass(frozen=True)
 class Seam:
-    """One ``*.setattr(...)`` call in ``tests/``, as the guard resolved it."""
+    """One seam in ``tests/`` — a ``*.setattr(...)`` call, or a plain assignment
+    of a factory module's attribute — as the guard resolved it."""
 
     file: str
     line: int
@@ -1742,29 +1744,74 @@ def _enclosing_scope(binder: "_Binder", at: ast.AST) -> tuple:
     return tuple(reversed(names))
 
 
-def _check_name(world: _World, rel: str, call: ast.Call, module: str, name: str) -> Seam:
+def _check_name(world: _World, rel: str, node: ast.Call | ast.Attribute, module: str,
+               name: str) -> Seam:
     surface = world.surface(module)
     if name not in surface.bound:
-        return Seam(rel, call.lineno, module, name, DEAD,
+        return Seam(rel, node.lineno, module, name, DEAD,
                     f"no attribute `{name}` on `{module}`")
     if name not in surface.read and name not in world.read_through().get(module, frozenset()):
-        return Seam(rel, call.lineno, module, name, DEAD,
+        return Seam(rel, node.lineno, module, name, DEAD,
                     f"`{module}` binds `{name}` but nothing reads it through that module")
-    return Seam(rel, call.lineno, module, name, LIVE, "read at call time")
+    return Seam(rel, node.lineno, module, name, LIVE, "read at call time")
     # Whether it still reaches every reader it reached at the base is judged
     # with the test's other seams on that name: :func:`seam_report`.
 
 
-def _patched_name(call: ast.Call) -> "str | None":
-    """The name a ``setattr`` call patches, when it is written as a constant
-    (``setattr(module, "name", value)`` or ``setattr("dotted.name", value)``);
-    None otherwise."""
-    args = call.args
+def _assignment_targets(stmt: ast.AST) -> list:
+    """The attribute TARGETS of an assignment statement: ``mod.name = value``
+    (each target of an unpacking its own), ``mod.name: T = value``,
+    ``mod.name += value``; ``[]`` for anything else, an annotation that sets
+    nothing included. A plain assignment is a seam's shape as much as a
+    ``setattr`` call (F-55 S3-7, the list's item 7: a hand-made patch that
+    saves and re-sets a module's binding was never listed)."""
+    if isinstance(stmt, ast.Assign):
+        out = []
+        for target in stmt.targets:
+            if isinstance(target, (ast.Tuple, ast.List)):
+                for element in target.elts:
+                    if isinstance(element, ast.Starred):
+                        element = element.value
+                    if isinstance(element, ast.Attribute):
+                        out.append(element)
+            elif isinstance(target, ast.Attribute):
+                out.append(target)
+        return out
+    if isinstance(stmt, ast.AnnAssign) and stmt.value is not None \
+            and isinstance(stmt.target, ast.Attribute):
+        return [stmt.target]
+    if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Attribute):
+        return [stmt.target]
+    return []
+
+
+def _check_assignment(world: _World, binder: _Binder, rel: str,
+                      target: ast.Attribute, stmt: ast.AST) -> "Seam | None":
+    """The seam a plain assignment sets on a FACTORY module, judged as a
+    ``setattr`` call's is (:func:`_check_name`); None when the target is an
+    attribute of anything else — no seam: the guard reads what it reads for
+    ``setattr``, a name set on a module."""
+    ref = binder.chain(target.value, stmt)
+    if ref.kind != "module" or not world.is_factory_module(ref.module):
+        return None
+    return _check_name(world, rel, target, ref.module, target.attr)
+
+
+def _patched_name(node: ast.AST) -> "str | None":
+    """The name a seam patches: a ``setattr`` call's, written as a constant
+    (``setattr(module, "name", value)`` or ``setattr("dotted.name", value)``),
+    or an assignment target's own attribute; None otherwise."""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if not isinstance(node, ast.Call):
+        return None
+    args = node.args
     if len(args) >= 2 and isinstance(args[1], ast.Constant) and isinstance(args[1].value, str):
         return args[1].value
     if (args and isinstance(args[0], ast.Constant) and isinstance(args[0].value, str)
             and len(args) == 2):
         return args[0].value.rsplit(".", 1)[-1]
+    return None
 
 
 def _statement_lists(tree: ast.AST) -> dict:
@@ -1781,10 +1828,10 @@ def _statement_lists(tree: ast.AST) -> dict:
     return holders
 
 
-def _seam_family(binder: "_Binder", call: ast.Call, holders: dict) -> int:
-    """The first line of the family ``call``'s seam belongs to: the run of
+def _seam_family(binder: "_Binder", seam: ast.Call | ast.Attribute, holders: dict) -> int:
+    """The first line of the family ``seam``'s belongs to: the run of
     seam statements on its name that stand next to each other in one
-    statement list.
+    statement list. ``seam`` is a ``setattr`` call or an assignment target.
 
     A family is ONE re-set of a name — a with's, a loop's or a try's body as
     much as a function's. (Blank lines and comments are no statement; an
@@ -1796,19 +1843,24 @@ def _seam_family(binder: "_Binder", call: ast.Call, holders: dict) -> int:
     seams alone. Until F-55 S2d-3 the group was the whole test function's
     seams, and the first round's twin covered the second's (the reviewer,
     2026-12-22 14:41: fourteen `gaterun.time` twins could be dropped with the
-    guard green)."""
-    name = _patched_name(call)
-    statement = call
+    guard green). An assignment of the name is a seam statement as a
+    ``setattr`` call is (F-55 S3-7)."""
+    name = _patched_name(seam)
+    statement = seam
     while statement is not None and id(statement) not in holders:
         statement = binder.parents.get(statement)
     if statement is None or name is None:
-        return call.lineno   # nothing stands with it: a family of its own
+        return seam.lineno   # nothing stands with it: a family of its own
     block, index = holders[id(statement)]
 
     def joins(item: ast.stmt) -> bool:
-        return isinstance(item, (ast.Import, ast.ImportFrom)) or (
-            isinstance(item, ast.Expr) and _setattr_call(item.value)
-            and _patched_name(item.value) == name)
+        if isinstance(item, (ast.Import, ast.ImportFrom)):
+            return True
+        if isinstance(item, ast.Expr) and _setattr_call(item.value) \
+                and _patched_name(item.value) == name:
+            return True
+        return isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign)) \
+            and any(_patched_name(target) == name for target in _assignment_targets(item))
 
     first = index
     while first > 0 and joins(block[first - 1]):
@@ -1819,7 +1871,9 @@ def _seam_family(binder: "_Binder", call: ast.Call, holders: dict) -> int:
 def seam_report(planted_tests: dict[str, str] | None = None,
                 planted_modules: dict[str, str] | None = None,
                 planted_base: dict[str, str] | None = None) -> list[Seam]:
-    """Every ``*.setattr(...)`` call under ``tests/``, resolved.
+    """Every seam under ``tests/``, resolved: a ``*.setattr(...)`` call, and a
+    plain assignment of a factory module's attribute, judged as the call is
+    (F-55 S3-7).
 
     The receiver is not examined: a seam is a seam whether it is the
     ``monkeypatch`` fixture, a ``MonkeyPatch.context()`` target or a
@@ -1840,6 +1894,11 @@ def seam_report(planted_tests: dict[str, str] | None = None,
             if _setattr_call(node):
                 seam = _check(world, binder, rel, node)
                 checked.append((seam, _seam_family(binder, node, holders)))
+            if isinstance(node, ast.stmt):
+                for target in _assignment_targets(node):
+                    seam = _check_assignment(world, binder, rel, target, node)
+                    if seam is not None:
+                        checked.append((seam, _seam_family(binder, target, holders)))
     # The modules each FAMILY of seams patches its name on: its live seams, together. A family is
     # one re-set of the name (`_seam_family`): the seam statements next to each other in one
     # statement list. Until F-55 S2d-3 the group was a test function's seams, and a function
@@ -4705,15 +4764,20 @@ def git_call_violations(root=None) -> list:
 # ``getattr`` with a default, asking the same question passes in silence.
 # This guard reads every form.
 
-#: The references that DELIBERATELY ask a factory module for a name it does not
-#: bind — an assertion of absence, as the no-re-export checks make. An entry is
-#: ``(path, line, reason)``. A reference with no entry is a violation; an entry
-#: that matches no reference is one too, so the list cannot go stale.
-ASSERTED_ABSENT: tuple[tuple[str, int, str], ...] = (
-    ("tests/test_f12.py", 597,
+#: The references that DELIBERATELY ask a factory module for a name it does
+#: not bind — an assertion of absence, as the no-re-export checks make. An
+#: entry is ``(path, scope, module, name, reason)``: the test file, the test
+#: that asks (the functions enclosing the reference, outermost first, joined
+#: with ``.``; ``<module>`` at a file's top level), the factory module asked
+#: and the name asked for. Keyed on content, never on a line (F-55 S3-7): a
+#: slice that edits a file above the reference moves nothing here. A
+#: reference with no entry is a violation; an entry that matches no
+#: reference is one too, so the list cannot go stale.
+ASSERTED_ABSENT: tuple[tuple[str, str, str, str, str], ...] = (
+    ("tests/test_f12.py", "test_read_file_is_public_contract_api", "factory.contract", "_read",
      "F-12: `contract` no longer holds a private `_read`; `read_file` is the one name"),
-    ("tests/test_f26.py", 1278,
-     "F-26: `runs` no longer holds `_new_run_id`; `new_run_id` is the one name"),
+    ("tests/test_f26.py", "test_review31_run_ids_come_from_the_public_api", "factory.runs",
+     "_new_run_id", "F-26: `runs` no longer holds `_new_run_id`; `new_run_id` is the one name"),
 )
 
 # `factory.<module>.<name>` at the least: a string of two parts is a module's own path
@@ -4755,7 +4819,10 @@ def _imported_from_module(world: _World, key: str, node: ast.ImportFrom) -> str 
 def _unbound_in(world: _World, key: str) -> list:
     """Every reference in ONE file — ``key`` is a factory module's dotted name
     or a test file's path — through a factory module to a name that module does
-    not bind: ``[(line, how)]``, a line named once."""
+    not bind: ``[(line, scope, how, module, name)]``, a line named once. The
+    scope is the functions enclosing the reference, outermost first, joined
+    with ``.`` — ``<module>`` at a file's top level; the line is the
+    message's, never the key's (F-55 S3-7)."""
     binder = world.binder(key)
     found: dict = {}
     for node in ast.walk(binder.tree):
@@ -4784,11 +4851,21 @@ def _unbound_in(world: _World, key: str) -> list:
                     continue
                 if not _binds(world, module, alias.name):
                     found.setdefault(
-                        node.lineno, f"the from-import of `{alias.name}` on `{module}`")
+                        node.lineno, (node.lineno, _scope_of(binder, node),
+                                      f"the from-import of `{alias.name}` on `{module}`",
+                                      module, alias.name))
             continue
         if module is not None and name is not None and not _binds(world, module, name):
-            found.setdefault(node.lineno, f"{how} `{name}` on `{module}`")
-    return sorted(found.items())
+            found.setdefault(node.lineno, (node.lineno, _scope_of(binder, node),
+                                           f"{how} `{name}` on `{module}`", module, name))
+    return sorted(found.values())
+
+
+def _scope_of(binder: _Binder, at: ast.AST) -> str:
+    """The scope a reference stands in: the names of the functions enclosing
+    it, outermost first, joined with ``.``; ``<module>`` at a file's top
+    level — what an absence entry names."""
+    return ".".join(_enclosing_scope(binder, at)) or "<module>"
 
 
 def unbound_reference_violations(planted_tests: dict[str, str] | None = None,
@@ -4803,16 +4880,20 @@ def unbound_reference_violations(planted_tests: dict[str, str] | None = None,
     of it counts as bound.
 
     A reference may ask for an unbound name only through
-    :data:`ASSERTED_ABSENT` — an assertion of absence — and an entry that
-    matches no reference is a problem of its own. ``absent`` stands in for that
-    list in a proof; ``keys`` names the readers (a factory module's dotted
-    name, a test file's path), every file by default — an absence entry is
-    judged only for a file that was read. Nothing here is cached: the trees,
-    surfaces and binders it reads are, each per file.
+    :data:`ASSERTED_ABSENT` — an assertion of absence, an entry keyed on
+    content: (path, scope, module, name). A reference is its entry's when the
+    four are equal, on whatever line it stands; an entry that matches no
+    reference is a problem of its own. ``absent`` stands in for that list in a
+    proof; ``keys`` names the readers (a factory module's dotted name, a test
+    file's path), every file by default — an absence entry is judged only for
+    a file that was read. Nothing here is cached: the trees, surfaces and
+    binders it reads are, each per file.
     """
     world = _World(planted_tests=planted_tests, planted_modules=planted_modules)
     entries = tuple(ASSERTED_ABSENT if absent is None else absent)
-    assert len({(path, line) for path, line, _reason in entries}) == len(entries), \
+    assert all(len(entry) == 5 for entry in entries), \
+        "an absence entry is (path, scope, module, name, reason)"
+    assert len({entry[:4] for entry in entries}) == len(entries), \
         "an absence entry twice"
     if keys is not None:
         readers = tuple(keys)
@@ -4828,12 +4909,12 @@ def unbound_reference_violations(planted_tests: dict[str, str] | None = None,
         else:
             path = world._path_of(key).relative_to(world._repo).as_posix()
         read.add(path)
-        for line, how in _unbound_in(world, key):
-            if any(entry[0] == path and entry[1] == line for entry in entries):
-                matched.add((path, line))
+        for line, scope, how, module, name in _unbound_in(world, key):
+            if any(entry[:4] == (path, scope, module, name) for entry in entries):
+                matched.add((path, scope, module, name))
             else:
                 problems.append(f"{path}:{line}: {how}: the module binds no such name")
-    problems += [f"{path}:{line}: an absence entry that matches no reference — {reason}"
-                 for path, line, reason in entries
-                 if (path, line) not in matched and path in read]
+    problems += [f"{path}: {scope}: an absence entry that matches no reference — {reason}"
+                 for path, scope, module, name, reason in entries
+                 if (path, scope, module, name) not in matched and path in read]
     return problems

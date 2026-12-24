@@ -230,15 +230,19 @@ class Env76(Env75):
         import factory.l0
         import factory.l1
         import factory.orchestrator as orch
-        from factory.pipeline import gaterun
+        from factory.pipeline import acceptrecovery, gaterun, sweep
 
-        # F-55 S2d-3: the full L0 pass reads run_l0 in factory.pipeline.gaterun now.
-        saved = (gaterun.run_l0, orch.run_l1)
-        gaterun.run_l0, orch.run_l1 = factory.l0.run_l0, factory.l1.run_l1
+        # F-55 S3-7: every binding `patch` fakes is set back to the REAL gate for this one
+        # run — a seam on one module alone leaves the other readers faked (the seam guard).
+        saved = ((gaterun.run_l0, sweep.run_l0, acceptrecovery.run_l0),
+                 (orch.run_l1, sweep.run_l1, acceptrecovery.run_l1))
+        gaterun.run_l0, sweep.run_l0, acceptrecovery.run_l0 = (factory.l0.run_l0,) * 3
+        orch.run_l1, sweep.run_l1, acceptrecovery.run_l1 = (factory.l1.run_l1,) * 3
         try:
             assert self.run_once(**(extra or {})).outcome == "pr_opened"
         finally:
-            gaterun.run_l0, orch.run_l1 = saved
+            gaterun.run_l0, sweep.run_l0, acceptrecovery.run_l0 = saved[0]
+            orch.run_l1, sweep.run_l1, acceptrecovery.run_l1 = saved[1]
         url = self.task(task_id)["links"]["pr"]
         if conflict:
             self.advance_remote_main(
