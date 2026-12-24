@@ -46,7 +46,6 @@ from factory import gitcmd
 from factory.attribution import attribution_match, title_attribution_match
 from factory.egress import check_secrets
 from factory.gates import GateError
-from factory.gitcmd import GIT_HARDENING
 from factory.sentinels import credential_commits, is_scrubbable_secret
 
 BRANCH_PREFIX = "factory/"
@@ -275,10 +274,10 @@ def check_push_content(
 
     repo = Path(repo)
     listing = remote_call(
-        [
-            "git", *GIT_HARDENING, "-C", str(repo),
-            "rev-list", "--objects", f"{base_sha}..{head_sha}",
-        ],
+        gitcmd.argv(
+            ["-C", str(repo), "rev-list", "--objects", f"{base_sha}..{head_sha}"],
+            hardened=True,
+        ),
         what="secret scan object listing of the published range",
     )
     if listing.returncode != 0:
@@ -298,8 +297,8 @@ def check_push_content(
         return
 
     deadline = time.monotonic() + NET_TIMEOUT_SEC
-    batch = subprocess.Popen(
-        ["git", *GIT_HARDENING, "-C", str(repo), "cat-file", "--batch"],
+    batch = gitcmd.popen_argv(
+        gitcmd.argv(["-C", str(repo), "cat-file", "--batch"], hardened=True),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         env={**os.environ, **GIT_NET_ENV},
@@ -657,8 +656,7 @@ def push_branch(
         # publish's own refusal class) instead of a bare git failure
         # reading as orchestrator_error.
         probe = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(repo), "ls-remote", remote_url,
-             ref],
+            gitcmd.argv(["-C", str(repo), "ls-remote", remote_url, ref], hardened=True),
             what=f"lease pre-check of {ref}",
         )
         if probe.returncode != 0:
@@ -683,10 +681,9 @@ def push_branch(
                 f"{lease_sha[:12]} — someone pushed to the branch since it "
                 "was last read; refusing instead of overwriting"
             )
-    argv = [
-        "git", *GIT_HARDENING, "-C", str(repo), "push", "--no-follow-tags",
-        "--porcelain",
-    ]
+    argv = gitcmd.argv(
+        ["-C", str(repo), "push", "--no-follow-tags", "--porcelain"], hardened=True
+    )
     if lease_sha is not None:
         argv.append(f"--force-with-lease={ref}:{lease_sha}")
     argv += [remote_url, f"{sha}:{ref}"]
@@ -694,7 +691,7 @@ def push_branch(
     if proc.returncode != 0:
         raise PublishError(f"git push of {ref} failed: {proc.stderr.strip()[:1000]}")
     probe = remote_call(
-        ["git", *GIT_HARDENING, "-C", str(repo), "ls-remote", remote_url, ref],
+        gitcmd.argv(["-C", str(repo), "ls-remote", remote_url, ref], hardened=True),
         what=f"ls-remote readback of {ref}",
     )
     if probe.returncode != 0:

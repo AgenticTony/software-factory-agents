@@ -7292,3 +7292,298 @@ def test_gitio_ls_remote_heads_passes_exactly_what_it_passes(monkeypatch):
     assert seen == [(["git", *GIT_HARDENING, "ls-remote", "origin", "refs/heads/a", "refs/heads/b"],
                      {"capture_output": True, "text": True,
                       "env": {**os.environ, **GIT_NET_ENV}, "timeout": NET_TIMEOUT_SEC})]
+
+
+# ---- AC-3 (F-55 S3-4): the sites pass exactly what they pass -------------------------------
+# Written BEFORE the sites went through factory.gitcmd and green on S3-3's tree: the hard
+# sites (the streaming Popen, the leased push, bench's clones) and bench's four helpers. Each
+# fakes the ONE seam its site uses — subprocess.run, subprocess.Popen, or publish.remote_call
+# (a live seam: the site calls the name) — and asserts the argv and the keyword arguments that
+# reached it, read from the tree, never from memory.
+
+
+def test_push_branch_leased_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``publish.push_branch`` with a lease — three calls
+    through the remote layer: the lease pre-check, the push (an argv built
+    by appends), the readback."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.publish as publish
+    from factory.gitcmd import GIT_HARDENING
+
+    sha, lease, ref = "a" * 40, "b" * 40, "refs/heads/factory/x"
+    seen = []
+
+    def fake_remote(argv, *, what):
+        seen.append((list(argv), what))
+        out = [f"{lease}\t{ref}\n", "", f"{sha}\t{ref}\n"][len(seen) - 1]
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(publish, "remote_call", fake_remote)
+    publish.push_branch(Path("/repo/x"), "origin", "factory/x", sha=sha,
+                        created={"factory/x"}, default_branch="main", lease_sha=lease)
+    hardening = list(GIT_HARDENING)
+    assert seen == [
+        (["git", *hardening, "-C", "/repo/x", "ls-remote", "origin", ref],
+         f"lease pre-check of {ref}"),
+        (["git", *hardening, "-C", "/repo/x", "push", "--no-follow-tags", "--porcelain",
+          f"--force-with-lease={ref}:{lease}", "origin", f"{sha}:{ref}"], f"git push of {ref}"),
+        (["git", *hardening, "-C", "/repo/x", "ls-remote", "origin", ref],
+         f"ls-remote readback of {ref}"),
+    ]
+
+
+def test_push_branch_plain_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``publish.push_branch`` without a lease — the push
+    and the readback, nothing before them."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.publish as publish
+    from factory.gitcmd import GIT_HARDENING
+
+    sha, ref = "a" * 40, "refs/heads/factory/x"
+    seen = []
+
+    def fake_remote(argv, *, what):
+        seen.append((list(argv), what))
+        out = ["", f"{sha}\t{ref}\n"][len(seen) - 1]
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(publish, "remote_call", fake_remote)
+    publish.push_branch(Path("/repo/x"), "origin", "factory/x", sha=sha,
+                        created={"factory/x"}, default_branch="main")
+    assert seen == [
+        (["git", *GIT_HARDENING, "-C", "/repo/x", "push", "--no-follow-tags", "--porcelain",
+          "origin", f"{sha}:{ref}"], f"git push of {ref}"),
+        (["git", *GIT_HARDENING, "-C", "/repo/x", "ls-remote", "origin", ref],
+         f"ls-remote readback of {ref}"),
+    ]
+
+
+def test_check_push_content_opens_cat_file_with_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``publish.check_push_content`` — the object listing
+    through the remote layer, then the streaming ``cat-file --batch``. Its
+    readers need a real pipe, so the fake process is never built: the fake
+    Popen records its arguments and stops the site with an exception of its
+    own, which the site does not catch — the pin holds what reached Popen and
+    that nothing swallowed the stop."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import factory.publish as publish
+    from factory.gitcmd import GIT_HARDENING
+    from factory.publish import GIT_NET_ENV
+
+    class PinStop(Exception):
+        """The fake process stops the site at once: what reached Popen is all this pin holds."""
+
+    remote, popen = [], []
+
+    def fake_remote(argv, *, what):
+        remote.append((list(argv), what))
+        return subprocess.CompletedProcess(argv, 0, f"{'c' * 40} blob.py\n{'d' * 40}\n", "")
+
+    class StopPopen:
+        def __new__(cls, argv, **kwargs):
+            popen.append((list(argv), kwargs))
+            raise PinStop
+
+    monkeypatch.setattr(publish, "remote_call", fake_remote)
+    monkeypatch.setattr(subprocess, "Popen", StopPopen)
+    base, head = "b" * 40, "c" * 40
+    with pytest.raises(PinStop):
+        publish.check_push_content(Path("/repo/x"), base, head,
+                                   secrets=["fixture-token-not-a-credential"])
+    # the range is the two FULL shas (publish.py, the site's own f-string): a
+    # first form typed the 12-char form from the refusal's wording, and the
+    # tree refused it
+    assert remote == [(["git", *GIT_HARDENING, "-C", "/repo/x", "rev-list", "--objects",
+                        f"{base}..{head}"],
+                       "secret scan object listing of the published range")]
+    assert len(popen) == 1, popen
+    argv, kwargs = popen[0]
+    assert argv == ["git", *GIT_HARDENING, "-C", "/repo/x", "cat-file", "--batch"]
+    assert kwargs == {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE,
+                      "env": {**os.environ, **GIT_NET_ENV}}
+
+
+def test_bench_proof_clone_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``bench._proof_clone`` — the clone, the fetch by
+    sha (the upload-pack override serves the exact commit), and the check
+    ``_git_ok`` makes."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.bench as bench
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    head = "e" * 40
+    bench._proof_clone(Path("/proj/repo"), Path("/tmp/dest"), head)
+    kw = {"capture_output": True, "text": True}
+    assert seen == [
+        (["git", *GIT_HARDENING, "clone", "--quiet", "/proj/repo", "/tmp/dest"], kw),
+        (["git", *GIT_HARDENING, "-C", "/tmp/dest", "fetch", "--quiet", "--no-tags",
+          "--upload-pack", "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+          "/proj/repo", head], kw),
+        (["git", *GIT_HARDENING, "-C", "/tmp/dest", "cat-file", "-e", head + "^{commit}"], kw),
+    ]
+
+
+def test_bench_sanitize_origin_passes_exactly_what_it_passes(monkeypatch, tmp_path):
+    """AC-3 (F-55 S3-4): ``bench.sanitize_origin`` — every git call the
+    construction and its verification make, in order: the three kinds the
+    function uses — its own (the clone, the remote removed, the packs
+    rebuilt), ``_git_out``, and the hardened wrapper of factory.gates — each
+    with the keyword arguments its kind passes today. The clone is a
+    directory of the test's with a ``.git`` of its own: the two file-system
+    steps run on it."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.bench as bench
+    from factory.gitcmd import GIT_HARDENING
+
+    source = Path("/src/origin")
+    dest = tmp_path / "replay" / "origin"
+    (dest / ".git" / "refs" / "remotes").mkdir(parents=True)
+    (dest / ".git" / "ORIG_HEAD").write_text("old\n", encoding="utf-8")
+    base = "f" * 40
+    own = {"capture_output": True, "text": True}
+    gate = {"capture_output": True, "text": True, "errors": "strict"}
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        out = ["", "", "", "refs/heads/main\nrefs/heads/dev\nrefs/tags/v1\n", "", "", "", "",
+               "", "", "refs/heads/main\n", base, "", "1111 blob 3\n", "1111\n"][len(seen) - 1]
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    bench.sanitize_origin(source, dest, base, "main")
+
+    def call(kind, *args):
+        return (["git", *GIT_HARDENING, "-C", str(dest), *args], dict(kind))
+
+    assert seen == [
+        (["git", *GIT_HARDENING, "clone", "--quiet", str(source), str(dest)], own),
+        call(gate, "checkout", "-q", "--detach", base),
+        call(gate, "branch", "-f", "main", base),
+        call(own, "for-each-ref", "--format=%(refname)"),
+        call(gate, "update-ref", "-d", "refs/heads/dev"),
+        call(gate, "update-ref", "-d", "refs/tags/v1"),
+        call(own, "remote", "remove", "origin"),
+        call(gate, "reflog", "expire", "--expire=now", "--all"),
+        call(own, "gc", "--prune=now", "--quiet"),
+        call(gate, "checkout", "-q", "main"),
+        call(own, "for-each-ref", "--format=%(refname)"),
+        call(own, "rev-parse", "refs/heads/main"),
+        call(own, "remote"),
+        call(own, "cat-file", "--batch-all-objects", "--batch-check"),
+        call(own, "rev-list", "--objects", base),
+    ], "\n".join(f"{i}: {a} {k}" for i, (a, k) in enumerate(seen))
+    assert not (dest / ".git" / "refs" / "remotes").exists()
+    assert not (dest / ".git" / "ORIG_HEAD").exists()
+
+
+def test_bench_git_out_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``bench._git_out`` — the words after ``git``,
+    hardened, and the two options it names."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.bench as bench
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, " abc \n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert bench._git_out(Path("/repo/x"), "rev-parse", "HEAD") == "abc"
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/repo/x", "rev-parse", "HEAD"],
+                     {"capture_output": True, "text": True})]
+
+
+def test_bench_git_raw_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``bench._git_raw`` — the same call; the text comes
+    back WITHOUT the strip (a hidden test is stored verbatim)."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.bench as bench
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, " x \n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert bench._git_raw(Path("/repo/x"), "show", "HEAD:t.py") == " x \n"
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/repo/x", "show", "HEAD:t.py"],
+                     {"capture_output": True, "text": True})]
+
+
+def test_bench_git_ok_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``bench._git_ok`` — the same call; the answer is
+    the exit alone (0 is True, anything else is False)."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.bench as bench
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, [0, 1][len(seen) - 1], "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert bench._git_ok(Path("/repo/x"), "cat-file", "-e", "HEAD^{commit}") is True
+    assert bench._git_ok(Path("/repo/x"), "merge-base", "--is-ancestor", "a", "b") is False
+    kw = {"capture_output": True, "text": True}
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/repo/x", "cat-file", "-e", "HEAD^{commit}"],
+                     kw),
+                    (["git", *GIT_HARDENING, "-C", "/repo/x", "merge-base", "--is-ancestor",
+                      "a", "b"], kw)]
+
+
+def test_bench_base_absent_markers_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-4): ``bench._base_absent_markers`` — one fixed-string
+    grep a marker, each marker ONE word after ``--`` so it is never an
+    option; a grep that finds it drops the marker, one that fails OR ERRORS
+    keeps it (fail closed)."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.bench as bench
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, [0, 1, 128][len(seen) - 1], "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    markers = ["assert x == 1", "assert --force is refused", "assert y[0] == 2"]
+    assert bench._base_absent_markers(Path("/origin"), markers) == markers[1:]
+    kw = {"capture_output": True, "text": True}
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/origin", "grep", "-q", "-I", "-F", "--",
+                      marker], kw) for marker in markers]
