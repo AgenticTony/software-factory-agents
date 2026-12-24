@@ -30,6 +30,7 @@ from factory.contract import contract_hash
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
 from factory.gates import git as hardened_git
 from factory.gates import git_rc
+from factory.gitcmd import GIT_HARDENING
 from factory.l0 import run_l0
 from factory.l1 import run_l1
 from factory.mergeorder import CIState
@@ -53,7 +54,6 @@ from factory.prompts import prompt_versions
 from factory.provider import ProviderError, run_secrets
 from factory.publish import GIT_NET_ENV, PublishError, RemoteCallTimeout, gh_pr_draft, remote_call
 from factory.runs import (
-    GIT_HARDENING,
     RunDir,
     RunError,
     cleanup_run,

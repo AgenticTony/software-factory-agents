@@ -69,9 +69,9 @@ from factory.checklist import (
 )
 from factory.config import FactoryConfig
 from factory.contract import ContractError
+from factory.gitcmd import GIT_HARDENING
 from factory.pipeline import reviewrun, seatprompts
 from factory.profile import load_profile
-from factory.runs import GIT_HARDENING
 from factory.state import TaskQueue
 
 REPO = Path(__file__).resolve().parents[1]

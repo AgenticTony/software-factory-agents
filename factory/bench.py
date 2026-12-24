@@ -108,6 +108,7 @@ from factory.gates import (
 from factory.gates import (
     git as hardened_git,
 )
+from factory.gitcmd import GIT_HARDENING
 
 # The l1 privates are deliberate reach-ins, the eval's precedent
 # (eval.py's orchestrator imports): the add-time proof and the scoring
@@ -127,7 +128,6 @@ from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
 from factory.profile import load_profile
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunDir,
     cleanup_run,
     create_run,

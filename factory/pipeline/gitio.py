@@ -14,9 +14,10 @@ import subprocess
 from pathlib import Path
 
 from factory.gates import git as hardened_git
+from factory.gitcmd import GIT_HARDENING
 from factory.pipeline.gatesandbox import _IDENTITY_EMAIL, _IDENTITY_NAME
 from factory.publish import RemoteCallTimeout, remote_call
-from factory.runs import GIT_HARDENING, RunDir, RunError
+from factory.runs import RunDir, RunError
 
 # F-73: the factory's commit identity — one source for the -c arguments
 # the parent commits with (_IDENTITY), the repo-local config the run

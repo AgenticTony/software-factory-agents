@@ -81,7 +81,7 @@ from factory.gates import (
     ref_path,
     run_command,
 )
-from factory.runs import GIT_HARDENING
+from factory.gitcmd import GIT_HARDENING
 
 # Runs one named test. {ref} = the whole node id, {path}/{name} = its two
 # halves (jest-style runners take them as separate arguments), {python} =

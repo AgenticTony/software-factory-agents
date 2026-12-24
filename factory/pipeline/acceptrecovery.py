@@ -23,6 +23,7 @@ from factory import gatemodes
 from factory.approvals import ApprovalLedger, ApprovalLedgerError, require_profile_approval
 from factory.config import CONFIG_FILE, FactoryConfig, load_config
 from factory.contract import contract_hash
+from factory.gitcmd import GIT_HARDENING
 from factory.l0 import run_l0
 from factory.l1 import run_l1
 from factory.l2 import (
@@ -69,7 +70,6 @@ from factory.provider import run_secrets
 from factory.publish import RemoteCallTimeout, push_branch, remote_call
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunDir,
     RunError,
     cleanup_run,

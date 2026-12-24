@@ -44,7 +44,8 @@ import subprocess
 from pathlib import Path
 
 from factory.gates import git as hardened_git
-from factory.runs import GIT_HARDENING, RUN_ID_RE, project_component
+from factory.gitcmd import GIT_HARDENING
+from factory.runs import RUN_ID_RE, project_component
 from factory.state import atomic_install
 
 __all__ = [

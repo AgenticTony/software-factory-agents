@@ -6691,3 +6691,314 @@ def test_the_fingerprint_resolves_its_modules_through_a_link(tmp_path, monkeypat
     spec.loader.exec_module(loaded)
     assert loaded.__file__ == str(link), loaded.__file__
     assert loaded.fingerprint_surfaces() == epochs.fingerprint_surfaces()
+
+
+# ---- AC-3 (F-55 S3-2): the thin layers pass exactly what they pass --------------------------
+# Written BEFORE the layers went through factory.gitcmd and green on the unconverted tree.
+# Each fakes subprocess.run or Popen at the module — one module object for the whole process —
+# calls the layer, and asserts the argv and the keyword arguments that reached it, read from
+# the tree, never from memory. The hardening's import follows its ONE definition's home.
+
+
+def test_gates_git_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-2): gates.git, its text form, hands subprocess exactly
+    what it hands it today — the words after ``git``, the hardening, and the
+    three options it names. Written before the layer went through
+    factory.gitcmd; its text does not change with that."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.gates as gates
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "out\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert gates.git(Path("/r"), "status", "--porcelain") == "out\n"
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/r", "status", "--porcelain"],
+                     {"capture_output": True, "text": True, "errors": "strict"})]
+
+
+def test_gates_git_verbatim_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-2): gates.git, its verbatim form — captured as bytes,
+    nothing else named."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.gates as gates
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, b"raw\r\n", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert gates.git(Path("/r"), "x", verbatim=True) == "raw\r\n"
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/r", "x"], {"capture_output": True})]
+
+
+def test_gates_git_rc_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-2): gates.git_rc — the call it makes, the code it
+    answers, and its 124 on a timeout, each as today."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.gates as gates
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert gates.git_rc(Path("/r"), "merge-base", "--is-ancestor", "a", "b", timeout_sec=7) == 1
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/r", "merge-base", "--is-ancestor", "a", "b"],
+                     {"capture_output": True, "text": True, "timeout": 7})]
+    seen.clear()
+
+    def hang(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    assert gates.git_rc(Path("/r"), "merge-base", "--is-ancestor", "a", "b") == 124
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/r", "merge-base", "--is-ancestor", "a", "b"],
+                     {"capture_output": True, "text": True, "timeout": 60})]
+
+
+def test_gates_default_branch_files_passes_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-2): gates.default_branch_files hands subprocess exactly
+    what it hands it today — its two calls of its own and its one through
+    gates.git. Read on a repository the test builds: a clone whose
+    ``origin`` is a LOCAL bare remote (no network), its local branch one
+    commit AHEAD of the remote's, so the listing must come from the
+    remote's branch and never the working tree. The spy records each call
+    and lets the real one run: the function's flow is the tree's own."""
+    import subprocess
+
+    import factory.gates as gates
+    from factory.gitcmd import GIT_HARDENING
+
+    def git(cwd, *words):
+        return subprocess.run(["git", "-C", str(cwd), *words], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    who = ("-c", "user.name=f", "-c", "user.email=f@x")
+    bare, work = tmp_path / "remote.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(bare)],
+                   capture_output=True, text=True, check=True)
+    subprocess.run(["git", "init", "-q", "--initial-branch=main", str(work)],
+                   capture_output=True, text=True, check=True)
+    (work / "tracked.txt").write_text("one\n", encoding="utf-8")
+    git(work, "add", "tracked.txt")
+    git(work, *who, "commit", "-q", "-m", "one")
+    git(work, "remote", "add", "origin", str(bare))
+    git(work, "push", "-q", "origin", "main")
+    (work / "later.txt").write_text("two\n", encoding="utf-8")
+    git(work, "add", "later.txt")
+    git(work, *who, "commit", "-q", "-m", "two")
+
+    seen = []
+    real = subprocess.run
+
+    def spy(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert gates.default_branch_files(work, "main") == ["tracked.txt"]
+    repo = str(work)
+    assert seen == [
+        (["git", *GIT_HARDENING, "-C", repo, "remote", "get-url", "origin"],
+         {"capture_output": True, "text": True}),
+        (["git", *GIT_HARDENING, "-C", repo, "fetch", "-q", "origin",
+          "+refs/heads/main:refs/remotes/origin/main"],
+         {"capture_output": True, "text": True, "timeout": 60, "check": True}),
+        (["git", *GIT_HARDENING, "-C", repo, "ls-tree", "-r", "--name-only",
+          "refs/remotes/origin/main"],
+         {"capture_output": True, "text": True, "errors": "strict"}),
+    ]
+
+
+def test_publish_remote_call_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-2): publish.remote_call — its contract a whole argv,
+    git and gh alike: the call it makes for a gh call, and its
+    RemoteCallTimeout on a hung one, each as today."""
+    import os
+    import subprocess
+
+    from factory.publish import GIT_NET_ENV, NET_TIMEOUT_SEC, RemoteCallTimeout, remote_call
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "[]\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    proc = remote_call(["gh", "pr", "list"], env_extra={"GH_TOKEN": "t"}, timeout_sec=3,
+                       what="x")
+    assert proc.stdout == "[]\n"
+    assert seen == [(["gh", "pr", "list"],
+                     {"capture_output": True, "text": True,
+                      "env": {**os.environ, "GH_TOKEN": "t"}, "timeout": 3})]
+    seen.clear()
+
+    def hang(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    try:
+        remote_call(["git", "ls-remote", "origin"], what="the listing")
+    except RemoteCallTimeout as exc:
+        assert "the listing timed out" in str(exc), exc
+    else:
+        raise AssertionError("a hung call must raise RemoteCallTimeout")
+    assert seen == [(["git", "ls-remote", "origin"],
+                     {"capture_output": True, "text": True,
+                      "env": {**os.environ, **GIT_NET_ENV}, "timeout": NET_TIMEOUT_SEC})]
+
+
+def test_sentinels_spawn_git_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-2): sentinels._spawn_git — a whole command started and
+    left running: two pipes, the stderr it is given, and a session of its
+    own, as today."""
+    import subprocess
+
+    import factory.sentinels as sentinels
+
+    seen = []
+
+    def fake_popen(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return "the process"
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    out = sentinels._spawn_git(["git", "-c", "core.x=1", "status"], subprocess.DEVNULL)
+    assert out == "the process"
+    assert seen == [(["git", "-c", "core.x=1", "status"],
+                     {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE,
+                      "stderr": subprocess.DEVNULL, "start_new_session": True})]
+
+
+# ---- AC-3 (F-55 S3-2): the rule of the git guard, held on planted inputs ---------------------
+# (Scratch copy of the rule's killers: this text is appended to tests/test_f55.py by apply_s32.py,
+# after the pins. The guard's rule is tried on a package each test PLANTS under tmp_path/factory/:
+# the one home is always written first, at factory/gitcmd.py — named here, not read from the
+# registry, so a plant that moves the home is seen — then the files the test names.)
+def _git_rule_on_a_planted_package(tmp_path, files) -> list:
+    """AC-3's guard read on a planted package: ``tmp_path/factory/gitcmd.py``
+    (the one home, with a git command of its own) is written first, then
+    ``files`` — a path under factory/ and its text. What comes back is the
+    guard's own list of problems."""
+    home = tmp_path / "factory" / "gitcmd.py"
+    home.parent.mkdir(parents=True)
+    home.write_text("def run(args):\n    return [\"git\", *args]\n", encoding="utf-8")
+    for rel, text in files.items():
+        path = tmp_path / "factory" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return f55.git_call_violations(tmp_path)
+
+
+def test_the_git_rule_names_a_literal_first_element(tmp_path):
+    """AC-3 (F-55 S3-2): an argv whose first element is the literal ``git``,
+    outside the one home, is named — with its file, its function and its
+    line."""
+    problems = _git_rule_on_a_planted_package(tmp_path, {
+        "other.py": "import subprocess\n\n\ndef f():\n    subprocess.run(['git', 'status'])\n"})
+    assert problems == [
+        "factory/other.py:f: starts git by hand at line(s) [5] (not in the allowlist)"], problems
+
+
+def test_the_git_rule_names_a_module_level_name_bound_to_git(tmp_path):
+    """AC-3 (F-55 S3-2): a name the module binds to ``git`` at its top level
+    is a first element too (the reviewer, 07:05, 6.1 (a)). Nothing on the
+    tree binds one today; this planted package is its example."""
+    problems = _git_rule_on_a_planted_package(tmp_path, {
+        "other.py": "GIT = 'git'\n\n\ndef f():\n    subprocess.run([GIT, 'status'])\n"})
+    assert problems == [
+        "factory/other.py:f: starts git by hand at line(s) [5] (not in the allowlist)"], problems
+
+
+def test_the_git_rule_names_which_finds_git(tmp_path):
+    """AC-3 (F-55 S3-2): ``shutil.which('git')`` as a first element is named
+    (6.1 (a)). Nothing on the tree calls it today."""
+    problems = _git_rule_on_a_planted_package(tmp_path, {
+        "other.py": "import shutil\n\n\ndef f():\n"
+                    "    subprocess.run([shutil.which('git'), 'status'])\n"})
+    assert problems == [
+        "factory/other.py:f: starts git by hand at line(s) [5] (not in the allowlist)"], problems
+
+
+def test_the_git_rule_names_a_shell_call_that_mentions_git(tmp_path):
+    """AC-3 (F-55 S3-2): a call with ``shell=True`` whose string mentions
+    git is named outside the one home (6.1 (b)). No call on the tree does
+    it today."""
+    problems = _git_rule_on_a_planted_package(tmp_path, {
+        "other.py": "import subprocess\n\n\ndef f():\n"
+                    "    subprocess.run('git status', shell=True)\n"})
+    assert problems == [
+        "factory/other.py:f: starts git by hand at line(s) [5] (not in the allowlist)"], problems
+
+
+def test_the_git_rule_names_git_by_hand_in_the_old_home(tmp_path):
+    """AC-3 (F-55 S3-2): the home is factory/gitcmd.py alone. A git command
+    started by hand in factory/gates.py — the home the guard once excused —
+    is named like any other."""
+    problems = _git_rule_on_a_planted_package(tmp_path, {
+        "gates.py": "import subprocess\n\n\ndef git(repo, *args):\n"
+                    "    subprocess.run(['git', '-C', str(repo), *args], capture_output=True)\n"})
+    assert problems == [
+        "factory/gates.py:git: starts git by hand at line(s) [5] (not in the allowlist)"], problems
+
+
+def test_the_git_rule_does_not_name_a_tuple_of_tool_names(tmp_path):
+    """AC-3 (F-55 S3-2): a tuple that merely CONTAINS the word is not a git
+    command — factory/sandbox.py's list of tool names, which the first form
+    of the guard counted."""
+    problems = _git_rule_on_a_planted_package(tmp_path, {
+        "sandbox.py": "TOOLCHAIN_BINS = ('node', 'npm', 'git', 'curl')\n"})
+    assert problems == [], problems
+
+
+def test_the_git_rule_names_nothing_in_the_one_home(tmp_path):
+    """AC-3 (F-55 S3-2): the home's own git command is not named — it is the
+    one place the package starts git."""
+    assert _git_rule_on_a_planted_package(tmp_path, {}) == []
+
+
+def test_the_git_rule_refuses_a_package_without_the_home(tmp_path):
+    """AC-3 (F-55 S3-2): a package where the one home is missing is refused
+    by name — a guard whose home is not there scans for nothing."""
+    problems = f55.git_call_violations(tmp_path)
+    assert problems == ["factory/gitcmd.py: the one home of git is not there"], problems
+
+
+# ---- AC-3 (F-55 S3-2): the one home of git is a protected path ---------------------------------
+# The reviewer, 2026-12-23 23:46: factory/gitcmd.py joins paths.protected beside gates.py's
+# entry — an unprotected definition under protected callers is a hole. The profile is read
+# through its validating loader, as the package reads it. Its row: "gitcmd.py dropped from
+# paths.protected" (the reviewer, 2026-12-24 00:17) — this pin is what kills it.
+
+
+def test_gitcmd_is_protected_in_the_loaded_profile():
+    """AC-3 (F-55 S3-2): the loaded profile's paths.protected names
+    factory/gitcmd.py, and the protected-path matcher matches it: a session
+    cannot edit the one home of the git hardening."""
+    from factory.gates import matches
+    from factory.profile import load_profile
+
+    protected = load_profile(f55.REPO / ".factory" / "project.yaml")["paths"]["protected"]
+    assert "factory/gitcmd.py" in protected, "factory/gitcmd.py is not in paths.protected"
+    assert matches("factory/gitcmd.py", protected), (
+        "the protected-path matcher does not match factory/gitcmd.py")

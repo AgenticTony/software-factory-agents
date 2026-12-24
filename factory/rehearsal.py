@@ -63,11 +63,11 @@ from factory.contract import (
     load_tasks,
 )
 from factory.gates import git as hardened_git
+from factory.gitcmd import GIT_HARDENING
 from factory.mergeorder import Protection
 from factory.orchestrator import run_once
 from factory.profile import load_profile
 from factory.publish import PullRequest
-from factory.runs import GIT_HARDENING
 from factory.session import SessionRecord
 
 REHEARSAL_TEST_REF = "tests/test_feature.py::test_ac_1"

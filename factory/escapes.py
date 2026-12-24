@@ -57,11 +57,11 @@ from factory import approvals, status
 from factory.contract import SCHEMA_DIR, ContractError, load_tasks
 from factory.gates import GateError, git_rc
 from factory.gates import git as hardened_git
+from factory.gitcmd import GIT_HARDENING
 from factory.lifecycle import accept_repo, read_validator_report
 from factory.profile import load_profile
 from factory.publish import RemoteCallTimeout, remote_call
 from factory.runs import (
-    GIT_HARDENING,
     RUN_ID_RE,
     ProjectSlugError,
     project_component,

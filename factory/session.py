@@ -145,6 +145,7 @@ from claude_agent_sdk import query as sdk_query
 
 from factory.egress import check_secrets, scrub_session_text
 from factory.gateway import GATEWAY_DIED, CredentialGateway, GatewayError
+from factory.gitcmd import GIT_HARDENING
 from factory.provider import (
     ProviderError,
     anthropic_family_env,
@@ -155,7 +156,6 @@ from factory.provider import (
 )
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunError,
     new_run_id,
     now_iso,

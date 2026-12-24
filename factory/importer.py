@@ -161,6 +161,7 @@ from factory.gates import (
     default_branch_files,
     scope_risk_flags,
 )
+from factory.gitcmd import GIT_HARDENING
 from factory.profile import load_profile
 from factory.provider import (
     ProviderError,
@@ -171,7 +172,6 @@ from factory.provider import (
 )
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunDir,
     RunError,
     cleanup_run,

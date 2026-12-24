@@ -117,6 +117,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
+from factory import gitcmd
 from factory.gates import (
     CommandRunner,
     Finding,
@@ -128,7 +129,7 @@ from factory.gates import (
     matches,
     run_command,
 )
-from factory.runs import GIT_HARDENING
+from factory.gitcmd import GIT_HARDENING
 
 # A file's line ends at a newline. The other characters a language can
 # end a line with (the ``str.splitlines`` set) stay inside the line the
@@ -1114,14 +1115,14 @@ def _spawn_git(argv: "Sequence[str]", stderr) -> "subprocess.Popen[bytes]":
     """Start one hardened git whose output streams.
 
     The ONE place :func:`credential_commits` starts a process; every
-    argument list carries :data:`factory.runs.GIT_HARDENING`. The process
+    argument list carries :data:`factory.gitcmd.GIT_HARDENING`. The process
     leads its own session, so a scan that ends early or runs out of time
     kills the whole process group (a lazy blob fetch git started in a
     partial clone included), never another command on the machine. Tests
     wrap this seam to cut or stall a stream.
     """
-    return subprocess.Popen(
-        list(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    return gitcmd.popen_argv(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=stderr, start_new_session=True)
 
 

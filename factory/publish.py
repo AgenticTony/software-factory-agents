@@ -42,10 +42,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from factory import gitcmd
 from factory.attribution import attribution_match, title_attribution_match
 from factory.egress import check_secrets
 from factory.gates import GateError
-from factory.runs import GIT_HARDENING
+from factory.gitcmd import GIT_HARDENING
 from factory.sentinels import credential_commits, is_scrubbable_secret
 
 BRANCH_PREFIX = "factory/"
@@ -524,8 +525,8 @@ def remote_call(cmd: Sequence[str], *, env_extra: dict | None = None,
     env = {**os.environ, **(GIT_NET_ENV if env_extra is None else env_extra)}
     label = what or " ".join(str(part) for part in list(cmd)[:3])
     try:
-        return subprocess.run(
-            [str(part) for part in cmd], capture_output=True, text=True,
+        return gitcmd.run_argv(
+            [str(part) for part in cmd], capture=True, text=True,
             env=env, timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:

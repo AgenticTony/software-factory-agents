@@ -38,6 +38,7 @@ from factory import l1 as l1_module
 from factory.config import ConfigError, PeakWindow, in_peak_window, load_config
 from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.gates import CommandResult
+from factory.gitcmd import GIT_HARDENING
 from factory.l1 import L1Report
 from factory.mergeorder import Protection
 from factory.orchestrator import run_loop, run_once
@@ -55,7 +56,7 @@ from factory.profile import load_profile
 from factory.progress import ProgressLog, ProgressLogError
 from factory.prompts import PROMPTS_DIR, prompt_versions
 from factory.publish import PullRequest, PushRefused, gh_pr_create, push_branch
-from factory.runs import GIT_HARDENING, RunError, create_run
+from factory.runs import RunError, create_run
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 

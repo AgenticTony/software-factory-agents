@@ -93,6 +93,7 @@ from factory.gates import (
     diff_name_status,
 )
 from factory.gates import git as hardened_git
+from factory.gitcmd import GIT_HARDENING
 from factory.l1 import run_l1
 from factory.l2 import (
     L2Finding,
@@ -210,7 +211,6 @@ from factory.publish import (
 )
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunDir,
     RunError,
     cleanup_run,

@@ -69,6 +69,8 @@ paths:
     - "factory/l1.py"
     - "factory/l2.py"
     - "factory/gates.py"
+    # F-55 S3-2: git's one home; an unprotected module under protected callers is a hole.
+    - "factory/gitcmd.py"
     - "factory/sandbox.py"
     - "factory/session.py"
     - "factory/publish.py"

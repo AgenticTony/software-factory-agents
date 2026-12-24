@@ -4609,19 +4609,60 @@ def hygiene_violations() -> list:
 
 # ---- AC-3: one git wrapper -------------------------------------------------
 
-#: Direct git argv sites that stay, each with its reason. Every other site
-#: in ``factory/`` outside ``gates.py`` (the wrapper's home) must go.
+#: The ONE module the package starts git from (F-55, AC-3): ``argv``, ``run``,
+#: ``run_argv`` and ``popen_argv``, and ``GIT_HARDENING``'s one definition.
+GIT_HOME: str = "factory/gitcmd.py"
+
+#: Direct git argv sites that stay, each with its reason. Every other site in
+#: ``factory/`` outside :data:`GIT_HOME` must go. The list is EMPTY and stays
+#: so: a site that must stay is a ruling, never an entry added quietly.
 GIT_DIRECT_ALLOWLIST: dict = {}
 
 
-def git_call_sites() -> dict:
-    """``file:function -> [lines]``: every list or tuple literal built in
-    the package (outside ``factory/gates.py``) with ``"git"`` among its
-    own elements — a git command started by hand."""
+def _names_bound_to_git(tree: ast.AST) -> set:
+    """The names a module binds to the literal ``"git"`` at its top level."""
+    return {target.id for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))
+            and node.value is not None and isinstance(node.value, ast.Constant)
+            and node.value.value == "git"
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)}
+
+
+def _is_git_first(node: ast.expr, bound: set) -> bool:
+    """Whether an argv's FIRST element is git, in the three forms ruled (the
+    reviewer, 2026-12-23 07:05, 6.1 (a)): the literal ``"git"``; a name the
+    module binds to ``"git"``; ``shutil.which("git")``. A tuple that merely
+    CONTAINS the word — a list of tool names — is not a git command."""
+    if isinstance(node, ast.Constant):
+        return node.value == "git"
+    if isinstance(node, ast.Name):
+        return node.id in bound
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "shutil"
+            and node.func.attr == "which" and bool(node.args)
+            and isinstance(node.args[0], ast.Constant) and node.args[0].value == "git")
+
+
+def _shell_mentions_git(node: ast.Call) -> bool:
+    """A call with ``shell=True`` whose command string mentions git (6.1 (b))."""
+    if not any(k.arg == "shell" and isinstance(k.value, ast.Constant) and k.value.value is True
+               for k in node.keywords):
+        return False
+    text = node.args[0] if node.args else None
+    return isinstance(text, ast.Constant) and isinstance(text.value, str) and "git" in text.value
+
+
+def git_call_sites(root=None) -> dict:
+    """``file:function -> [lines]``: every git command started by hand in the
+    package outside :data:`GIT_HOME` — a list or tuple whose FIRST element is
+    git in one of the three ruled forms — and every call with ``shell=True``
+    whose string mentions git. ``root`` is the package's repository; a test
+    hands a planted one."""
+    base = REPO if root is None else Path(root)
     sites: dict = {}
-    for path in sorted((REPO / FACTORY).rglob("*.py")):
-        rel = path.relative_to(REPO).as_posix()
-        if rel == "factory/gates.py":
+    for path in sorted((base / FACTORY).rglob("*.py")):
+        rel = path.relative_to(base).as_posix()
+        if rel == GIT_HOME:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         holders: dict = {}
@@ -4629,18 +4670,21 @@ def git_call_sites() -> dict:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for inner in _own_nodes(node):
                     holders[id(inner)] = node.name
+        bound = _names_bound_to_git(tree)
         for node in ast.walk(tree):
-            if isinstance(node, (ast.List, ast.Tuple)) and any(
-                    isinstance(elt, ast.Constant) and elt.value == "git"
-                    for elt in node.elts):
+            if ((isinstance(node, (ast.List, ast.Tuple)) and node.elts
+                 and _is_git_first(node.elts[0], bound))
+                    or (isinstance(node, ast.Call) and _shell_mentions_git(node))):
                 sites.setdefault(f"{rel}:{holders.get(id(node), '<module>')}", []).append(
                     node.lineno)
     return sites
 
 
-def git_call_violations() -> list:
+def git_call_violations(root=None) -> list:
     problems = []
-    sites = git_call_sites()
+    if not ((REPO if root is None else Path(root)) / GIT_HOME).is_file():
+        problems.append(f"{GIT_HOME}: the one home of git is not there")
+    sites = git_call_sites(root)
     for site in sorted(sites):
         if site not in GIT_DIRECT_ALLOWLIST:
             problems.append(f"{site}: starts git by hand at line(s) {sites[site]} "

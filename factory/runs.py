@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from factory.gitcmd import GIT_HARDENING
+
 FACTORY_ROOT_DEFAULT = Path.home() / "factory"
 
 # The run-id shape (:func:`new_run_id`). The trace reader (F-30) checks its
@@ -24,12 +26,6 @@ FACTORY_ROOT_DEFAULT = Path.home() / "factory"
 # ``<factory_root>/trace/<project>/`` by argument spelling.
 RUN_ID_RE = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 
-# Every git command the orchestrator runs outside the sandbox disables hooks
-# and fsmonitor: a hook planted inside a run (or a stale one from a bypassed
-# deny) must never execute with the orchestrator's credentials. Sessions
-# inside the sandbox can't rewrite .git/hooks or .git/config either (the
-# sandbox settings deny both), so this is the outer layer of the same rule.
-GIT_HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 
 # F-62 AC-3: the project-slug shape. Identical to the profile schema's
 # ``name`` pattern (project.schema.json) — a fullmatch here, because a

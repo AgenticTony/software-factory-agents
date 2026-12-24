@@ -1152,7 +1152,7 @@ def test_planted_hook_never_fires_for_orchestrator_git(tmp_path: Path):
     orchestrator's own git commands must never execute it: every git call
     runs with hooks and fsmonitor disabled. The control proves the detector
     works by firing the hook with a plain git commit first."""
-    from factory.runs import GIT_HARDENING
+    from factory.gitcmd import GIT_HARDENING
 
     run = create_run("fixture", _fixture_repo(tmp_path), factory_root=_factory_root(tmp_path))
     # Clones carry no git identity (local config doesn't propagate, and the

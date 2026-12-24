@@ -2687,7 +2687,7 @@ def _case_clone(repo: Path, dest: Path, case: Mapping[str, Any]) -> None:
         EvalError: The checkout cannot be cloned, or it no longer holds
             the case's base or head commit.
     """
-    from factory.runs import GIT_HARDENING
+    from factory.gitcmd import GIT_HARDENING
 
     if dest.exists():
         shutil.rmtree(dest)
