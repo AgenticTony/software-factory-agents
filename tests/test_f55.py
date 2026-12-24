@@ -7877,3 +7877,361 @@ def test_session_git_passes_exactly_what_it_passes(monkeypatch):
     proc = session._git(Path("/repo/x"), "rev-parse", "HEAD", check_exit=False)
     assert proc.returncode == 128
     assert seen == [want, want, want]
+
+
+# ---- AC-3 (F-55 S3-6): the sites pass exactly what they pass -------------------------------
+# Written BEFORE the sites went through factory.gitcmd and green on S3-5's tree: the seven sites
+# of the run-state files and the rest, each a call of subprocess.run itself. Six fake the ONE
+# seam at the module object, with the helper names the function reads faked where the flow needs
+# them, and assert the argv (create_run's clone after every append, on both branches), the
+# keyword arguments and the NUMBER of calls that reached it, read from the tree, never from
+# memory; the seventh is a real fixture with the run faked and the call passed through.
+
+
+def test_runs_create_run_passes_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-6): ``runs.create_run`` — the clone it builds, its
+    whole argv after every append on both branches that reach the call;
+    the local fetch; the detached checkout; and, in the same flow, the
+    rev-parse of ``_resolve_commit`` and the ls-files of
+    ``_refuse_tracked_collisions``."""
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import factory.runs as runs
+    from factory.gitcmd import GIT_HARDENING
+
+    commit = "c" * 40
+    source = tmp_path / "src"
+    (source / ".git").mkdir(parents=True)
+    fetch_src = tmp_path / "other"
+    root, cache = tmp_path / "factory", tmp_path / "cache"
+    cache.mkdir()
+    (cache / "tool.txt").write_text("x")
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        words = argv[5:]
+        if words[0] == "clone":
+            Path(words[-1]).mkdir(parents=True)
+        elif "rev-parse" in words:
+            code = 1 if words[-1].startswith("main^") else 0
+            return subprocess.CompletedProcess(argv, code, commit + "\n" if not code else "", "")
+        elif "ls-files" in words:
+            return subprocess.CompletedProcess(argv, 0, "tools/x.py\nREADME.md\n", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    run = runs.create_run(
+        "proj", source, factory_root=root, ref="main", warm_cache=cache,
+        local_fetch=[(fetch_src, "+refs/heads/x:refs/heads/y")])
+    dest, git_words = run.root, ["git", *GIT_HARDENING]
+    captured = {"capture_output": True, "text": True}
+    assert seen == [
+        (git_words + ["clone", "--filter=blob:none",
+                      "--upload-pack", "git -c uploadpack.allowFilter=true upload-pack",
+                      source.resolve().as_uri(), str(dest)], captured),
+        (git_words + ["-C", str(dest), "fetch", "--quiet", "--no-tags",
+                      str(fetch_src.resolve()), "+refs/heads/x:refs/heads/y"], captured),
+        (git_words + ["-C", str(dest), "rev-parse", "--verify", "--quiet", "main^{commit}"],
+         captured),
+        (git_words + ["-C", str(dest), "rev-parse", "--verify", "--quiet",
+                      "origin/main^{commit}"], captured),
+        (git_words + ["-C", str(dest), "checkout", "--detach", commit], captured),
+        (git_words + ["-C", str(dest), "ls-files"],
+         {"check": True, "capture_output": True, "text": True}),
+    ]
+    assert run.run_id == dest.name and dest.parent == root / "runs" / "proj"
+    assert runs.RUN_ID_RE.fullmatch(dest.name)
+    assert (dest / "tool.txt").read_text() == "x"
+    assert "/tool.txt" in (dest / ".git" / "info" / "exclude").read_text()
+    seen.clear()
+    whole = runs.create_run("proj2", source, factory_root=root, full=True)
+    assert seen == [(git_words + ["clone", source.resolve().as_uri(), str(whole.root)],
+                     captured)]
+    seen.clear()
+    with pytest.raises(runs.RunError) as caught:
+        runs.create_run("proj3", tmp_path / "not-a-repo", factory_root=root)
+    assert "is not a git repository" in str(caught.value) and seen == []
+
+
+def test_runs_resolve_commit_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-6): ``runs._resolve_commit`` — one quiet rev-parse
+    per candidate, capture and text and no ``check``: the exit is the
+    answer; the first candidate that resolves wins."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.runs as runs
+    from factory.gitcmd import GIT_HARDENING
+
+    repo, sha = Path("/repo/x"), "d" * 40
+    seen, answers = [], []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        code, out = answers[len(seen) - 1]
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    head = ["git", *GIT_HARDENING, "-C", "/repo/x", "rev-parse", "--verify", "--quiet"]
+    captured = {"capture_output": True, "text": True}
+    answers[:] = [(1, ""), (0, sha + "\n")]
+    assert runs._resolve_commit(repo, "feature") == sha
+    assert seen == [(head + ["feature^{commit}"], captured),
+                    (head + ["origin/feature^{commit}"], captured)]
+    seen.clear()
+    answers[:] = [(0, sha + "\n")]
+    assert runs._resolve_commit(repo, "main") == sha
+    assert seen == [(head + ["main^{commit}"], captured)]
+    seen.clear()
+    answers[:] = [(1, ""), (1, "")]
+    assert runs._resolve_commit(repo, "gone") is None
+    assert seen == [(head + ["gone^{commit}"], captured),
+                    (head + ["origin/gone^{commit}"], captured)]
+
+
+def test_runs_refuse_tracked_collisions_passes_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-6): ``runs._refuse_tracked_collisions`` — one
+    ls-files with ``check``, capture and text; a cache entry whose name is
+    a tracked top-level name is refused; a failed call raises."""
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import factory.runs as runs
+    from factory.gitcmd import GIT_HARDENING
+
+    cache = tmp_path / "cache"
+    (cache / "node_modules").mkdir(parents=True)
+    seen, failing = [], [False]
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        if failing[0]:
+            if kwargs.get("check"):
+                raise subprocess.CalledProcessError(128, argv)
+            return subprocess.CompletedProcess(argv, 128, "", "boom")
+        return subprocess.CompletedProcess(argv, 0, "tools/x.py\nREADME.md\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    options = {"check": True, "capture_output": True, "text": True}
+
+    def want(run: str) -> list:
+        return ["git", *GIT_HARDENING, "-C", run, "ls-files"]
+
+    assert runs._refuse_tracked_collisions(Path("/run/x"), cache) is None
+    assert seen == [(want("/run/x"), options)]
+    seen.clear()
+    (cache / "README.md").write_text("stray")
+    with pytest.raises(runs.RunError) as caught:
+        runs._refuse_tracked_collisions(Path("/run/x"), cache)
+    assert seen == [(want("/run/x"), options)] and "README.md" in str(caught.value)
+    seen.clear()
+    failing[0] = True
+    with pytest.raises(subprocess.CalledProcessError):
+        runs._refuse_tracked_collisions(Path("/run/y"), cache)
+    assert seen == [(want("/run/y"), options)]
+
+
+def test_wip_preserve_passes_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-6): ``wip.preserve`` — the ancestor test and the
+    ref's removal, capture alone and no ``check``: the exit is the answer.
+    The calls the function makes through the module's hardened git are not
+    this site's: that name is faked on its FAMILY — wip's and checklist's,
+    which both bind it and both define ``_git``, so F-55's seam guard reads
+    a fake on wip alone as partial."""
+    import subprocess
+
+    import pytest
+
+    import factory.checklist as checklist
+    import factory.wip as wip
+    from factory.gitcmd import GIT_HARDENING
+
+    repo, head, parent, sha = tmp_path / "repo", "a" * 40, "b" * 40, "c" * 40
+    identity = ("-c", "user.name=Factory", "-c", "user.email=f@example.invalid")
+    seen, helper, descendant = [], [], [True]
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0 if descendant[0] else 1, "", "")
+
+    def fake_git(_repo, *args):
+        helper.append(args)
+        if "commit-tree" in args:
+            return sha
+        if args[0] == "rev-parse":
+            return "t1" if args[-1].startswith(head) else "t2"
+        if args[0] == "bundle":
+            from pathlib import Path
+            Path(args[3]).write_text("bundle")
+        return ""
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(wip, "hardened_git", fake_git)
+    monkeypatch.setattr(checklist, "hardened_git", fake_git)
+
+    def keep() -> str:
+        return wip.preserve(repo, factory_root=tmp_path / "factory", project="proj",
+                            task_id="T-1", run_id="20260101T000000Z-abcdef", head=head,
+                            parent=parent, identity=identity)
+
+    ancestor = ["git", *GIT_HARDENING, "-C", str(repo), "merge-base", "--is-ancestor",
+                parent, head]
+    removal = ["git", *GIT_HARDENING, "-C", str(repo), "update-ref", "-d", wip.WIP_REF]
+    assert keep() == sha
+    assert seen == [(ancestor, {"capture_output": True}), (removal, {"capture_output": True})]
+    bundle = tmp_path / "factory" / "wip" / "proj" / "T-1" / "20260101T000000Z-abcdef.bundle"
+    assert bundle.read_text() == "bundle"
+    assert helper[0][0] == "rev-parse" and helper[-1][0] == "bundle"
+    assert [a[0] for a in helper].count("update-ref") == 1
+    descendant[0] = False
+    seen.clear()
+    with pytest.raises(wip.WipError) as caught:
+        keep()
+    assert "does not descend from" in str(caught.value)
+    assert seen == [(ancestor, {"capture_output": True})]
+
+
+def test_eval_case_clone_passes_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-6): ``eval._case_clone`` — one shared, quiet,
+    no-checkout clone behind ``--``, capture and text and no ``check``;
+    the two cat-file checks go through ``git_rc``, which is not this
+    site: that name is faked on the module."""
+    import subprocess
+
+    import pytest
+
+    import factory.eval as ev
+    from factory.gitcmd import GIT_HARDENING
+
+    repo, dest = tmp_path / "checkout", tmp_path / "cases" / "ctl-x"
+    base, head = "e" * 40, "f" * 40
+    case = {"id": "ctl-x", "base": base, "head": head}
+    seen, checks, code = [], [], [0]
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, code[0], "", "cannot clone: boom")
+
+    def fake_rc(*args):
+        checks.append(args)
+        return 0
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(ev, "git_rc", fake_rc)
+    want = (["git", *GIT_HARDENING, "clone", "--quiet", "--no-checkout", "--shared", "--",
+             str(repo), str(dest)], {"capture_output": True, "text": True})
+    ev._case_clone(repo, dest, case)
+    assert seen == [want]
+    assert checks == [(dest, "cat-file", "-e", "--", base + "^{commit}"),
+                      (dest, "cat-file", "-e", "--", head + "^{commit}")]
+    code[0] = 128
+    checks.clear()
+    with pytest.raises(ev.EvalError) as caught:
+        ev._case_clone(repo, dest, case)
+    assert seen == [want, want] and "cannot be cloned" in str(caught.value)
+    assert checks == [] and "ctl-x" in str(caught.value)
+
+
+def test_rehearsal_build_fixture_passes_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-6): ``rehearsal.build_rehearsal_fixture`` — the bare
+    remote and the scratch clone, each with ``check`` and nothing else: a
+    failed clone is a build failure, not a verdict. The fixture's own git
+    calls go through the module's hardened git and its guard script asks
+    the interpreter, none of them this site: both names are faked."""
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import factory.rehearsal as rehearsal
+    from factory.gitcmd import GIT_HARDENING
+
+    seen, failing = [], [False]
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        if failing[0]:
+            if kwargs.get("check"):
+                raise subprocess.CalledProcessError(128, argv)
+            return subprocess.CompletedProcess(argv, 128, "", "boom")
+        Path(argv[-1]).mkdir(parents=True)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def fake_git(_repo, *args):
+        return "9" * 40 if args[0] == "rev-parse" else ""
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(rehearsal, "hardened_git", fake_git)
+    # the guard script's source asks the interpreter: not this site's call
+    monkeypatch.setattr(rehearsal, "_env_guard_source", lambda: "#!/bin/sh\n")
+    dest = tmp_path / "template" / "proj"
+    fixture = rehearsal.build_rehearsal_fixture(dest)
+    bare = ["git", *GIT_HARDENING, "clone", "--bare", "-q", str(dest),
+            str(tmp_path / "template" / "proj-remote.git")]
+    copy = ["git", *GIT_HARDENING, "clone", "-q", str(tmp_path / "template" / "proj-remote.git"),
+            str(tmp_path / "template" / "proj-scratch")]
+    assert seen == [(bare, {"check": True}), (copy, {"check": True})]
+    assert fixture.repo == dest and not (dest.parent / "proj-scratch").exists()
+    assert fixture.local_main == fixture.remote_main == "9" * 40
+    seen.clear()
+    failing[0] = True
+    with pytest.raises(subprocess.CalledProcessError):
+        rehearsal.build_rehearsal_fixture(tmp_path / "template2" / "proj")
+    assert seen == [(["git", *GIT_HARDENING, "clone", "--bare", "-q",
+                      str(tmp_path / "template2" / "proj"),
+                      str(tmp_path / "template2" / "proj-remote.git")], {"check": True})]
+
+
+def test_rehearsal_run_reads_the_ancestor_with_exactly_what_it_passes(tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-6): ``rehearsal.run_rehearsal`` — ONE ancestor test
+    of the PR head against the remote's default branch, capture and text,
+    the exit is the answer. A REAL fixture: the run is faked, and
+    subprocess.run is recorded and passed through."""
+    import subprocess
+    from types import SimpleNamespace
+
+    import pytest
+
+    import factory.rehearsal as rehearsal
+    from factory.gitcmd import GIT_HARDENING
+    from factory.publish import PullRequest
+
+    real_run = subprocess.run
+    fixture = rehearsal.build_rehearsal_fixture(tmp_path / "template" / "proj")
+    ready, stale = "pr-ready", "pr-stale"
+    for name, sha in ((ready, fixture.remote_main), (stale, fixture.local_main)):
+        real_run(["git", "-C", fixture.remote, "update-ref", f"refs/heads/{name}", sha],
+                 check=True, capture_output=True)
+    head, seen = [ready], []
+
+    def fake_run_once(*args, **kwargs):
+        kwargs["open_pr"](PullRequest(remote="origin", base="main", head=head[0],
+                                       title="t", body="b"))
+        return SimpleNamespace(outcome="pr_opened", escalation=None, reports={})
+
+    def recording_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(rehearsal, "run_once", fake_run_once)
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    result, prs = rehearsal.run_rehearsal(fixture, tmp_path / "factory-ready")
+    assert result.outcome == "pr_opened" and [pr.head for pr in prs] == [ready]
+
+    def ancestor(branch: str) -> list:
+        return ["git", *GIT_HARDENING, "-C", str(fixture.remote), "merge-base",
+                "--is-ancestor", fixture.remote_main, f"refs/heads/{branch}"]
+
+    assert seen == [(ancestor(ready), {"capture_output": True, "text": True})]
+    seen.clear()
+    head[0] = stale
+    with pytest.raises(rehearsal.RehearsalError) as caught:
+        rehearsal.run_rehearsal(fixture, tmp_path / "factory-stale")
+    assert seen == [(ancestor(stale), {"capture_output": True, "text": True})]
+    assert "does not contain the remote's default-branch commit" in str(caught.value)

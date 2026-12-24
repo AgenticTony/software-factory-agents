@@ -78,7 +78,6 @@ import re
 import shlex
 import shutil
 import statistics
-import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -2687,15 +2686,14 @@ def _case_clone(repo: Path, dest: Path, case: Mapping[str, Any]) -> None:
         EvalError: The checkout cannot be cloned, or it no longer holds
             the case's base or head commit.
     """
-    from factory.gitcmd import GIT_HARDENING
+    from factory import gitcmd
 
     if dest.exists():
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "clone", "--quiet", "--no-checkout", "--shared",
-         "--", str(repo), str(dest)],
-        capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["clone", "--quiet", "--no-checkout", "--shared", "--", str(repo), str(dest)],
+        hardened=True, capture=True, text=True)
     if proc.returncode != 0:
         raise EvalError(
             f"case {case['id']}: the project's checkout cannot be cloned — "
