@@ -19,11 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Sequence, cast
 
-from factory import gatemodes
+from factory import gatemodes, gitcmd
 from factory.approvals import ApprovalLedger, ApprovalLedgerError, require_profile_approval
 from factory.config import CONFIG_FILE, FactoryConfig, load_config
 from factory.contract import contract_hash
-from factory.gitcmd import GIT_HARDENING
 from factory.l0 import run_l0
 from factory.l1 import run_l1
 from factory.l2 import (
@@ -527,11 +526,14 @@ def _accept_fetch_base(r: _AcceptRound) -> "tuple[str, str]":
     accept_ref = f"refs/factory/accept/{branch}"
     try:
         fetch = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(work.root), "fetch",
-             "--quiet", "--no-tags", repo_cfg["remote"],
-             # forced: a stale refs/factory/accept/<branch> from an
-             # earlier accept is overwritten, never trusted
-             f"+refs/heads/{branch}:{accept_ref}"],
+            gitcmd.argv(
+                ["-C", str(work.root), "fetch",
+                 "--quiet", "--no-tags", repo_cfg["remote"],
+                 # forced: a stale refs/factory/accept/<branch> from an
+                 # earlier accept is overwritten, never trusted
+                 f"+refs/heads/{branch}:{accept_ref}"],
+                hardened=True,
+            ),
             what=f"fetch of the escalation branch {branch!r}",
         )
     except RemoteCallTimeout as exc:

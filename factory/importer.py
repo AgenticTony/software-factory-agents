@@ -136,6 +136,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from factory import gitcmd
 from factory.approvals import require_profile_approval
 from factory.config import CONFIG_FILE, ConfigError, load_config
 from factory.contract import (
@@ -161,7 +162,6 @@ from factory.gates import (
     default_branch_files,
     scope_risk_flags,
 )
-from factory.gitcmd import GIT_HARDENING
 from factory.profile import load_profile
 from factory.provider import (
     ProviderError,
@@ -3594,9 +3594,9 @@ def _repair_workspace(root: Path, project: str, run_id: str) -> Path | None:
          "-c", "user.email=repair@factory.invalid",
          "commit", "-q", "--allow-empty", "-m", "repair workspace (empty)"),
     ):
-        proc = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(workspace), *args],
-            capture_output=True, text=True,
+        proc = gitcmd.run(
+            ["-C", str(workspace), *args],
+            hardened=True, capture=True, text=True,
         )
         if proc.returncode != 0:
             shutil.rmtree(workspace, ignore_errors=True)

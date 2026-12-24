@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence, cast
 
+from factory import gitcmd
 from factory import wip as wipstore
 from factory.approvals import ApprovalLedger
 from factory.ci import CIActions
@@ -30,7 +31,6 @@ from factory.contract import contract_hash
 from factory.egress import escape_approval_text, scrub_session_text, scrub_session_value
 from factory.gates import git as hardened_git
 from factory.gates import git_rc
-from factory.gitcmd import GIT_HARDENING
 from factory.l0 import run_l0
 from factory.l1 import run_l1
 from factory.mergeorder import CIState
@@ -572,8 +572,11 @@ def _revalidate_merge(work: RunDir, *, branch: str, default_branch: str,
     hardened_git(work.root, "checkout", "-q", "--detach", pr_sha)
     try:
         merge = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(work.root), *_IDENTITY,
-             "merge", "--no-edit", default_sha],
+            gitcmd.argv(
+                ["-C", str(work.root), *_IDENTITY,
+                 "merge", "--no-edit", default_sha],
+                hardened=True,
+            ),
             env_extra={"LC_ALL": "C", "LANG": "C", **GIT_NET_ENV},
             timeout_sec=_MERGE_TIMEOUT_SEC,
             what=f"git merge of {branch} onto "

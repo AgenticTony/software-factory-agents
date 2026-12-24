@@ -7587,3 +7587,293 @@ def test_bench_base_absent_markers_passes_exactly_what_it_passes(monkeypatch):
     kw = {"capture_output": True, "text": True}
     assert seen == [(["git", *GIT_HARDENING, "-C", "/origin", "grep", "-q", "-I", "-F", "--",
                       marker], kw) for marker in markers]
+
+
+# ---- AC-3 (F-55 S3-5): the sites pass exactly what they pass -------------------------------
+# Written BEFORE the sites went through factory.gitcmd and green on S3-4's tree: the four sites
+# behind the remote layer and the three that call subprocess.run themselves. Each fakes the ONE
+# seam its site uses — the name its own module binds (remote_call), or subprocess.run at the
+# module object — and asserts the argv, the keyword arguments and the NUMBER of calls that
+# reached it, read from the tree, never from memory; the seventh is a real run.
+
+
+def test_escapes_ask_pull_head_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-5): ``escapes._ask_pull_head`` — ONE read-only
+    ls-remote through the remote layer, the two operands after ``--``; a
+    failed call answers ``(None, why)`` and asks nothing more."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.escapes as escapes
+    from factory.gitcmd import GIT_HARDENING
+
+    ref = "refs/heads/factory/x"
+    seen = []
+
+    def fake_remote(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 128, "", "boom\n")
+
+    monkeypatch.setattr(escapes, "remote_call", fake_remote)
+    assert escapes._ask_pull_head(Path("/repo/x"), "origin", ref) == (
+        None, f"{ref} (git ls-remote failed on 'origin': boom)")
+    assert len(seen) == 1, seen
+    argv, kwargs = seen[0]
+    assert argv == ["git", *GIT_HARDENING, "-C", "/repo/x", "ls-remote", "--", "origin", ref]
+    assert kwargs == {"what": f"ls-remote of {ref} on origin"}
+
+
+def test_importer_repair_workspace_passes_exactly_what_it_passes(monkeypatch, tmp_path):
+    """AC-3 (F-55 S3-5): ``importer._repair_workspace`` — TWO calls (the
+    empty repository, then its one commit under the repair identity), each
+    with the two options it names; and a call that fails ends the
+    construction: None, the workspace gone, the call after it never made."""
+    import subprocess
+
+    import factory.importer as importer
+    from factory.gitcmd import GIT_HARDENING
+    from factory.runs import project_component
+
+    root = tmp_path / "factory-root"
+    seen = []
+    codes = [0, 0]
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, codes[len(seen) - 1], "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    workspace = importer._repair_workspace(root, "fixture", "r-1")
+    place = root / "runs" / project_component("fixture")
+    kw = {"capture_output": True, "text": True}
+    assert seen == [
+        (["git", *GIT_HARDENING, "-C", str(place / "r-1"), "init", "-q", "-b", "main"], kw),
+        (["git", *GIT_HARDENING, "-C", str(place / "r-1"), "-c", "user.name=factory-repair",
+          "-c", "user.email=repair@factory.invalid", "commit", "-q", "--allow-empty",
+          "-m", "repair workspace (empty)"], kw),
+    ]
+    assert workspace == place / "r-1" and workspace.is_dir()
+
+    seen.clear()
+    codes[:] = [128]
+    assert importer._repair_workspace(root, "fixture", "r-2") is None
+    assert seen == [(["git", *GIT_HARDENING, "-C", str(place / "r-2"), "init", "-q", "-b",
+                      "main"], kw)]
+    assert not (place / "r-2").exists()
+
+
+def test_orchestrator_build_on_remote_default_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-5): ``orchestrator._build_on_remote_default`` — ONE
+    fetch through the remote layer (quiet, no tags, blobs left behind); a
+    failed fetch refuses the run before anything else is asked."""
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import factory.orchestrator as orchestrator
+    import factory.pipeline.acceptrecovery as acceptrecovery
+    import factory.pipeline.gitio as gitio
+    import factory.pipeline.sweep as sweep
+    from factory.gitcmd import GIT_HARDENING
+    from factory.runs import RunDir
+
+    work = RunDir(project="fixture", run_id="r-1", root=Path("/repo/x"),
+                  settings_path=Path("/repo/x.srt.json"))
+    seen = []
+
+    def fake_remote(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 128, "", "boom\n")
+
+    # THE SEAM IS A FAMILY OF FOUR. F-55's own seam guard (AC-4, AC-6) holds
+    # that at the base orchestrator.py read `remote_call` in five functions;
+    # four have since moved and read it through their new homes. A seam on
+    # orchestrator alone reaches one reader where it reached five, and the
+    # guard names that partial (the stand-in proof's run 1, 13:33). The four
+    # seams stand next to each other: ONE re-set of the name.
+    monkeypatch.setattr(orchestrator, "remote_call", fake_remote)
+    monkeypatch.setattr(gitio, "remote_call", fake_remote)
+    monkeypatch.setattr(acceptrecovery, "remote_call", fake_remote)
+    monkeypatch.setattr(sweep, "remote_call", fake_remote)
+    with pytest.raises(orchestrator.RunError) as caught:
+        orchestrator._build_on_remote_default(work, "origin", "main")
+    assert str(caught.value) == ("cannot fetch 'main' from origin: boom. The run refuses to "
+                                 "build on a possibly stale local checkout.")
+    assert len(seen) == 1, seen
+    argv, kwargs = seen[0]
+    assert argv == ["git", *GIT_HARDENING, "-C", "/repo/x", "fetch", "--quiet", "--no-tags",
+                    "--filter=blob:none", "origin", "main"]
+    assert kwargs == {"what": "fetch of 'main' from origin"}
+
+
+def test_orchestrator_round_entry_reads_the_branch_tip_with_exactly_what_it_passes(
+        tmp_path, monkeypatch):
+    """AC-3 (F-55 S3-5): the branch tip read on a FAILED setup —
+    ``orchestrator._phase_round_entry`` asks EXACTLY ONE rev-parse of the
+    run's branch (verified, quiet) with capture and text, and the run ends
+    setup_failed. A real world, the F-73 harness's failing-setup arm: git,
+    the clone, the queue and the sandboxed setup command are real; the one
+    seam is subprocess.run, every call recorded and passed through."""
+    import subprocess
+    from pathlib import Path
+
+    from _support.f73 import FAIL_SETUP, Env73, GitSeats
+
+    from factory.gitcmd import GIT_HARDENING
+    from factory.mergeorder import CIState
+
+    env = Env73(tmp_path / "fail", profile_extra={"commands": {"setup": FAIL_SETUP}})
+    seats = GitSeats()
+    seen = []
+    real_run = subprocess.run
+
+    def recording_run(*args, **kwargs):
+        seen.append((args, kwargs))
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    result = env.run(seats, ci_state=lambda remote, sha: CIState("success"))
+    assert (result.outcome, result.escalation) == ("error", "setup_failed"), result
+    assert seats.prompts("implementer") == [], "a failing setup starts no session"
+
+    calls = [(list(a[0]), kwargs) for a, kwargs in seen
+             if a and isinstance(a[0], (list, tuple))]
+    asks = [(argv, kwargs) for argv, kwargs in calls
+            if "rev-parse" in argv and any(word.startswith("refs/heads/") for word in argv)]
+    assert len(asks) == 1, [argv for argv, _ in calls if "rev-parse" in argv]
+    argv, kwargs = asks[0]
+    root = Path(argv[argv.index("-C") + 1])
+    # the run's clone (<factory root>/runs/<project>/<run id>) and its branch
+    # (``factory/<task id>-<run id>``, the default task T-1)
+    assert root.resolve().parent.parent == (env.root / "runs").resolve(), root
+    assert argv == ["git", *GIT_HARDENING, "-C", str(root), "rev-parse", "--verify", "--quiet",
+                    f"refs/heads/factory/t-1-{root.name.lower()}"]
+    assert kwargs == {"capture_output": True, "text": True}
+
+
+def test_acceptrecovery_accept_fetch_base_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-5): ``acceptrecovery._accept_fetch_base`` — ONE fetch
+    through the remote layer, the accepted branch forced into its accept
+    ref; a failed fetch refuses before the base is looked for."""
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pytest
+
+    import factory.pipeline.acceptrecovery as acceptrecovery
+    from factory.gitcmd import GIT_HARDENING
+    from factory.runs import RunDir
+
+    work = RunDir(project="fixture", run_id="r-1", root=Path("/repo/x"),
+                  settings_path=Path("/repo/x.srt.json"))
+    # the round as far as this site reads it before it refuses
+    r = SimpleNamespace(task={"links": {"branch": "factory/x"}}, sha="a" * 40, work=work,
+                        repo_cfg={"remote": "origin"})
+    seen = []
+
+    def fake_remote(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 128, "", "boom\n")
+
+    monkeypatch.setattr(acceptrecovery, "remote_call", fake_remote)
+    with pytest.raises(acceptrecovery.RunError) as caught:
+        acceptrecovery._accept_fetch_base(r)
+    assert str(caught.value) == "cannot fetch the escalation branch 'factory/x' from origin: boom"
+    assert len(seen) == 1, seen
+    argv, kwargs = seen[0]
+    assert argv == ["git", *GIT_HARDENING, "-C", "/repo/x", "fetch", "--quiet", "--no-tags",
+                    "origin", "+refs/heads/factory/x:refs/factory/accept/factory/x"]
+    assert kwargs == {"what": "fetch of the escalation branch 'factory/x'"}
+
+
+def test_sweep_revalidate_merge_passes_exactly_what_it_passes(monkeypatch, tmp_path):
+    """AC-3 (F-55 S3-5): ``sweep._revalidate_merge`` — the checkout of the
+    PR's head runs FIRST, by real git on a real one-commit repository (its
+    line endings and its identity set in its OWN config, never the ambient
+    one); then ONE merge through the remote layer: the commit identity, no
+    editor, the locale and the network setting, its own timeout and name.
+    The clone is detached at the PR's head when the merge is asked."""
+    import subprocess
+
+    import factory.pipeline.sweep as sweep
+    from factory.gitcmd import GIT_HARDENING
+    from factory.pipeline.gitio import _IDENTITY
+    from factory.publish import GIT_NET_ENV
+    from factory.runs import RunDir
+
+    repo = tmp_path / "work"
+    repo.mkdir()
+
+    def fixture(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    fixture("init", "-q", "-b", "main")
+    for key, value in (("core.autocrlf", "false"), ("commit.gpgsign", "false"),
+                       ("user.name", "fixture"), ("user.email", "fixture@example.com")):
+        fixture("config", key, value)
+    (repo / "f.txt").write_text("one\n", encoding="utf-8")
+    fixture("add", "f.txt")
+    fixture("commit", "-q", "-m", "one")
+    sha = fixture("rev-parse", "HEAD")
+    work = RunDir(project="fixture", run_id="r-1", root=repo,
+                  settings_path=tmp_path / "work.srt.json")
+    seen = []
+
+    def fake_remote(argv, **kwargs):
+        # the clone's HEAD as the merge is asked, read by real git
+        head = fixture("rev-parse", "HEAD")
+        seen.append((list(argv), kwargs, head))
+        return subprocess.CompletedProcess(argv, 0, "Already up to date.\n", "")
+
+    monkeypatch.setattr(sweep, "remote_call", fake_remote)
+    merge = sweep._revalidate_merge(work, branch="factory/x", default_branch="main",
+                                    default_sha=sha, pr_sha=sha)
+    assert (merge.returncode, merge.stdout) == (0, "Already up to date.\n")
+    assert len(seen) == 1, seen
+    argv, kwargs, head = seen[0]
+    assert argv == ["git", *GIT_HARDENING, "-C", str(repo), *_IDENTITY, "merge", "--no-edit", sha]
+    assert kwargs == {"env_extra": {"LC_ALL": "C", "LANG": "C", **GIT_NET_ENV},
+                      "timeout_sec": sweep._MERGE_TIMEOUT_SEC,
+                      "what": f"git merge of factory/x onto main@{sha[:12]}"}
+    assert head == sha, "the checkout of the PR's head must run before the merge is asked"
+    detached = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"],
+                              capture_output=True, text=True)
+    assert detached.returncode != 0, detached.stdout
+
+
+def test_session_git_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-5): ``session._git`` — the words after ``git``, with
+    capture and text; a failed call raises unless its caller reads the exit
+    itself (``check_exit=False``)."""
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    import factory.session as session
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+    codes = [0, 128]
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, codes[min(len(seen), len(codes)) - 1], "out\n",
+                                           " boom \n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    proc = session._git(Path("/repo/x"), "rev-parse", "HEAD")
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, "out\n", " boom \n")
+    want = (["git", *GIT_HARDENING, "-C", "/repo/x", "rev-parse", "HEAD"],
+            {"capture_output": True, "text": True})
+    assert seen == [want]
+    with pytest.raises(session.SessionConfigError) as caught:
+        session._git(Path("/repo/x"), "rev-parse", "HEAD")
+    assert str(caught.value) == "git rev-parse failed in the run dir: boom"
+    assert seen == [want, want]
+    proc = session._git(Path("/repo/x"), "rev-parse", "HEAD", check_exit=False)
+    assert proc.returncode == 128
+    assert seen == [want, want, want]

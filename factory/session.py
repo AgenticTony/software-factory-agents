@@ -143,9 +143,9 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk import query as sdk_query
 
+from factory import gitcmd
 from factory.egress import check_secrets, scrub_session_text
 from factory.gateway import GATEWAY_DIED, CredentialGateway, GatewayError
-from factory.gitcmd import GIT_HARDENING
 from factory.provider import (
     ProviderError,
     anthropic_family_env,
@@ -444,9 +444,10 @@ class _GitState(NamedTuple):
 
 
 def _git(run_dir: Path, *args: str, check_exit: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(run_dir), *args],
-        capture_output=True,
+    proc = gitcmd.run(
+        ["-C", str(run_dir), *args],
+        hardened=True,
+        capture=True,
         text=True,
     )
     if check_exit and proc.returncode != 0:

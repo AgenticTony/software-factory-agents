@@ -75,13 +75,13 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import re
-import subprocess
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Sequence, cast
 
+from factory import gitcmd
 from factory import wip as wipstore
 from factory.approvals import (
     ApprovalLedger,
@@ -93,7 +93,6 @@ from factory.gates import (
     diff_name_status,
 )
 from factory.gates import git as hardened_git
-from factory.gitcmd import GIT_HARDENING
 from factory.l1 import run_l1
 from factory.l2 import (
     L2Finding,
@@ -1018,8 +1017,11 @@ def _build_on_remote_default(work: RunDir, remote: str, default_branch: str) -> 
     """
     try:
         proc = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(work.root), "fetch", "--quiet",
-             "--no-tags", "--filter=blob:none", remote, default_branch],
+            gitcmd.argv(
+                ["-C", str(work.root), "fetch", "--quiet",
+                 "--no-tags", "--filter=blob:none", remote, default_branch],
+                hardened=True,
+            ),
             what=f"fetch of {default_branch!r} from {remote}",
         )
     except RemoteCallTimeout as exc:
@@ -1717,11 +1719,11 @@ def _phase_round_entry(ctx: _Ctx, st: _RunState) -> "RunResult | None":
         # setup_failed task sees whether the model's own head
         # broke the setup) and the bench's error classification
         # reads the same truth.
-        tip = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(st.work.root),
+        tip = gitcmd.run(
+            ["-C", str(st.work.root),
              "rev-parse", "--verify", "--quiet",
              f"refs/heads/{st.branch}"],
-            capture_output=True, text=True,
+            hardened=True, capture=True, text=True,
         ).stdout.strip()
         if tip and tip != st.base_sha:
             reason += (f" — after committed work on the branch "
