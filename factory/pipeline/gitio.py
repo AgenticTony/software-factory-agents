@@ -10,11 +10,10 @@ F-55 S2d-3: `_commit_work` joined from the orchestrator — the one commit of a 
 """
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
+from factory import gitcmd
 from factory.gates import git as hardened_git
-from factory.gitcmd import GIT_HARDENING
 from factory.pipeline.gatesandbox import _IDENTITY_EMAIL, _IDENTITY_NAME
 from factory.publish import RemoteCallTimeout, remote_call
 from factory.runs import RunDir, RunError
@@ -48,8 +47,8 @@ def _fetch_sha(repo: Path, remote: str, ref: str) -> str:
     """
     try:
         proc = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(repo), "fetch", "--quiet", "--no-tags",
-             remote, ref],
+            gitcmd.argv(["-C", str(repo), "fetch", "--quiet", "--no-tags",
+                         remote, ref], hardened=True),
             what=f"fetch of {ref!r} from {remote}",
         )
     except RemoteCallTimeout as exc:
@@ -75,8 +74,8 @@ def _ls_remote_heads(remote: str, refs: tuple[str, ...]) -> dict[str, str]:
     """
     try:
         proc = remote_call(
-            ["git", *GIT_HARDENING, "ls-remote", remote,
-             *(f"refs/heads/{ref}" for ref in refs)],
+            gitcmd.argv(["ls-remote", remote,
+                         *(f"refs/heads/{ref}" for ref in refs)], hardened=True),
             what=f"ls-remote of {remote}",
         )
     except RemoteCallTimeout:
@@ -102,17 +101,16 @@ def _commit_work(
         history so the head no longer descends from the base.
     """
     hardened_git(work.root, "add", "-A")
-    staged = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(work.root), "diff", "--cached", "--quiet"],
-        capture_output=True,
+    staged = gitcmd.run(
+        ["-C", str(work.root), "diff", "--cached", "--quiet"],
+        hardened=True, capture=True,
     )
     if staged.returncode == 1:
         hardened_git(work.root, *_IDENTITY, "commit", "-q", "--no-verify", "-m", message)
     head = _git_out(work.root, "rev-parse", "--verify", "HEAD^{commit}")
-    ancestor = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(work.root), "merge-base", "--is-ancestor",
-         base_sha, head],
-        capture_output=True,
+    ancestor = gitcmd.run(
+        ["-C", str(work.root), "merge-base", "--is-ancestor", base_sha, head],
+        hardened=True, capture=True,
     )
     if ancestor.returncode != 0:
         return None, (

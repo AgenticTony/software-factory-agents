@@ -129,7 +129,6 @@ from factory.gates import (
     matches,
     run_command,
 )
-from factory.gitcmd import GIT_HARDENING
 
 # A file's line ends at a newline. The other characters a language can
 # end a line with (the ``str.splitlines`` set) stay inside the line the
@@ -1156,7 +1155,7 @@ class _GitStream:
         self._errors = tempfile.TemporaryFile()
         try:
             self._proc = _spawn_git(
-                ["git", *GIT_HARDENING, "-C", str(repo), *args], self._errors)
+                gitcmd.argv(["-C", str(repo), *args], hardened=True), self._errors)
         except OSError as exc:
             self._errors.close()
             raise GateError(

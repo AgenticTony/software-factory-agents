@@ -16,13 +16,12 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from factory import gatemodes
+from factory import gatemodes, gitcmd
 from factory.approvals import ApprovalLedger, ApprovalLedgerError
 from factory.egress import scrub_session_text
 from factory.gates import CommandRunner, Finding
@@ -100,19 +99,19 @@ def _snapshot_git(repo_resolved: Path) -> tuple[str, str | None] | None:
     """Record ``(head_sha, symbolic_ref_or_None)`` before verify runs."""
     if not (repo_resolved / ".git").exists():
         return None
-    sha_proc = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
+    sha_proc = gitcmd.run(
+        ["rev-parse", "HEAD"],
         cwd=repo_resolved,
-        capture_output=True,
+        capture=True,
         text=True,
         check=False,
     )
     if sha_proc.returncode != 0 or not sha_proc.stdout.strip():
         return None
-    ref_proc = subprocess.run(
-        ["git", "symbolic-ref", "--short", "HEAD"],
+    ref_proc = gitcmd.run(
+        ["symbolic-ref", "--short", "HEAD"],
         cwd=repo_resolved,
-        capture_output=True,
+        capture=True,
         text=True,
         check=False,
     )
@@ -129,23 +128,23 @@ def _restore_tree(
     if git_state is not None:
         head_sha, head_ref = git_state
         if head_ref is not None:
-            subprocess.run(
-                ["git", "checkout", "-f", head_ref],
+            gitcmd.run(
+                ["checkout", "-f", head_ref],
                 cwd=repo_resolved,
-                capture_output=True,
+                capture=True,
                 check=False,
             )
         else:
-            subprocess.run(
-                ["git", "checkout", "-f", "--detach", head_sha],
+            gitcmd.run(
+                ["checkout", "-f", "--detach", head_sha],
                 cwd=repo_resolved,
-                capture_output=True,
+                capture=True,
                 check=False,
             )
-        subprocess.run(
-            ["git", "reset", "--hard", head_sha],
+        gitcmd.run(
+            ["reset", "--hard", head_sha],
             cwd=repo_resolved,
-            capture_output=True,
+            capture=True,
             check=False,
         )
     post_paths = _snapshot_tree(repo_resolved)
@@ -434,10 +433,10 @@ def run_verify_check(
     )
     try:
         gate_settings(profile, clean, root)
-        sha = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+        sha = gitcmd.run(
+            ["rev-parse", "HEAD"],
             cwd=clean.root,
-            capture_output=True,
+            capture=True,
             text=True,
             check=True,
         ).stdout.strip()

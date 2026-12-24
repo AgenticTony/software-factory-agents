@@ -42,6 +42,7 @@ from collections import namedtuple
 from collections.abc import Callable
 from pathlib import Path
 
+from factory import gitcmd
 from factory.approvals import (
     PROFILE_SECURITY_GROUPS,
     ApprovalLedger,
@@ -233,8 +234,8 @@ def default_approver() -> str:
         user name. Overridable with ``--approved-by``.
     """
     try:
-        result = subprocess.run(
-            ["git", "config", "user.name"], capture_output=True, text=True, check=True
+        result = gitcmd.run(
+            ["config", "user.name"], capture=True, text=True, check=True
         )
         name = result.stdout.strip()
     except (OSError, subprocess.CalledProcessError):

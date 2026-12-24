@@ -7002,3 +7002,293 @@ def test_gitcmd_is_protected_in_the_loaded_profile():
     assert "factory/gitcmd.py" in protected, "factory/gitcmd.py is not in paths.protected"
     assert matches("factory/gitcmd.py", protected), (
         "the protected-path matcher does not match factory/gitcmd.py")
+
+
+# ---- AC-3 (F-55 S3-3): the sites pass exactly what they pass -------------------------------
+# Written BEFORE the sites went through factory.gitcmd and green on S3-2's tree. Each fakes
+# subprocess.run at the module — one module object for the whole process — calls the site, and
+# asserts the argv and the keyword arguments that reached it, read from the tree, never from
+# memory. The hardening's import follows its ONE definition's home.
+
+
+def test_approve_default_approver_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``approve.default_approver`` hands subprocess exactly
+    what it hands it today."""
+    import subprocess
+
+    import factory.approve as approve
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "Ann\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert approve.default_approver() == "Ann"
+    assert seen == [(["git", "config", "user.name"],
+                     {"capture_output": True, "text": True, "check": True})]
+
+
+def test_status_git_out_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``status._git_out`` — the words after ``git``, and
+    the three options it names."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.status as status
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "abc\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert status._git_out(Path("/repo/x"), "rev-parse", "HEAD") == "abc"
+    assert seen == [(["git", "-C", "/repo/x", "rev-parse", "HEAD"],
+                     {"capture_output": True, "text": True, "check": True})]
+
+
+def test_status_git_commits_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``status.git_commits`` — its one log call."""
+    import subprocess
+
+    import factory.status as status
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        log = "sha\x1fsubj\x1fbody\x1f2026-01-01T00:00:00+01:00\x1e"
+        return subprocess.CompletedProcess(argv, 0, log, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(status, "_default_branch_refs", lambda repo: ["main"])
+    assert status.git_commits("/repo/x") == [
+        {"sha": "sha", "subject": "subj", "body": "body", "at": "2026-01-01T00:00:00+01:00"}]
+    assert seen == [(["git", "-C", "/repo/x", "log", "main",
+                      "--pretty=format:%H%x1f%s%x1f%b%x1f%cI%x1e", "--"],
+                     {"capture_output": True, "text": True, "check": True})]
+
+
+def test_verify_snapshot_git_passes_exactly_what_it_passes(monkeypatch, tmp_path):
+    """AC-3 (F-55 S3-3): ``verify._snapshot_git`` — its two calls, each with
+    the repo as its cwd."""
+    import subprocess
+
+    import factory.verify as verify
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        out = ["sha\n", "main\n"][len(seen) - 1]
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    (tmp_path / ".git").mkdir()
+    assert verify._snapshot_git(tmp_path) == ("sha", "main")
+    kw = {"cwd": tmp_path, "capture_output": True, "text": True, "check": False}
+    assert seen == [(["git", "rev-parse", "HEAD"], kw),
+                    (["git", "symbolic-ref", "--short", "HEAD"], kw)]
+
+
+def test_verify_restore_tree_passes_exactly_what_it_passes(monkeypatch, tmp_path):
+    """AC-3 (F-55 S3-3): ``verify._restore_tree`` — a checkout and a reset,
+    for a head on a branch and for one detached."""
+    import subprocess
+
+    import factory.verify as verify
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    kw = {"cwd": tmp_path, "capture_output": True, "check": False}
+    verify._restore_tree(tmp_path, set(), ("abc", "main"))
+    assert seen == [(["git", "checkout", "-f", "main"], kw),
+                    (["git", "reset", "--hard", "abc"], kw)]
+    seen.clear()
+    verify._restore_tree(tmp_path, set(), ("abc", None))
+    assert seen == [(["git", "checkout", "-f", "--detach", "abc"], kw),
+                    (["git", "reset", "--hard", "abc"], kw)]
+
+
+def test_verify_run_verify_check_passes_exactly_what_it_passes(monkeypatch, tmp_path):
+    """AC-3 (F-55 S3-3): ``verify.run_verify_check`` reads the clean clone's
+    head through ONE git call, captured as text and checked. A REAL world,
+    with no seam on a factory module (the reviewer, 2026-12-24 01:28): the
+    run is really created from a tmp repository under a tmp factory root
+    and really cleaned up; the settings, the ledger and the verify passes
+    are real; the runner is handed in, so no sandbox starts. The one seam
+    is ``subprocess.run``, recorded and PASSED THROUGH: every process the
+    world starts is seen, and this pin reads the one the function starts."""
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import factory.verify as verify
+    from factory.profile import load_profile
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("-c", "core.autocrlf=false", "init", "-q", "-b", "main")
+    (repo / "file.txt").write_text("one line\n", encoding="utf-8")
+    git("add", "file.txt")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one")
+    head = git("rev-parse", "HEAD")
+    profile = dict(load_profile(Path(verify.__file__).resolve().parent.parent
+                                / ".factory" / "project.yaml"))
+    profile["repo"] = {**(profile.get("repo") or {}), "path": str(repo)}
+    profile["verify"] = {"command": "true", "health_check": "true",
+                         "timeout_sec": 5, "evidence": []}
+
+    real_run = subprocess.run
+    seen: list = []
+
+    def recording_run(argv, *args, **kwargs):
+        seen.append((list(argv), kwargs))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    handed: list = []
+
+    def runner(label, command, cwd, timeout):
+        handed.append((label, command, cwd, timeout))
+        return SimpleNamespace(timed_out=False, exit_code=1, output="")
+
+    out = verify.run_verify_check(profile, factory_root=tmp_path / "factory",
+                                  runs=2, runner=runner)
+    checked = [kwargs for argv, kwargs in seen
+               if argv == ["git", "rev-parse", "HEAD"] and kwargs.get("check") is True]
+    assert len(checked) == 1, seen
+    (kwargs,) = checked
+    clean = Path(kwargs["cwd"])
+    assert kwargs == {"cwd": clean, "capture_output": True, "text": True,
+                      "check": True}
+    runs_root = tmp_path / "factory" / "runs"
+    assert clean != repo and runs_root in clean.parents, clean
+    assert out["sha"] == head, (out["sha"], head)
+    assert [label for label, _command, _cwd, _timeout in handed] == ["verify:health_check"] * 2
+    assert handed[0][2] == clean and out["runs"] == 2 and out["passed"] == 0
+    assert out["all_passed"] is False
+    assert not clean.exists(), "the real cleanup_run left the clone"
+    assert (tmp_path / "factory" / "approvals" / f"{profile['name']}.jsonl").is_file()
+
+
+def test_l1_file_on_ref_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``l1._file_on_ref`` — hardened, captured as bytes."""
+    import subprocess
+    from pathlib import Path
+
+    import factory.l1 as l1
+    from factory.gitcmd import GIT_HARDENING
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert l1._file_on_ref(Path("/repo/x"), "HEAD", "a.py") is True
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/repo/x", "cat-file", "-e", "HEAD:a.py"],
+                     {"capture_output": True})]
+
+
+def test_gitio_commit_work_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``gitio._commit_work`` — seven calls: five through
+    the gate's layer, and its own two (the staged check and the ancestor
+    check), which are this commit's."""
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import factory.pipeline.gitio as gitio
+    from factory.gitcmd import GIT_HARDENING
+
+    hardening = list(GIT_HARDENING)
+    gates_kw = {"capture_output": True, "text": True, "errors": "strict"}
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        # the second call is the staged check: 1 says "something is staged", so the commit is made
+        return subprocess.CompletedProcess(
+            argv, 1 if len(seen) == 2 else 0, "head\n" if len(seen) == 4 else "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    work = SimpleNamespace(root=Path("/work/x"))
+    root = str(work.root)
+    assert gitio._commit_work(work, "br", "base", "the message") == ("head", None)
+    assert seen == [
+        (["git", *hardening, "-C", root, "add", "-A"], gates_kw),
+        (["git", *hardening, "-C", root, "diff", "--cached", "--quiet"], {"capture_output": True}),
+        (["git", *hardening, "-C", root, *gitio._IDENTITY, "commit", "-q", "--no-verify",
+          "-m", "the message"], gates_kw),
+        (["git", *hardening, "-C", root, "rev-parse", "--verify", "HEAD^{commit}"], gates_kw),
+        (["git", *hardening, "-C", root, "merge-base", "--is-ancestor", "base", "head"],
+         {"capture_output": True}),
+        (["git", *hardening, "-C", root, "update-ref", "refs/heads/br", "head"], gates_kw),
+        (["git", *hardening, "-C", root, "checkout", "-q", "--force", "br"], gates_kw),
+    ]
+
+
+def test_gitio_fetch_sha_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``gitio._fetch_sha`` — its fetch through the remote
+    layer (the environment merged at call time), then one call of the gate's."""
+    import os
+    import subprocess
+    from pathlib import Path
+
+    import factory.pipeline.gitio as gitio
+    from factory.gitcmd import GIT_HARDENING
+    from factory.publish import GIT_NET_ENV, NET_TIMEOUT_SEC
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        out = ["", "sha\n"][len(seen) - 1]
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert gitio._fetch_sha(Path("/repo/x"), "origin", "main") == "sha"
+    remote_kw = {"capture_output": True, "text": True,
+                 "env": {**os.environ, **GIT_NET_ENV}, "timeout": NET_TIMEOUT_SEC}
+    assert seen == [(["git", *GIT_HARDENING, "-C", "/repo/x", "fetch", "--quiet", "--no-tags",
+                      "origin", "main"], remote_kw),
+                    (["git", *GIT_HARDENING, "-C", "/repo/x", "rev-parse", "--verify",
+                      "FETCH_HEAD"], {"capture_output": True, "text": True, "errors": "strict"})]
+
+
+def test_gitio_ls_remote_heads_passes_exactly_what_it_passes(monkeypatch):
+    """AC-3 (F-55 S3-3): ``gitio._ls_remote_heads`` — one call through the
+    remote layer."""
+    import os
+    import subprocess
+
+    import factory.pipeline.gitio as gitio
+    from factory.gitcmd import GIT_HARDENING
+    from factory.publish import GIT_NET_ENV, NET_TIMEOUT_SEC
+
+    seen = []
+
+    def fake_run(argv, **kwargs):
+        seen.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(argv, 0, "s1\trefs/heads/a\ns2\trefs/heads/b\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert gitio._ls_remote_heads("origin", ("a", "b")) == {"a": "s1", "b": "s2"}
+    assert seen == [(["git", *GIT_HARDENING, "ls-remote", "origin", "refs/heads/a", "refs/heads/b"],
+                     {"capture_output": True, "text": True,
+                      "env": {**os.environ, **GIT_NET_ENV}, "timeout": NET_TIMEOUT_SEC})]
