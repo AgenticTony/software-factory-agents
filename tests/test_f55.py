@@ -7014,6 +7014,74 @@ def test_gitcmd_is_protected_in_the_loaded_profile():
         "the protected-path matcher does not match factory/gitcmd.py")
 
 
+# ---- AC-3 (F-55 S3-8): the hardening's words, pinned as a literal ------------------------------
+# The hardening's four words are stated here as they are, and factory/gitcmd.py is their one
+# definition (2026-12-25).
+
+
+def test_the_git_hardening_is_exactly_its_four_words():
+    """AC-3 (F-55 S3-8): the hardening every orchestrator-side git call
+    carries is exactly these four words — hooks off, fsmonitor off — and it
+    is defined ONCE: ``factory/gitcmd.py``. Read by ast from every module
+    of the package: nothing else binds the name (a parameter, a def or a
+    class, an except/as, an attribute of a module set, a ``setattr``, an
+    import ``as``), the name is stored in one place only, and nothing
+    imports it from a module other than ``factory.gitcmd``."""
+    import ast
+
+    from factory.gitcmd import GIT_HARDENING
+
+    assert GIT_HARDENING == (
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+    name = "GIT_HARDENING"
+    stored: list = []     # every place the NAME is stored: the value is bound there
+    again: list = []      # every other way the name comes to be bound
+    sources: set = set()  # (the file, the module) of every `from … import GIT_HARDENING`
+    for path in sorted(f55.REPO.joinpath("factory").rglob("*.py")):
+        rel = path.relative_to(f55.REPO).as_posix()
+        package = rel.removesuffix(".py").split("/")[:-1]
+        tree = ast.parse(path.read_text(encoding="utf-8"), rel)
+        for node in ast.walk(tree):
+            place = (rel, getattr(node, "lineno", 0))
+            if (isinstance(node, ast.Name) and node.id == name
+                    and isinstance(node.ctx, ast.Store)):
+                stored.append(place)
+            elif isinstance(node, ast.arg) and node.arg == name:
+                again.append(place + ("a parameter",))
+            elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                    ast.ClassDef)) and node.name == name):
+                again.append(place + ("a def or a class",))
+            elif isinstance(node, ast.ExceptHandler) and node.name == name:
+                again.append(place + ("an except/as",))
+            elif (isinstance(node, (ast.Import, ast.ImportFrom))
+                    and any(alias.asname == name for alias in node.names)):
+                again.append(place + ("an import as",))
+            elif (isinstance(node, ast.ImportFrom)
+                    and any(alias.name == name for alias in node.names)):
+                base = package[:len(package) - node.level + 1] if node.level else []
+                sources.add((rel, ".".join([*base, node.module] if node.module
+                                           else base)))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign,
+                                   ast.NamedExpr)):
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target])
+                if any(isinstance(t, ast.Attribute) and t.attr == name
+                       for t in targets):
+                    again.append(place + ("an attribute of a module set",))
+            elif (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "setattr" and len(node.args) == 3
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == name):
+                again.append(place + ("a setattr",))
+    assert again == [], f"the name is bound a second time: {again}"
+    elsewhere = sorted(source for source in sources
+                       if source[1] != "factory.gitcmd")
+    assert elsewhere == [], f"the name is imported from another module: {elsewhere}"
+    assert len(stored) == 1 and stored[0][0] == "factory/gitcmd.py", (
+        f"the name's definitions: {stored}")
+
+
 # ---- AC-3 (F-55 S3-3): the sites pass exactly what they pass -------------------------------
 # Written BEFORE the sites went through factory.gitcmd and green on S3-2's tree. Each fakes
 # subprocess.run at the module — one module object for the whole process — calls the site, and
