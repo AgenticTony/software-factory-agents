@@ -8666,3 +8666,36 @@ def test_the_scope_of_a_reference_is_what_an_absence_entry_names():
         "an entry scoped outer.inner lets a nested function's reference through")
     assert f55.unbound_reference_violations(**the_nested, absent=entry("inner.outer")) == [
         nested_named, stale("inner.outer")]
+
+
+# ================================================ S4: the guard's readers are told ===============
+
+
+def test_what_the_package_s_text_names_is_carried_by_doc_violations(monkeypatch):
+    """F-55 S4: ``test_ac_7`` reads the package's own text through
+    ``doc_violations()``: what ``code_doc_violations()`` names is in its
+    list. The reader is replaced by its name in the guard's module, so that
+    the line which carries its result into the list is what this test tells
+    — dropped, the list is empty and this is red. The documents half reads
+    clean on the tree, as ``test_ac_7`` reads."""
+    named = "planted:1: a docstring names a moved name at its old home"
+    monkeypatch.setattr(f55, "code_doc_violations", lambda *args, **kwargs: [named])
+    assert f55.doc_violations() == [named]
+
+
+def test_the_moved_constants_are_read_off_the_base_and_the_tree():
+    """F-55 S4: ``moved_constants()`` reads the base by history and the tree
+    as it sits — the three readers no test had called on the real repository
+    (``assignments_at_base``, ``assignments_now``, ``moved_constants``). The
+    facts were read off the base and the tree by a tool before this test was
+    written, and its lines were written from that reading: a constant that
+    left its module has its new home alone, and eval.py and scoperequest.py
+    keep their own REASON_CAP, so neither is a key for it."""
+    moved_constants = f55.moved_constants()
+    assert moved_constants[("factory/runs.py", "GIT_HARDENING")] == ["factory/gitcmd.py"]
+    cap_homes = ["factory/pipeline/accounting.py"]
+    assert moved_constants[("factory/orchestrator.py", "REASON_CAP")] == cap_homes
+    assert ("factory/eval.py", "REASON_CAP") not in moved_constants, (
+        "factory/eval.py keeps its own REASON_CAP")
+    assert ("factory/scoperequest.py", "REASON_CAP") not in moved_constants, (
+        "factory/scoperequest.py keeps its own REASON_CAP")

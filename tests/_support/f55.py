@@ -3976,6 +3976,9 @@ SOURCE_READERS: dict = {
     "tests/test_f55.py::test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_"
     "is_a_violation":
         Reader(),
+    # F-55 S4: the moved-constants pin names a split module's file as an EXPECTED home, read off
+    # the tree by a tool: it reads no module's code (the form of test_ac_4's entry).
+    "tests/test_f55.py::test_the_moved_constants_are_read_off_the_base_and_the_tree": Reader(),
 }
 
 #: The recorded mutants (``id -> Mutant``): one per reader whose code has
