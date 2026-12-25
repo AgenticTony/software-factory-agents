@@ -1380,7 +1380,7 @@ def run_l2_review(
     into a union, and — when the union carries findings — the F-96
     per-finding verifier fan-out: one fresh verifier session per finding
     (a ``blocking`` or ``major`` two), run through the SAME
-    :func:`factory.orchestrator.run_verifier_fanout` the queue's own
+    :func:`factory.pipeline.reviewrun.run_verifier_fanout` the queue's own
     reviews use, so the prompts and the vote fold cannot drift (F-48
     parity, one layer down). The verdict is settled through the
     SAME shared post-review chain production renders (F-48, M-3:

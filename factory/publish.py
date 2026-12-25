@@ -22,7 +22,7 @@ the orchestrator's credentials, so both are fenced in code:
 * :func:`gh_pr_create` opens the PR. The factory never merges: merging is
   the owner's act (TASK-CONTRACT §3, v0 everything is ``merge: human``).
 
-Every git call uses :data:`factory.runs.GIT_HARDENING` (no hooks, no
+Every git call uses :data:`factory.gitcmd.GIT_HARDENING` (no hooks, no
 fsmonitor): the run's clone was written by an agent.
 """
 

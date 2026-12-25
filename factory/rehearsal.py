@@ -575,8 +575,8 @@ def run_rehearsal(
     # rc 0 = the remote's advanced main is in the PR head; anything
     # else (rc 1 = not an ancestor, or a git error, with stderr
     # surfaced in the message) means the run built on a stale or
-    # unknown base: not ready, by construction. GIT_HARDENING matches
-    # factory.gates.git; raw subprocess only because the rc IS the answer
+    # unknown base: not ready, by construction. gitcmd.run with the
+    # hardening, not factory.gates.git, only because the rc IS the answer
     # here and gates.git raises on any non-zero exit.
     proc = gitcmd.run(
         ["-C", str(fixture.remote), "merge-base", "--is-ancestor",

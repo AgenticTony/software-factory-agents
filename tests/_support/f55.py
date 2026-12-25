@@ -57,6 +57,7 @@ import fcntl
 import fnmatch
 import functools
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -66,6 +67,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3044,6 +3046,186 @@ def _moved_of(repo: Path, base: str, split: tuple) -> dict:
     return homes
 
 
+# The package's own text the docs guard reads (F-55 S4): its modules, and the tests' support modules
+CODE_DOCS = (FACTORY, "tests/_support")
+
+
+def _bound_names(target: ast.expr) -> set[str]:
+    """The plain names one assignment target binds: the name itself; inside a
+    tuple or a list target, the names it holds, a starred one among them, at
+    any depth; a dotted path, a subscript or an attribute binds none."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, ast.Starred):
+        return _bound_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return set().union(*(_bound_names(item) for item in target.elts)) if target.elts else set()
+    return set()
+
+
+def _module_level_assignments(tree: ast.Module) -> set[str]:
+    """The names a module's own top-level statements bind by an assignment
+    (``NAME = …``, annotated or not): every plain name among the targets, a
+    tuple's names among them at any depth. A dotted path binds no name of the
+    module's, and an annotated name with no value binds nothing (F-55 S4: a
+    tuple target was no name in the first form; its own test read so)."""
+    bound: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            bound |= set().union(*(_bound_names(target) for target in node.targets))
+        elif (isinstance(node, ast.AnnAssign) and node.value is not None
+              and isinstance(node.target, ast.Name)):
+            bound.add(node.target.id)
+    return bound
+
+
+def assignments_at_base(repo: Path | None = None, base: str | None = None) -> dict:
+    """``module path -> {the names its own top-level assignments bind}`` for
+    every factory module at the base, read from history."""
+    out = {}
+    for path in _base_paths(repo, base):
+        if path.startswith(FACTORY + "/") and path.endswith(".py"):
+            source = base_source(path, repo, base)
+            out[path] = _module_level_assignments(ast.parse(source))
+    return out
+
+
+def assignments_now(repo: Path | None = None) -> dict:
+    """The same for every factory module as it sits."""
+    out = {}
+    repo = REPO if repo is None else repo
+    for path in sorted((repo / FACTORY).rglob("*.py")):
+        key = path.relative_to(repo).as_posix()
+        out[key] = _module_level_assignments(_file_tree(path))
+    return out
+
+
+def _moved_constants_of(at_base: dict, now: dict) -> dict:
+    """``(the module a name was bound in at the base, the name) -> its NEW
+    homes`` for every name that LEFT its base home: bound there at the base,
+    bound there no longer, bound by a module now that did not bind it at the
+    base — those are the new homes. A module that bound a name of its own at
+    the base is no new home of it (``REASON_CAP``: the orchestrator's went to
+    ``factory/pipeline/accounting.py``; ``eval.py`` and ``scoperequest.py``
+    keep their own). A name still bound at its base home is not moved,
+    wherever else it is bound (F-55 S4: the forced failure the reviewer
+    ordered on 2026-12-25)."""
+    out = {}
+    for path, names in sorted(at_base.items()):
+        for name in sorted(names):
+            if name in now.get(path, set()):
+                continue
+            homes = sorted(module for module, bound in now.items()
+                           if name in bound and name not in at_base.get(module, set()))
+            if homes:
+                out[(path, name)] = homes
+    return out
+
+
+def moved_constants() -> dict:
+    """The MOVED constants with their NEW homes, read off the base and the
+    tree the way :func:`moved` reads functions — never kept by hand, and not
+    limited to the split modules: ``factory/gitcmd.py`` is outside them. A
+    name bound to a callable by an assignment counts (F-55 S4, the reviewer:
+    a doc naming it at its old module is stale). Read at call time, never
+    cached: a test plants the tree (the lesson of :func:`reader_moved`)."""
+    return _moved_constants_of(assignments_at_base(), assignments_now())
+
+
+def _module_dotted(path: str) -> str:
+    """A module path as a dotted reference reads it: ``factory/runs.py`` is
+    ``factory.runs``."""
+    return path.removesuffix(".py").replace("/", ".")
+
+
+def _is_docstring(statement: ast.stmt) -> bool:
+    """Whether a statement is a string constant: as the FIRST statement of a
+    module, a class or a function, it is that body's docstring."""
+    value = statement.value if isinstance(statement, ast.Expr) else None
+    return isinstance(value, ast.Constant) and isinstance(value.value, str)
+
+
+def _docstrings(tree: ast.AST) -> list:
+    """``(the first line, the text)`` of every docstring of a tree: a string
+    that is the first statement of a module, a class or a function."""
+    bodies = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, bodies) and node.body and _is_docstring(node.body[0]):
+            first = node.body[0]
+            assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+            out.append((first.lineno, first.value.value))
+    return out
+
+
+def _comments(raw: bytes) -> list:
+    """``(the line, the text)`` of every comment of a file, by tokenize."""
+    tokens = tokenize.tokenize(io.BytesIO(raw).readline)
+    return [(t.start[0], t.string) for t in tokens if t.type == tokenize.COMMENT]
+
+
+def _old_home(old: str, names: Iterable) -> "re.Pattern[str] | None":
+    """The pattern of a dotted reference ``<old>.<name>`` to one of ``names``,
+    the name ending where an identifier ends; None when there is no name."""
+    words = sorted(re.escape(name) for name in names)
+    if not words:
+        return None
+    return re.compile(re.escape(old) + r"\.(" + "|".join(words) + r")(?![A-Za-z0-9_])")
+
+
+def _old_homes_in(path: Path, where: str, reads: list) -> list:
+    """``(the file, the line, the text)`` of every old home that ONE file's
+    docstrings and comments name; a file that is no Python is named so."""
+    raw = path.read_bytes()
+    try:
+        docstrings = _docstrings(ast.parse(raw))
+        lines = [(first + offset, line) for first, text in docstrings
+                 for offset, line in enumerate(text.splitlines())]
+        places = [(line, text, "docstring") for line, text in lines]
+        places += [(line, text, "comment") for line, text in _comments(raw)]
+    except (SyntaxError, tokenize.TokenError) as error:
+        return [(where, 0, f"not read as Python: {error}")]
+    found = []
+    for line, text, kind in places:
+        for module, pattern, names in reads:
+            for hit in (pattern.finditer(text) if pattern else ()):
+                name = hit.group(1)
+                home = names[name] if isinstance(names[name], str) else " and ".join(names[name])
+                found.append((where, line, f"a {kind} names `{module}.{name}` at its old home; "
+                                           f"its home is {home}"))
+    return found
+
+
+def code_doc_violations(repo: Path | None = None, functions: dict | None = None,
+                        constants: dict | None = None) -> list:
+    """Where the package's own text names a moved name at its OLD home: a
+    dotted reference ``factory.orchestrator.<a moved function>`` (every moved
+    function lived in the orchestrator) or
+    ``factory.<the module a moved constant was bound in at the base>.<the
+    constant>``, in a docstring (by ast) or a comment (by tokenize) of a
+    Python file under ``factory/`` or ``tests/_support/``. The new home and
+    a bare name are no violation, and neither is a module that bound a name
+    of its own at the base. (AC-7, F-55 S4: the reviewer's ruling of
+    2026-12-25 — by tokenize or ast, never grep.) ``repo``, ``functions`` and
+    ``constants`` are what a test plants."""
+    repo = REPO if repo is None else repo
+    functions = moved() if functions is None else functions
+    constants = moved_constants() if constants is None else constants
+    by_module: dict = {}
+    for (path, name), homes in constants.items():
+        by_module.setdefault(_module_dotted(path), {})[name] = homes
+    old = _module_dotted(ORCHESTRATOR)
+    reads = [(old, _old_home(old, functions), functions)]
+    reads += [(module, _old_home(module, names), names)
+              for module, names in sorted(by_module.items())]
+    found: list = []
+    for root in CODE_DOCS:
+        files = (p for p in (repo / root).rglob("*.py") if "__pycache__" not in p.parts)
+        for path in sorted(files):
+            found += _old_homes_in(path, path.relative_to(repo).as_posix(), reads)
+    return [f"{where}:{line}: {text}" for where, line, text in sorted(found)]
+
+
 def reader_moved() -> dict:
     """Not cached: ``moved()`` is read at call time, as the registry always
     has — a test plants that name (F-55 S2c-3, the sixth failure of the
@@ -3198,7 +3380,8 @@ def doc_violations() -> list:
     """Where a current document names a moved function without naming its
     new home (the same line must carry the module path). Of BUILD-ORDER.md
     only its open sections are current (:func:`_open_line_numbers`); the
-    other documents whole."""
+    other documents whole. The package's own text too:
+    :func:`code_doc_violations` (F-55 S4)."""
     problems = []
     ledger = (REPO / ".factory" / "BOOTSTRAP.md").read_text(encoding="utf-8")
     for doc in CURRENT_DOCS:
@@ -3213,6 +3396,7 @@ def doc_violations() -> list:
                         and home not in line:
                     problems.append(f"{doc}:{number}: names `{name}` but not its "
                                     f"home {home}")
+    problems += code_doc_violations()
     return problems
 
 
@@ -3785,6 +3969,13 @@ SOURCE_READERS: dict = {
                about=("_recover_accept_leased", "_rerun_review_seat", "_review_final",
                       "_review_round", "recover_accept_round", "run_once", "run_verifier_fanout"),
                mutants=("f133-an-env-passing-call-under-the-pipeline",)),
+    # F-55 S4: the docs guard's own tests name the split's modules as SAMPLES — dotted strings
+    # planted into texts the guard judges; they read no module's code (the form of test_ac_4's
+    # entry).
+    "tests/test_f55.py::test_a_constant_still_bound_at_its_base_home_is_not_moved": Reader(),
+    "tests/test_f55.py::test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_"
+    "is_a_violation":
+        Reader(),
 }
 
 #: The recorded mutants (``id -> Mutant``): one per reader whose code has
@@ -4778,6 +4969,14 @@ ASSERTED_ABSENT: tuple[tuple[str, str, str, str, str], ...] = (
      "F-12: `contract` no longer holds a private `_read`; `read_file` is the one name"),
     ("tests/test_f26.py", "test_review31_run_ids_come_from_the_public_api", "factory.runs",
      "_new_run_id", "F-26: `runs` no longer holds `_new_run_id`; `new_run_id` is the one name"),
+    ("tests/test_f55.py",
+     "test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_is_a_violation",
+     "factory.orchestrator", "run_verifier_fanout",
+     "F-55 S4: a sample of a moved name at its old home — the docs guard's own fixture"),
+    ("tests/test_f55.py",
+     "test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_is_a_violation",
+     "factory.orchestrator", "REASON_CAP",
+     "F-55 S4: a sample of a moved name at its old home — the docs guard's own fixture"),
 )
 
 # `factory.<module>.<name>` at the least: a string of two parts is a module's own path

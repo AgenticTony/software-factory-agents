@@ -8455,3 +8455,214 @@ def test_a_name_set_on_a_module_by_plain_assignment_is_a_seam():
     assert family == [(7, "factory.orchestrator"), (8, "factory.pipeline.gaterun"),
                       (9, "factory.pipeline.acceptrecovery")], of(mixed)
     assert of(mixed, f55.DEAD) == [], of(mixed, f55.DEAD)
+
+
+
+# ================================================ S4: the docs guard reads the package ============
+
+
+def test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_is_a_violation(tmp_path):
+    """F-55 S4, AC-7 (the reviewer, 2026-12-25 09:36): the docs guard also
+    reads the package's own text — docstrings by ast, comments by tokenize —
+    and a dotted reference ``factory.<old>.<name>`` to a moved name is a
+    violation. Each kind and each half, named by its file and its line; the
+    new home, a bare name, a longer name and a string that is no docstring
+    are no violation; a file outside the two roots is not read; a module
+    that bound a name of its own at the base is no old home (the reviewer,
+    10:02: ``factory.eval.REASON_CAP`` is no violation,
+    ``factory.orchestrator.REASON_CAP`` is one)."""
+    old_fn = "factory.orchestrator.run_verifier_fanout"
+    new_fn = "factory.pipeline.reviewrun.run_verifier_fanout"
+    functions = {"run_verifier_fanout": "factory/pipeline/reviewrun.py"}
+    constants = {("factory/runs.py", "GIT_HARDENING"): ["factory/gitcmd.py"]}
+    (tmp_path / "factory").mkdir()
+    (tmp_path / "tests" / "_support").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir()
+    a = tmp_path / "factory" / "a.py"
+    a.write_text(
+        f'"""The queue\'s own reviews run {old_fn}."""\n'
+        "# the hardening was factory.runs.GIT_HARDENING\n"
+        "VALUE = 1\n"
+        "\n"
+        "\n"
+        "class Holder:\n"
+        '    """A class docstring naming factory.runs.GIT_HARDENING."""\n'
+        "\n"
+        "    def one(self):\n"
+        f'        """A function docstring naming {old_fn}."""\n'
+        "        return None\n"
+        "\n"
+        "    def two(self):\n"
+        f'        """The new home, {new_fn}, and the bare name run_verifier_fanout."""\n'
+        f'        return "{old_fn}"  # a string that is no docstring\n', encoding="utf-8")
+    (tmp_path / "factory" / "b.py").write_text(
+        "# a longer name is another name: factory.orchestrator.run_verifier_fanout_x\n"
+        "# the constant under its new home: factory.gitcmd.GIT_HARDENING\n", encoding="utf-8")
+    support = tmp_path / "tests" / "_support" / "c.py"
+    support.write_text(f'"""Tests name {old_fn} too."""\n', encoding="utf-8")
+    (tmp_path / "scripts" / "d.py").write_text(
+        f'"""{old_fn}: outside the two roots."""\n', encoding="utf-8")
+    tail = "` at its old home; its home is "
+    named_fn = f"`{old_fn}{tail}factory/pipeline/reviewrun.py"
+    named_const = "`factory.runs.GIT_HARDENING" + tail + "factory/gitcmd.py"
+    assert f55.code_doc_violations(repo=tmp_path, functions=functions, constants=constants) == [
+        "factory/a.py:1: a docstring names " + named_fn,
+        "factory/a.py:2: a comment names " + named_const,
+        "factory/a.py:7: a docstring names " + named_const,
+        "factory/a.py:10: a docstring names " + named_fn,
+        "tests/_support/c.py:1: a docstring names " + named_fn,
+    ]
+    # the pair: with the old homes gone from the files that named them, nothing is named
+    a.write_text(
+        f'"""The queue\'s own reviews run {new_fn}."""\n'
+        "# the hardening is factory.gitcmd.GIT_HARDENING\n"
+        "VALUE = 1\n", encoding="utf-8")
+    support.write_text(f'"""Tests name {new_fn} too."""\n', encoding="utf-8")
+    assert f55.code_doc_violations(repo=tmp_path, functions=functions, constants=constants) == []
+    # a module that bound a name of its own at the base is no old home; the module the name left is
+    old_cap, new_cap = "factory.orchestrator.REASON_CAP", "factory/pipeline/accounting.py"
+    own = tmp_path / "factory" / "own.py"
+    own.write_text('"""factory.eval.REASON_CAP and factory.scoperequest.REASON_CAP are their\n'
+                   "own modules' constants.\n"
+                   '"""\n'
+                   "\n"
+                   "def g():\n"
+                   f'    """But {old_cap} is the home it left."""\n', encoding="utf-8")
+    caps = {("factory/orchestrator.py", "REASON_CAP"): [new_cap]}
+    assert f55.code_doc_violations(repo=tmp_path, functions={}, constants=caps) == [
+        f"factory/own.py:6: a docstring names `{old_cap}` at its old home; its home is {new_cap}"]
+    own.unlink()
+    # a file that is no Python is named, never skipped: the guard read it and could not
+    (tmp_path / "factory" / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    named = f55.code_doc_violations(repo=tmp_path, functions=functions, constants=constants)
+    assert len(named) == 1, named
+    assert named[0].startswith("factory/broken.py:0: not read as Python: "), named
+
+
+def test_a_constant_still_bound_at_its_base_home_is_not_moved():
+    """F-55 S4 (the reviewer, 2026-12-25 09:44 and 10:02): a constant is moved
+    when it LEFT its base home — bound there no longer — and its homes are
+    the NEW ones only, the modules that did not bind it at the base. One
+    planted at a new module while still bound at its base home is not moved
+    and is not listed; one that left is listed with its new homes; a name
+    bound in two modules at the base that left one of them is listed for
+    that one and not for the other; a name that left and is bound nowhere
+    new is gone, not moved."""
+    at_base = {"factory/runs.py": {"GIT_HARDENING", "RUN_ID_RE", "STAYS"},
+               "factory/orchestrator.py": {"_IDENTITY", "RUN_ID_RE", "REASON_CAP"},
+               "factory/eval.py": {"REASON_CAP"}, "factory/scoperequest.py": {"REASON_CAP"}}
+    planted = {"factory/runs.py": {"GIT_HARDENING", "RUN_ID_RE", "STAYS"},
+               "factory/gitcmd.py": {"GIT_HARDENING"},
+               "factory/orchestrator.py": {"_IDENTITY", "RUN_ID_RE", "REASON_CAP"},
+               "factory/eval.py": {"REASON_CAP"}, "factory/scoperequest.py": {"REASON_CAP"}}
+    assert f55._moved_constants_of(at_base, planted) == {}
+    left = {"factory/runs.py": {"STAYS"},
+            "factory/gitcmd.py": {"GIT_HARDENING"},
+            "factory/pipeline/sweep.py": {"_IDENTITY"},
+            "factory/pipeline/acceptrecovery.py": {"RUN_ID_RE"},
+            "factory/pipeline/accounting.py": {"REASON_CAP"},
+            "factory/eval.py": {"REASON_CAP"}, "factory/scoperequest.py": {"REASON_CAP"}}
+    assert f55._moved_constants_of(at_base, left) == {
+        ("factory/orchestrator.py", "REASON_CAP"): ["factory/pipeline/accounting.py"],
+        ("factory/orchestrator.py", "RUN_ID_RE"): ["factory/pipeline/acceptrecovery.py"],
+        ("factory/orchestrator.py", "_IDENTITY"): ["factory/pipeline/sweep.py"],
+        ("factory/runs.py", "GIT_HARDENING"): ["factory/gitcmd.py"],
+        ("factory/runs.py", "RUN_ID_RE"): ["factory/pipeline/acceptrecovery.py"],
+    }
+    assert f55._moved_constants_of({"factory/runs.py": {"GONE"}}, {"factory/runs.py": set()}) == {}
+    # gone into another module's own name only: no new home, so no move
+    only_own = {"factory/orchestrator.py": set(), "factory/eval.py": {"REASON_CAP"}}
+    kept = f55._moved_constants_of(at_base, only_own)
+    assert ("factory/orchestrator.py", "REASON_CAP") not in kept
+
+
+def test_module_level_assignments_are_read_by_ast():
+    """F-55 S4: what counts as a constant's binding — a plain assignment, the
+    plain names of a tuple target at any depth, a starred name among them, an
+    annotated name with a value, a name bound to a callable (the reviewer,
+    10:02: ``ci_clock`` and ``ci_sleep`` count); not an annotated name
+    without one, an import, a function, a class, a name bound inside a
+    function or a class, a dotted path or a subscript."""
+    import ast
+
+    tree = ast.parse("import os\n"
+                     "PLAIN = 1\n"
+                     "TUPLE_A, TUPLE_B = 2, 3\n"
+                     "NESTED_A, (NESTED_B, *REST) = 1, (2, 3, 4)\n"
+                     "ANNOTATED: int = 4\n"
+                     "NOTHING: int\n"
+                     "BOUND_CALLABLE = time.monotonic\n"
+                     "obj.ATTR = 7\n"
+                     "holder[0] = 8\n"
+                     "def function():\n    INNER = 5\n"
+                     "class Klass:\n    MEMBER = 6\n")
+    assert f55._module_level_assignments(tree) == {
+        "PLAIN", "TUPLE_A", "TUPLE_B", "NESTED_A", "NESTED_B", "REST",
+        "ANNOTATED", "BOUND_CALLABLE"}
+
+
+def test_the_package_s_own_text_names_no_moved_name_at_its_old_home():
+    """F-55 S4, AC-7: on the tree as it stands, no docstring and no comment
+    under ``factory/`` or ``tests/_support/`` names a moved name at its old
+    home. Red on the text before the sweep — a function's home, a constant's
+    in a docstring and a constant's in a comment — and green after it."""
+    assert not f55.code_doc_violations(), "\n".join(f55.code_doc_violations())
+
+
+# ================================================ S4: the scope of a reference is pinned ==========
+
+
+def test_the_scope_of_a_reference_is_what_an_absence_entry_names():
+    """F-55 S3-7 (the list's item 1), the scope's own form: a reference's
+    scope is ``<module>`` at a file's top level, and elsewhere the names of
+    the functions enclosing it, outermost first, joined by ``.`` — the scope
+    an absence entry names. So an entry scoped ``<module>`` lets a top-level
+    reference through and an entry of another scope does not, and a
+    reference in a nested function is let through by ``outer.inner``, not by
+    ``inner.outer``. The scope is read through the guard's own tuples too,
+    so that a wrong one is named as the scope it got. (Pinned in S4: at
+    S3-8's head no test told the scope's fallback — a plant renaming it
+    survived the battery.)"""
+    module, reader = "factory.sample_planted", "tests/test_planted_scope.py"
+    bound = {module: "VALUE = 1\n"}
+    top = f"import {module} as sample\nassert not hasattr(sample, \"build_pr_body\")\n"
+    nested = (f"import {module} as sample\n\n\ndef outer():\n    def inner():\n"
+              "        assert not hasattr(sample, \"build_pr_body\")\n")
+
+    def scopes(text: str) -> list:
+        """(line, scope) of every reference the guard finds in the planted file."""
+        world = f55._World(planted_tests={reader: text}, planted_modules=bound)
+        return [(line, scope) for line, scope, *_ in f55._unbound_in(world, reader)]
+
+    def entry(scope: str) -> tuple:
+        return ((reader, scope, module, "build_pr_body", "a proof: asked for on purpose"),)
+
+    def stale(scope: str) -> str:
+        return (f"{reader}: {scope}: an absence entry that matches no reference — "
+                "a proof: asked for on purpose")
+
+    # the scope AS THE GUARD READS IT: "<module>" at a file's top level; the enclosing
+    # functions outermost first, joined by "."
+    got = scopes(top)
+    assert got == [(2, "<module>")], (
+        f"a reference at a file's top level is scoped {got!r}, not [(2, '<module>')]")
+    got = scopes(nested)
+    assert got == [(6, "outer.inner")], (
+        f"a reference in a nested function is scoped {got!r}, not [(6, 'outer.inner')]")
+    # and what that keys: an absence entry lets a reference through only in its scope
+    the_read = {"planted_tests": {reader: top}, "planted_modules": bound, "keys": (reader,)}
+    named = (f"{reader}:2: hasattr of `build_pr_body` on `{module}`: "
+             "the module binds no such name")
+    assert f55.unbound_reference_violations(**the_read) == [named]
+    let_through = f55.unbound_reference_violations(**the_read, absent=entry("<module>"))
+    assert let_through == [], "an entry scoped <module> lets a top-level reference through"
+    assert f55.unbound_reference_violations(**the_read, absent=entry("test_planted")) == [
+        named, stale("test_planted")]
+    the_nested = {**the_read, "planted_tests": {reader: nested}}
+    nested_named = (f"{reader}:6: hasattr of `build_pr_body` on `{module}`: "
+                    "the module binds no such name")
+    let_through = f55.unbound_reference_violations(**the_nested, absent=entry("outer.inner"))
+    assert let_through == [], (
+        "an entry scoped outer.inner lets a nested function's reference through")
+    assert f55.unbound_reference_violations(**the_nested, absent=entry("inner.outer")) == [
+        nested_named, stale("inner.outer")]
