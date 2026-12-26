@@ -8305,4 +8305,4 @@ left unhardened by design in F-55 are listed for the hardening WO. The known res
 `mutant_violations` — as the list in S4's paragraph says. (2) The row-time measure of the battery driver (above) is on the tooling list, outside the
 repository. The known limit of `_module_level_assignments` and the partial-clone residual stand as the paragraph before this section says.
 
-**Status to set at reconcile:** `in_review` (AC-1, AC-2, AC-3, AC-4, AC-5, AC-6 and AC-7 proven by tests/test_f55.py).
+**Status to set at reconcile:** `done` (AC-1, AC-2, AC-3, AC-4, AC-5, AC-6 and AC-7 proven by tests/test_f55.py).

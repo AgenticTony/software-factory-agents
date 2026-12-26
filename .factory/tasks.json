@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-11T07:47:34Z",
+  "updated_at": "2026-12-26T08:13:25Z",
   "tasks": [
     {
       "id": "F-00",
@@ -4570,7 +4570,7 @@
       "source": "BUILD-ORDER.md#f-55--module-hygiene-and-the-orchestrator-split",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-54",
         "F-127",
@@ -4672,7 +4672,7 @@
         {
           "id": "S1",
           "text": "Guards first: seam integrity, fence coverage and the golden runs (AC-4), green on the unsplit code.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-4"
           ]
@@ -4680,7 +4680,7 @@
         {
           "id": "S2a",
           "text": "Move the F-54 gate-layer registry and the stored-report helpers (`GATE_LAYERS`, `gate_layer_names`, `_store`, `_judged_tree`, …), the accept recovery (`recover_accept_round`, `_recover_accept_leased`) and the spend, quota and attempt-record bookkeeping (`is_quota`, `attempt_record`, `_record_publish_followup`, …) into `factory/pipeline/`, every reference following.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-6",
             "AC-7"
@@ -4689,7 +4689,7 @@
         {
           "id": "S2b",
           "text": "Move the seat-prompt and diff-window builders (`review_prompt`, `review_diff`, `review_files`, the repair and arbiter prompts, …) and the gate sandbox and clone operations (`gate_settings`, `sandboxed_runner`, `reclaim_runs`, `_ready_clone`, …) into `factory/pipeline/`, every reference following.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-6",
             "AC-7"
@@ -4698,7 +4698,7 @@
         {
           "id": "S2c",
           "text": "Move the L2 review and verifier execution (`run_verifier_fanout`, `_collect_verdicts`, `_review_round`, `_review_final`, …) into `factory/pipeline/`, every reference following.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-6",
             "AC-7"
@@ -4707,7 +4707,7 @@
         {
           "id": "S2d",
           "text": "Move the pre-pick PR sweep and base revalidation (`_sweep_stale_prs`, `revalidate_pr_base`, `revalidate_stale_pr`, …) and enough of the publish and keep-work helpers to meet every cap; F-53's ceiling allowlist ends with `run_once` alone, at 331 lines.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-5",
             "AC-6",
@@ -4717,7 +4717,7 @@
         {
           "id": "S3",
           "text": "The original hygiene items (AC-1, AC-2, AC-3) on the split code.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-1",
             "AC-2",
@@ -4727,7 +4727,7 @@
         {
           "id": "S4",
           "text": "Retire the move's scaffolding (AC-4(d)) on the verified S3 head, before the push: the guards that compare with the F-55 base leave `tests/` and `paths.protected`, and the lasting guards stay.",
-          "status": "todo",
+          "status": "merged",
           "acceptance_ids": [
             "AC-4"
           ]
@@ -4737,7 +4737,10 @@
         "Any behaviour change: a new feature, or a changed refusal, message, record or output format",
         "factory/data/** (prompts and schemas)",
         "Historical records: closed BOOTSTRAP entries, CODE-REVIEW-*.md, corpus/**"
-      ]
+      ],
+      "acceptance_hash": "dd4bd2f5cd783ad5f1e34e814514f17dd1ddb781978b366c3b14bb95c51d9562",
+      "approved_at": "2026-12-26T08:13:25Z",
+      "approved_by": "Anthony"
     },
     {
       "id": "F-56",
