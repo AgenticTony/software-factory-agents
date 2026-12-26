@@ -55,8 +55,7 @@ from factory.contract import (
     validate_against_schema,
 )
 from factory.progress import ProgressLog, ProgressLogError
-from factory.runs import FACTORY_ROOT_DEFAULT, project_component
-from factory.state import now_iso
+from factory.runs import FACTORY_ROOT_DEFAULT, now_iso, project_component
 
 # The security-relevant profile content AC-2 covers: group name -> the
 # key path it is read from. A missing key hashes as null, so REMOVING a

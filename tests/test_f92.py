@@ -49,7 +49,7 @@ import factory.state as state_mod
 from factory.approve import ApprovalError, approve_task, recover_task
 from factory.cli import build_parser, main
 from factory.contract import ContractError
-from factory.orchestrator import ESCALATION_PR_LABEL
+from factory.pipeline.prpublish import ESCALATION_PR_LABEL
 from factory.progress import ProgressLog
 from factory.publish import PublishError, PullRequest, gh_pr_create
 from factory.session import SessionRecord
@@ -563,7 +563,8 @@ def test_ac_3(tmp_path: Path):
     # …and the crash window that marker could poison: a fresh run's PASS
     # attempt saved, its links not — the completion links the new PR and
     # clears the stale escalation marker, so the sweep owns the new PR.
-    from factory.orchestrator import _finish_unrecorded_publish
+    from factory.orchestrator import RunResult
+    from factory.pipeline.prpublish import _finish_unrecorded_publish
 
     new_pr = "https://github.com/fixture/fixture/pull/10"
     task = _task(status="in_progress")  # begin_run moved it (run_once)
@@ -572,7 +573,7 @@ def test_ac_3(tmp_path: Path):
                          "outcome": "pass", "pr": new_pr}]
     del task["attempts"][0]["escalation"]
     queue = _queue_with(tmp_path / "crash-window", task)
-    result = _finish_unrecorded_publish(queue, "T-1", None)
+    result = _finish_unrecorded_publish(queue, "T-1", None, result_class=RunResult)
     assert result is not None and result.outcome == "pr_opened"
     links = TaskQueue(queue.path).get("T-1")["links"]
     assert links == {"pr": new_pr}, links

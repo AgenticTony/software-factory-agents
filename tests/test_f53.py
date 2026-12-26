@@ -21,15 +21,15 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ORCH = REPO / "factory" / "orchestrator.py"
 
-#: The six pre-existing over-150 functions at 049a3aa, with that day's
-#: measured length as their ceiling (BUILD-ORDER §F-53, amended).
+#: The pre-existing over-150 functions at 049a3aa, with that day's
+#: measured length as their ceiling (BUILD-ORDER §F-53, amended). Six that
+#: day; two leave as F-55 moves their functions under the cap (`_run_task`
+#: when it became the driver, `run_verifier_fanout` when F-55 split it); one leaves
+#: with its move out of the file (F-55 S2d: `_recover_accept_leased`), and two more
+#: with theirs (F-55 S2d-1: `_sweep_stale_prs` and `revalidate_pr_base` are
+#: factory/pipeline/sweep.py's, under the cap since their split).
 _CEILINGS = {
-    "_sweep_stale_prs": 346,
     "run_once": 331,
-    "_recover_accept_leased": 311,
-    "run_verifier_fanout": 204,
-    "_record_publish_followup": 170,
-    "revalidate_pr_base": 164,
 }
 
 #: The five phases the driver runs over (F-54 builds its validator

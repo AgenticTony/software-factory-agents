@@ -29,7 +29,7 @@ import pytest
 import yaml
 from _support.f63 import ledger_approve
 
-from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_profile
+from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.mergeorder import (
     CIState,
     MergeOrderError,
@@ -39,6 +39,7 @@ from factory.mergeorder import (
     gh_branch_protection,
 )
 from factory.orchestrator import run_loop, run_once
+from factory.profile import load_profile
 from factory.progress import ProgressLog
 from factory.publish import PullRequest
 from factory.runs import RunError
@@ -627,7 +628,7 @@ def test_review6_merge_failure_classification(tmp_path: Path):
     git text is deterministic. A conflicted repo lists its paths; a clean
     tree lists none (an infrastructure failure would leave none either,
     and raises RunError instead of stale_base)."""
-    from factory.orchestrator import _conflict_paths
+    from factory.pipeline.sweep import _conflict_paths
 
     repo = tmp_path / "conflicted"
     repo.mkdir()
@@ -854,6 +855,12 @@ def test_review16_a_cache_hit_needs_no_clone(tmp_path: Path, monkeypatch):
         return real_create_run(project, source, **kwargs)
 
     monkeypatch.setattr(orch, "create_run", counting)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", counting)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", counting)
+
     result = env.run(Seats())  # unchanged main: the cache must decide
 
     assert result.outcome == "concurrency_wait"
@@ -1034,6 +1041,12 @@ def test_review23_an_up_to_date_pr_is_cached_too(tmp_path: Path, monkeypatch):
         return real_create_run(project, source, **kwargs)
 
     monkeypatch.setattr(orch, "create_run", counting)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", counting)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", counting)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", counting)
+
     assert env.run(Seats()).outcome == "idle"  # unchanged heads
     assert made == []  # ls-remote answered; no clone, no fetch
 
@@ -1265,9 +1278,13 @@ def test_review31_run_ids_come_from_the_public_api():
     assert not hasattr(runs, "_new_run_id")
     assert re.match(r"^\d{8}T\d{6}Z-[0-9a-f]{6}$", runs.new_run_id())
     assert "no run dir" in runs.new_run_id.__doc__
-    src = inspect.getsource(__import__("factory.orchestrator",
-                                       fromlist=["orchestrator"]))
-    assert "_new_run_id" not in src
+    sources = [inspect.getsource(__import__("factory.orchestrator",
+                                            fromlist=["orchestrator"]))]
+    # F-55: the rest of the split too, under the package the orchestrator's
+    # moved code lives in — the property is the split's, not one file's.
+    sources += [path.read_text(encoding="utf-8")
+                for path in sorted((REPO_ROOT / "factory/pipeline").glob("*.py"))]
+    assert not any("_new_run_id" in text for text in sources), sources
 
 
 def test_review32_the_documented_remedies_are_the_sweeps():
@@ -2244,7 +2261,7 @@ def test_no_deploy_target_matches_only_the_none_form(mechanism, expected):
     followed by optional whitespace and an opening paren — anything else
     (``nonexistent-host``, ``nonetheless (vercel)``) is a deploy target,
     so a merged task there must keep waiting for F-14, never close."""
-    from factory.orchestrator import _no_deploy_target
+    from factory.pipeline.sweep import _no_deploy_target
 
     assert _no_deploy_target({
         "deploy": {"mechanism": mechanism},

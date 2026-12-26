@@ -14,8 +14,8 @@ accepting ``commands.test_ref``.
 import subprocess
 from pathlib import Path
 
-from factory.gates import ref_path
-from factory.l1 import contract_test_refs, run_l1
+from factory.gates import contract_test_refs, ref_path
+from factory.l1 import run_l1
 
 PROFILE = {"name": "fixture", "commands": {}}
 
@@ -516,7 +516,7 @@ def test_ref_path_strips_the_file_half():
 
 
 def test_schema_accepts_test_ref(tmp_path):
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     profile = tmp_path / "profile.yaml"
     profile.write_text(

@@ -56,7 +56,7 @@ from _support.f127 import (
     answers as record_answers,
 )
 
-from factory import approvals, cli, doctor, l2, orchestrator, prompts
+from factory import approvals, cli, doctor, l2, prompts
 from factory.approve import ApprovalError, recover_task
 from factory.checklist import (
     DEFAULT_STALE_DAYS,
@@ -68,8 +68,10 @@ from factory.checklist import (
     unreadable_reports,
 )
 from factory.config import FactoryConfig
-from factory.contract import ContractError, load_profile
-from factory.gates import GIT_HARDENING
+from factory.contract import ContractError
+from factory.gitcmd import GIT_HARDENING
+from factory.pipeline import reviewrun, seatprompts
+from factory.profile import load_profile
 from factory.state import TaskQueue
 
 REPO = Path(__file__).resolve().parents[1]
@@ -279,10 +281,10 @@ def _unit_half(tmp_path):
 
     # the prompt lists matched items by id under their own heading
     task = {"id": "T-1", "title": "Test", "acceptance": []}
-    with_items = orchestrator.review_prompt(task, hit, {}, {}, checklist=matched)
+    with_items = seatprompts.review_prompt(task, hit, {}, {}, checklist=matched)
     assert HEADING in with_items
     assert "`top-level-py`" in with_items and "`added-danger`" in with_items
-    assert HEADING not in orchestrator.review_prompt(task, hit, {}, {}, checklist=[])
+    assert HEADING not in seatprompts.review_prompt(task, hit, {}, {}, checklist=[])
 
     files = _review_files()
     answer = {"top-level-py": "held", "added-danger": "n/a"}
@@ -411,7 +413,16 @@ def test_ac_2(tmp_path):
         return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
 
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
-    for relative, expected in (("factory/orchestrator.py", 3), ("factory/eval.py", 1)):
+    prompts_per_module: dict = {}
+    # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one
+    # parse; the orchestrator keeps the other two. S2c-3: the round's and the final
+    # review's sites moved to factory/pipeline/reviewrun.py; the pin follows them.
+    # S2d, slice B: the accept round's to factory/pipeline/acceptrecovery.py.
+    for relative, expected in (("factory/orchestrator.py", 2),
+                               ("factory/pipeline/diffwindow.py", 1),
+                               ("factory/pipeline/reviewrun.py", 2),
+                               ("factory/pipeline/acceptrecovery.py", 1),
+                               ("factory/eval.py", 1)):
         tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
         # the one parse that accepts nothing: F-124's probe of a seat's
         # ``.uncovered`` (did it read the files the cut hid?)
@@ -431,13 +442,34 @@ def test_ac_2(tmp_path):
                 # strict parse, so behaviour cannot isolate them — pinned
                 assert "checklist" in keywords, (
                     f"{relative}:{node.lineno}: parse_verdict without checklist=")
+            if name == "parse_reviews_with_retry":
+                # F-55 S2c-3 (a thin oracle, found 2026-12-16): the parse judged a
+                # seat's verdict without the matched items and nothing failed — the
+                # ids it was to answer were asked by nobody. The files alone were
+                # pinned. The keyword, and not a literal [].
+                assert "checklist" in keywords, (
+                    f"{relative}:{node.lineno}: parse_reviews_with_retry without checklist=")
+                assert not (isinstance(keywords["checklist"], ast.List)
+                           and not keywords["checklist"].elts), (
+                    f"{relative}:{node.lineno}: parse_reviews_with_retry passed []")
             if name == "review_prompt":
                 assert "checklist" in keywords, f"{relative}:{node.lineno}: no checklist="
                 value = keywords["checklist"]
                 assert not (isinstance(value, ast.List) and not value.elts), (
                     f"{relative}:{node.lineno}: review_prompt passed []")
                 sites[name] += 1
+                prompts_per_module[relative] = prompts_per_module.get(relative, 0) + 1
     assert sites["review_prompt"] == 4, sites      # round, final, accept, eval
+    assert prompts_per_module.get("factory/pipeline/reviewrun.py") == 2, prompts_per_module
+    assert prompts_per_module.get("factory/pipeline/acceptrecovery.py") == 1, prompts_per_module
+    # …and the probe itself stays the one parse that accepts nothing: F-124's
+    # check of a seat's ``.uncovered`` passes the files and no checklist.
+    probe_tree = ast.parse((REPO / "factory/pipeline/diffwindow.py").read_text(encoding="utf-8"))
+    probes = [node.value for node in ast.walk(probe_tree)
+             if isinstance(node, ast.Attribute) and node.attr == "uncovered"
+             and isinstance(node.value, ast.Call)]
+    assert len(probes) == 1, probes
+    assert {kw.arg for kw in probes[0].keywords} == {"files"}
 
     # --- the eval site, through its real function
     from factory.eval import run_l2_review
@@ -619,11 +651,14 @@ def test_drafts_are_never_a_read_path():
     # out on purpose: it names the drafts directory in the propose help.)
     import re
 
-    joined = [f"{name}:{m.start()}" for name in ("orchestrator.py", "eval.py", "l2.py",
-                                                 "prompts.py")
+    # F-55: the orchestrator's moved code reads under factory/pipeline too.
+    paths = [REPO / "factory" / name
+             for name in ("orchestrator.py", "eval.py", "l2.py", "prompts.py")]
+    paths += sorted((REPO / "factory/pipeline").glob("*.py"))
+    joined = [f"{path.relative_to(REPO / 'factory').as_posix()}:{m.start()}"
+              for path in paths
               for m in re.finditer(r"checklist.{0,60}drafts|drafts.{0,60}checklist",
-                                   (REPO / "factory" / name).read_text(encoding="utf-8"),
-                                   re.S)]
+                                   path.read_text(encoding="utf-8"), re.S)]
     assert not joined, joined
 
 
@@ -723,7 +758,7 @@ def test_ac_3(tmp_path, capsys, monkeypatch):
     view = changes_from_diff("diff --git a/src/a.py b/src/a.py\n@@ -1 +1 @@\n+a = 2\n")
     served = matched_items({"name": project, "checklist": []}, view)
     assert served == []
-    prompt = orchestrator.review_prompt(TASK, "", {}, {}, checklist=served)
+    prompt = seatprompts.review_prompt(TASK, "", {}, {}, checklist=served)
     assert HEADING not in prompt and "Missing null check" not in prompt
     monkeypatch.undo()
 
@@ -830,7 +865,7 @@ def test_ac_4(tmp_path, capsys):
     # the records ride the ONE settle chain every review stores through
     union = l2.L2Report(verdict="fail", findings=[], declared="fail",
                         checklist={"fresh-89d": "held"})
-    orchestrator._attach_checklist_records(union, [{"id": "fresh-89d"}])
+    reviewrun._attach_checklist_records(union, [{"id": "fresh-89d"}])
     settled = l2.settle_review_verdict(union, {}, frozenset(), delta_mode=False)
     assert record_answers(settled.to_dict()) == [("fresh-89d", "held")]
 
@@ -846,6 +881,7 @@ def test_the_source_check_starts_hardened_git_only():
     the review parse identical text."""
     from factory import status
     from factory.checklist import _commits, _diff_for_commit
+    from factory.pipeline import diffwindow
     from factory.status import _merge_commit_for
 
     assert "subprocess" not in (REPO / "factory" / "checklist.py").read_text(
@@ -856,7 +892,7 @@ def test_the_source_check_starts_hardened_git_only():
             commit = _merge_commit_for(_commits(REPO), str(source))
             assert commit is not None
             sha = commit["sha"]
-            assert _diff_for_commit(REPO, sha) == orchestrator.review_diff(
+            assert _diff_for_commit(REPO, sha) == diffwindow.review_diff(
                 REPO, f"{sha}^1", sha)
 
 

@@ -255,7 +255,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     runner writes a ``sandbox_escapee`` event to the run's trace; and
     ``factory status`` counts it. A normal command sets nothing and
     writes nothing."""
-    from factory.orchestrator import sandboxed_runner
+    from factory.pipeline.gatesandbox import sandboxed_runner
 
     grace = 2.0
     monkeypatch.setattr(sandbox_module, "_DRAIN_GRACE_SEC", grace)
@@ -687,9 +687,10 @@ def test_run_once_wires_the_gate_runner_to_the_run_trace(tmp_path: Path,
     from _support.f30 import Env, Seats
 
     import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.sandbox import escapee_event
 
-    real = orch.sandboxed_runner
+    real = gatesandbox.sandboxed_runner
     sinks: list = []
 
     def wrapped(run_dir, settings_path, **kwargs):
@@ -705,6 +706,12 @@ def test_run_once_wires_the_gate_runner_to_the_run_trace(tmp_path: Path,
         return run
 
     monkeypatch.setattr(orch, "sandboxed_runner", wrapped)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.sandboxed_runner", wrapped)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.sandboxed_runner", wrapped)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.sandboxed_runner", wrapped)
+
     env = Env(tmp_path)
     result = env.run(Seats())
     assert result.outcome == "pr_opened", result

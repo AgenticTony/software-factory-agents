@@ -57,6 +57,8 @@ from _support.f117 import (
 import factory.orchestrator as orch
 from factory.approve import ApprovalError, recover_task
 from factory.config import FactoryConfig
+from factory.pipeline import prpublish
+from factory.pipeline.accounting import KEEP_WORK_REPLACED
 from factory.publish import PublishError
 from factory.session import SessionRecord
 from factory.state import ACCEPT_RECOVERY_ESCALATIONS, TaskQueue
@@ -168,6 +170,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     env = Env(tmp_path / "refused", tasks=[_task(budget=BUDGET45)])
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 19.9])
@@ -197,6 +203,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         env = Env(tmp_path / f"runs-{extra}", tasks=[_task(budget=BUDGET45)])
         clock = StepClock()
         monkeypatch.setattr(orch, "time", clock)
+        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+        # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+        monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
         seats = Fanout(reviews=PASS_VERDICT)
         seats.on_reviewer = _fail_round1_reviews(seats)
         runner = _burn_runner(seats, clock, [45 - (20.0 + extra), 0])
@@ -239,6 +249,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     env = Env75(tmp_path / "ci-refused", tasks=[_task(budget=BUDGET45)])
     step = StepClock()
     monkeypatch.setattr(orch, "time", step)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", step)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", step)
+
     fake = ci_seams(monkeypatch, env,
                     Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL}))
     ci = CI(default=[RED, PENDING, RED])
@@ -295,11 +309,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     assert env.task()["attempts"][-1]["escalation"] == "quota_exhausted"
 
     # (8) the pinned values (the owner-confirmed F-64 pins stay).
-    from factory.orchestrator import (
-        _MIN_IMPLEMENTER_WALL_MIN,
-        FIX_ROUND_MIN_WALL_MIN,
-        REVIEW_WALL_RESERVE_MIN,
-    )
+    from factory.orchestrator import _MIN_IMPLEMENTER_WALL_MIN
+    from factory.pipeline.runsupport import FIX_ROUND_MIN_WALL_MIN, REVIEW_WALL_RESERVE_MIN
 
     assert FIX_ROUND_MIN_WALL_MIN == 5.0
     assert REVIEW_WALL_RESERVE_MIN == 15.0
@@ -322,6 +333,10 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     env = Env(tmp_path / "budget-body", tasks=[_task(budget=BUDGET45)])
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 18.2])
@@ -382,16 +397,17 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     enum = json.loads(SCHEMA.read_text())["$defs"]["escalation"]["enum"]
     body_classes = [c for c in enum
                     if c not in orch._ESCALATION_PR_NEVER
-                    and c not in orch.KEEP_WORK_REPLACED]
+                    and c not in KEEP_WORK_REPLACED]
     assert {"scope_change_needed", "attempts_exhausted", "budget_exhausted",
             "new_dependency", "risk_path_touched"} <= set(body_classes)
     empty_dir = tmp_path / "empty-reports"
     empty_dir.mkdir()
     for cls in body_classes:
         task = parked_escalation_task(cls)
-        body = orch._escalation_pr_body(
+        body = prpublish._escalation_pr_body(
             task, cls, "note", reports_dir=empty_dir, run_id="run-x",
-            pushed_tree=None, secrets=())
+            pushed_tree=None, secrets=(),
+            builtin_runs=orch.BUILTIN_LAYER_RUNS)
         accept, reject = body_answers(body)
         assert reject == "factory recover T-1 --reject", (cls, body)
         if cls in ACCEPT_RECOVERY_ESCALATIONS:
@@ -407,19 +423,21 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     # the gate reads, never a hardcoded second list — patch a third
     # member into the name the body reads and the sentence names it.
     monkeypatch.setattr(
-        orch, "ACCEPT_RECOVERY_ESCALATIONS",
+        "factory.pipeline.prpublish.ACCEPT_RECOVERY_ESCALATIONS",
         ("new_dependency", "risk_path_touched", "attempts_resumed"))
-    body = orch._escalation_pr_body(
+    body = prpublish._escalation_pr_body(
         parked_escalation_task("budget_exhausted"), "budget_exhausted",
         "note", reports_dir=empty_dir, run_id="run-x",
-        pushed_tree=None, secrets=())
+        pushed_tree=None, secrets=(),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert "accept does not apply" in body
     assert "`attempts_resumed`" in body, body
     monkeypatch.undo()
-    body = orch._escalation_pr_body(
+    body = prpublish._escalation_pr_body(
         parked_escalation_task("budget_exhausted"), "budget_exhausted",
         "note", reports_dir=empty_dir, run_id="run-x",
-        pushed_tree=None, secrets=())
+        pushed_tree=None, secrets=(),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert "`new_dependency` and `risk_path_touched`" in body, body
 
     # (4) the commands the body prints run against the REAL recover:
@@ -433,9 +451,10 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         queue_path = write_queue(root / "q" / "tasks.json", [task])
         ledger_approve(root, queue_path)
         queue = TaskQueue(queue_path)
-        body = orch._escalation_pr_body(
+        body = prpublish._escalation_pr_body(
             task, cls, "note", reports_dir=empty_dir, run_id="run-x",
-            pushed_tree=None, secrets=())
+            pushed_tree=None, secrets=(),
+            builtin_runs=orch.BUILTIN_LAYER_RUNS)
         accept, _ = body_answers(body)
         if accept is not None:
             def boom(url):
@@ -465,6 +484,10 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     env.open_pr_error = PublishError("gh refused the PR")
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 18.2])
@@ -594,9 +617,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         kwargs = {}
         if tail is not None:
             kwargs["tail"] = tail
-        return orch._escalation_pr_body(
+        return prpublish._escalation_pr_body(
             task, "budget_exhausted", "note", reports_dir=reports_dir,
-            run_id=run_id, pushed_tree=pushed_tree, secrets=(), **kwargs)
+            run_id=run_id, pushed_tree=pushed_tree, secrets=(), **kwargs,
+            builtin_runs=orch.BUILTIN_LAYER_RUNS)
 
     stale = build(tree_b)
     assert "## L0 summary (attempt 1 — did not judge the tree being pushed)" \
@@ -628,9 +652,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     empty_dir = tmp_path / "no-reports"
     empty_dir.mkdir()
     task = parked_escalation_task("attempts_exhausted")
-    none_body = orch._escalation_pr_body(
+    none_body = prpublish._escalation_pr_body(
         task, "attempts_exhausted", "note", reports_dir=empty_dir,
-        run_id="run-x", pushed_tree=None, secrets=())
+        run_id="run-x", pushed_tree=None, secrets=(),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert "no report" in none_body, none_body
     assert "```json" not in none_body, none_body
     assert "{}" not in none_body, none_body
@@ -638,9 +663,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     empty_run = tmp_path / "empty-run"
     _store_report(empty_run, "run-x", 1,
                   {"L0": None, "L1": None, "L2": None})
-    empty_body = orch._escalation_pr_body(
+    empty_body = prpublish._escalation_pr_body(
         task, "attempts_exhausted", "note", reports_dir=empty_run,
-        run_id="run-x", pushed_tree=None, secrets=())
+        run_id="run-x", pushed_tree=None, secrets=(),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert "no report" in empty_body
     assert "```json" not in empty_body
     assert "attempt 1 produced no report content" in empty_body
@@ -656,18 +682,20 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         assert "- accept does not apply" in cut, tail
     dep_task = parked_escalation_task("new_dependency")
     for tail in (1500, 200, 0):
-        cut = orch._escalation_pr_body(
+        cut = prpublish._escalation_pr_body(
             dep_task, "new_dependency", "note", reports_dir=reports_dir,
-            run_id=run_id, pushed_tree=tree_a, secrets=(), tail=tail)
+            run_id=run_id, pushed_tree=tree_a, secrets=(), tail=tail,
+            builtin_runs=orch.BUILTIN_LAYER_RUNS)
         assert ('- accept: `factory recover T-1 --accept --evidence '
                 '"<what you checked>"`') in cut, tail
         assert "- attempt 1: `" in cut, tail
-    from factory.orchestrator import _PR_BODY_LIMIT
+    from factory.pipeline.prpublish import _PR_BODY_LIMIT
 
-    huge = orch._escalation_pr_body(
+    huge = prpublish._escalation_pr_body(
         task, "budget_exhausted", "N" * (_PR_BODY_LIMIT + 5000),
         reports_dir=reports_dir, run_id=run_id, pushed_tree=tree_a,
-        secrets=(), tail=0)
+        secrets=(), tail=0,
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert len(huge) <= _PR_BODY_LIMIT, len(huge)
     assert huge.count("note truncated") == 1
     assert "- reject: `factory recover T-1 --reject`" in huge
@@ -689,8 +717,19 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         profile_extra={"commands": {"test": test_cmd}})
     monkeypatch.setattr(orch, "run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     clock = StepClock()
     monkeypatch.setattr(orch, "time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
     seats = Fanout(reviews=PASS_VERDICT)
     seats.on_reviewer = _fail_round1_reviews(seats)
     runner = _burn_runner(seats, clock, [45 - 18.2])
@@ -701,7 +740,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     h_a1 = _reports_dir(hostile_env) / f"{h_run}-a1.json"
     loaded = json.loads(h_a1.read_text())
     from factory.egress import scrub_session_value
-    from factory.orchestrator import _PR_OUTPUT_TAIL, _compact
+    from factory.pipeline.diffwindow import _compact
+    from factory.pipeline.prpublish import _PR_OUTPUT_TAIL
     expected = json.dumps(
         _compact(scrub_session_value(loaded["L0"], (SEAT_TOKEN,)),
                  _PR_OUTPUT_TAIL),

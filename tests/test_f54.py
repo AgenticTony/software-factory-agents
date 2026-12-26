@@ -33,30 +33,57 @@ from _support.f23 import Env, Scripted, _finding, _verdict
 
 import factory.eval as eval_module
 import factory.orchestrator as orch
+import factory.pipeline.accounting as accounting
+import factory.pipeline.diffwindow as diffwindow
+import factory.pipeline.gatelayers as gatelayers
+import factory.pipeline.gatesandbox as gatesandbox
+import factory.pipeline.reviewrun as reviewrun
+import factory.pipeline.seatprompts as seatprompts
 
 # The public names AC-2 gives the five privates eval reached for.
 PUBLIC_NAMES = ("review_prompt", "is_quota", "verifier_parallel",
                 "outside_diff", "gate_settings")
+# …and where eval reads each today: its home under factory/pipeline (F-55 S2a,
+# S2b) — never off the orchestrator, which bound them only while its own code
+# read them (S2d, slice B: the accept round was the last).
+PUBLIC_HOMES = {
+    "review_prompt": seatprompts, "is_quota": accounting,
+    "verifier_parallel": gatesandbox, "outside_diff": diffwindow,
+    "gate_settings": gatesandbox,
+}
 
 
 # ------------------------------------------------------------- AC-1 --------
 
+def _swap_layers(monkeypatch, layers):
+    """Put ``layers`` in as the registry, through BOTH bindings of the list:
+    the orchestrator's, which its gate loop and unrun-layer refusal read, and
+    the registry module's own (``factory.pipeline.gatelayers``), which its
+    validator and every reader read. F-55 moved the list there and left the
+    orchestrator binding it for its own reads; product code only ever changes
+    the list in place, so the two are one list. Always both, always together:
+    a seam on one alone reaches only that module's readers, and F-55's seam
+    guard (``tests/test_f55.py::test_ac_4``) refuses it as partial."""
+    monkeypatch.setattr(orch, "GATE_LAYERS", layers)
+    monkeypatch.setattr(gatelayers, "GATE_LAYERS", layers)
+
+
 def _register(monkeypatch, name, callable_, before="L2"):
     """Register one layer WITHOUT editing orchestrator.py: the module's
-    gate-sequence list, swapped through the one seam (the module global
-    read at call time). ``before`` names the built-in the new layer
-    precedes; append semantics ("after L2") use before=None."""
+    gate-sequence list, swapped through its two bindings by
+    ``_swap_layers`` (each read at call time). ``before`` names the built-in
+    the new layer precedes; append semantics ("after L2") use before=None."""
     # replace-by-name: a second registration of the same name swaps the
     # entry (the validator refuses true duplicates, and test_ac_1's
     # fail phase re-registers X3 over its pass phase)
-    layers = [layer for layer in orch.GATE_LAYERS if layer.name != name]
+    layers = [layer for layer in gatelayers.GATE_LAYERS if layer.name != name]
     if before is None:
-        layers.append(orch.GateLayer(name, callable_))
+        layers.append(gatelayers.GateLayer(name, callable_))
     else:
         names = [layer.name for layer in layers]
         layers.insert(names.index(before),
-                      orch.GateLayer(name, callable_))
-    monkeypatch.setattr(orch, "GATE_LAYERS", layers)
+                      gatelayers.GateLayer(name, callable_))
+    _swap_layers(monkeypatch, layers)
 
 
 def test_ac_1(tmp_path, monkeypatch):
@@ -278,11 +305,11 @@ def test_ac_2(tmp_path):
     hits = _private_reaches(tree)
     assert not hits, f"eval.py reaches orchestrator privates: {hits}"
 
-    # The five names eval needs exist as PUBLIC callables on the
-    # orchestrator — the names production itself calls.
-    for name in PUBLIC_NAMES:
-        fn = getattr(orch, name, None)
-        assert callable(fn), f"orchestrator.{name} is not a public callable"
+    # The five names eval needs exist as PUBLIC callables where eval reads
+    # them — the names production itself calls.
+    for name, home in PUBLIC_HOMES.items():
+        fn = getattr(home, name, None)
+        assert callable(fn), f"{home.__name__}.{name} is not a public callable"
 
     # …and eval defines no copy of its own: no function, class or
     # assignment in eval.py binds those names, so every use resolves to
@@ -393,16 +420,48 @@ def test_eval_calls_the_orchestrator_objects(tmp_path, monkeypatch):
 
     fired: list[str] = []
     spies = {}
-    for name in ("review_prompt", "is_quota", "verifier_parallel",
-                 "outside_diff"):
-        real = getattr(orch, name)
+    def spy(name, real):
+        def wrapped(*args, **kwargs):
+            fired.append(name)
+            return real(*args, **kwargs)
 
-        def spy(*args, _real=real, _name=name, **kwargs):
-            fired.append(_name)
-            return _real(*args, **kwargs)
+        return wrapped
 
-        spies[name] = spy
-        monkeypatch.setattr(orch, name, spy)
+    # Four literal seams (a loop variable is a name the seam guard cannot
+    # resolve, and fails closed on).
+    import factory.pipeline.seatprompts as seatprompts
+    spies["review_prompt"] = spy("review_prompt", seatprompts.review_prompt)
+    monkeypatch.setattr(seatprompts, "review_prompt", spies["review_prompt"])
+    # F-55 S2d, slice B: the accept round's prompt build moved to acceptrecovery, which
+    # reads `review_prompt` through its own binding of seatprompts' — the
+    # orchestrator's seam went with it (no reader is left there).
+    # F-55 S2c-3: the round's and the final review's prompt build moved to reviewrun
+    # and reads `review_prompt` there — the same spy on that home.
+    monkeypatch.setattr(reviewrun, "review_prompt", spies["review_prompt"])
+    # F-55: `is_quota`, `verifier_parallel`, `outside_diff` and `review_prompt`
+    # live in factory.pipeline and eval reads each there, so each spy sits on
+    # its module beside reviewrun's seam (S2d, slice B: the accept round reads
+    # `verifier_parallel` and `outside_diff` through acceptrecovery — the same
+    # spy on that home, below).
+    import factory.pipeline.accounting as accounting
+    import factory.pipeline.diffwindow as diffwindow
+    import factory.pipeline.gatesandbox as gatesandbox
+    spies["is_quota"] = spy("is_quota", accounting.is_quota)
+    monkeypatch.setattr(accounting, "is_quota", spies["is_quota"])
+    spies["verifier_parallel"] = spy("verifier_parallel", gatesandbox.verifier_parallel)
+    monkeypatch.setattr(gatesandbox, "verifier_parallel", spies["verifier_parallel"])
+    monkeypatch.setattr(
+        "factory.pipeline.acceptrecovery.verifier_parallel", spies['verifier_parallel'])
+
+    # F-55 S2c-3: the review's verifier fan-out moved to reviewrun and reads
+    # `verifier_parallel` there — the same spy on that home.
+    monkeypatch.setattr(reviewrun, "verifier_parallel", spies["verifier_parallel"])
+    spies["outside_diff"] = spy("outside_diff", diffwindow.outside_diff)
+    monkeypatch.setattr(diffwindow, "outside_diff", spies["outside_diff"])
+    monkeypatch.setattr("factory.pipeline.prpublish.outside_diff", spies["outside_diff"])
+    monkeypatch.setattr(reviewrun, "outside_diff", spies["outside_diff"])
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.outside_diff", spies['outside_diff'])
+
 
     seats = _ReviewSeats()
     report, _retries = eval_module.run_l2_review(
@@ -540,20 +599,22 @@ def test_store_counts_a_registered_layer_as_content(tmp_path,
     report whose built-ins are null but whose registered layer reported
     is content — no ``stopped`` entry demanded — while the built-in-only
     all-null shape still refuses exactly as before (F-118's grammar)."""
-    from factory.orchestrator import _store
+    from factory.pipeline.report import _store
 
     _register(monkeypatch, "X3", lambda ctx, st: None, before=None)
 
     reports = {"L0": None, "L1": None, "L2": None,
                "X3": {"verdict": "pass", "findings": []}}
-    path = _store(tmp_path, "20261204T000000Z-abcdef", 1, reports)
+    path = _store(tmp_path, "20261204T000000Z-abcdef", 1, reports,
+                  builtin_runs=orch.BUILTIN_LAYER_RUNS)
     stored = json.loads(path.read_text())
     assert stored["X3"] == {"verdict": "pass", "findings": []}
     assert "stopped" not in stored
     # the pre-F-54 shape still refuses without a stopped entry
     with_minimal = {"L0": None, "L1": None, "L2": None}
     try:
-        _store(tmp_path, "20261204T000000Z-abcdef", 2, with_minimal)
+        _store(tmp_path, "20261204T000000Z-abcdef", 2, with_minimal,
+               builtin_runs=orch.BUILTIN_LAYER_RUNS)
     except ValueError as exc:
         assert "all-empty report" in str(exc)
     else:  # pragma: no cover — the refusal is the contract
@@ -637,21 +698,21 @@ def test_gate_layer_registration_validates(monkeypatch):
     still deciding the round. The built-ins' own names are theirs."""
     import pytest
 
-    assert orch.gate_layer_names() == ["L0", "L1", "L2"]
+    assert gatelayers.gate_layer_names(orch.BUILTIN_LAYER_RUNS) == ["L0", "L1", "L2"]
 
     def _noop(ctx, st):
         return None
 
     _register(monkeypatch, "X3", _noop, before=None)
     # a true duplicate (register-by-name replaces; this appends)
-    monkeypatch.setattr(orch, "GATE_LAYERS",
-                        [*orch.GATE_LAYERS, orch.GateLayer("X3", _noop)])
+    _swap_layers(monkeypatch,
+                 [*gatelayers.GATE_LAYERS, gatelayers.GateLayer("X3", _noop)])
     with pytest.raises(ValueError, match="registered twice"):
-        orch.gate_layer_names()
+        gatelayers.gate_layer_names(orch.BUILTIN_LAYER_RUNS)
 
-    monkeypatch.setattr(orch, "GATE_LAYERS", [
-        *list(orch.GATE_LAYERS)[:-1],
-        orch.GateLayer("L2-delta", _noop),
+    _swap_layers(monkeypatch, [
+        *list(gatelayers.GATE_LAYERS)[:-1],
+        gatelayers.GateLayer("L2-delta", _noop),
     ])
     with pytest.raises(ValueError, match="built-in report key"):
-        orch.gate_layer_names()
+        gatelayers.gate_layer_names(orch.BUILTIN_LAYER_RUNS)

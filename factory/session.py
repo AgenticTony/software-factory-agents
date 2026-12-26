@@ -143,6 +143,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk import query as sdk_query
 
+from factory import gitcmd
 from factory.egress import check_secrets, scrub_session_text
 from factory.gateway import GATEWAY_DIED, CredentialGateway, GatewayError
 from factory.provider import (
@@ -155,9 +156,9 @@ from factory.provider import (
 )
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunError,
     new_run_id,
+    now_iso,
     sandbox_settings_path,
 )
 from factory.sandbox import (
@@ -169,14 +170,15 @@ from factory.sandbox import (
     run_sandboxed,
     write_settings,
 )
-from factory.state import _atomic_write_json, now_iso
+from factory.sentinels import scrub_literal
+from factory.state import atomic_write_json
 from factory.toolkit import (
     ENV_SCRUB,
     STAGED_PLACEHOLDER,
     TOOLKIT_PLUGIN_NAME,
     stage_toolkit,
 )
-from factory.trace import STREAM_PREFIX, TraceWriter, scrub_literal, snippet
+from factory.trace import STREAM_PREFIX, TraceWriter, snippet
 from factory.vent import (
     VENT_QUALIFIED_NAME,
     VENT_TEXT_CAP,
@@ -442,9 +444,10 @@ class _GitState(NamedTuple):
 
 
 def _git(run_dir: Path, *args: str, check_exit: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(run_dir), *args],
-        capture_output=True,
+    proc = gitcmd.run(
+        ["-C", str(run_dir), *args],
+        hardened=True,
+        capture=True,
         text=True,
     )
     if check_exit and proc.returncode != 0:
@@ -4442,7 +4445,7 @@ def _srt_kill_fact(stderr_tail: str) -> str | None:
 def _write_record_file(record: SessionRecord, path: Path) -> None:
     """The entry's half of the F-56 transport: write the record
     atomically through the factory's ONE atomic-write helper
-    (:func:`factory.state._atomic_write_json` — same-dir temp, fsync,
+    (:func:`factory.state.atomic_write_json` — same-dir temp, fsync,
     rename, dir fsync; F-45 AC-6's rule that no module renames on its
     own holds here too). A torn write cannot be observed: the reader
     sees either no record or the whole record, never a prefix — the
@@ -4453,7 +4456,7 @@ def _write_record_file(record: SessionRecord, path: Path) -> None:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_json(path, record.to_dict())
+    atomic_write_json(path, record.to_dict())
 
 
 def _report_escapee(

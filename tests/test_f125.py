@@ -480,7 +480,7 @@ def test_ac_3(tmp_path):
     another model that credits a finding only when it names the answer."""
     import dataclasses
 
-    from factory.contract import ContractError, load_profile
+    from factory.contract import ContractError
     from factory.eval import EvalError, run_stored_cases
     from factory.models import (
         DEFAULT_REGISTRY,
@@ -490,6 +490,7 @@ def test_ac_3(tmp_path):
         ROLE_DEFAULTS,
         resolve_role,
     )
+    from factory.profile import load_profile
     from factory.provider import ProviderError
 
     world = f125.World.build(tmp_path)
@@ -1340,10 +1341,10 @@ def test_the_store_sits_outside_every_seats_sandbox(tmp_path, monkeypatch):
     runs on its own role in an empty workspace, its input is scrubbed, and
     the store is outside every read and write root of every seat — the
     gate runner, the reviewers, the verifiers and the grader."""
-    from factory.contract import load_profile
     from factory.escapes import EscapeError, assert_outside_allowlists, store_path
     from factory.eval import EvalError, run_stored_cases, seat_settings
-    from factory.orchestrator import gate_settings
+    from factory.pipeline.gatesandbox import gate_settings
+    from factory.profile import load_profile
     from factory.prompts import assemble_grader_prompt
     from factory.runs import RunDir
 
@@ -1659,7 +1660,7 @@ def test_the_contract_tests_are_protected():
     """Both new test files are protected from the day they exist (the
     F-79/F-126 precedent): a session cannot weaken the tests that define
     what the real-miss numbers mean."""
-    from factory.contract import load_profile
+    from factory.profile import load_profile
     from factory.session import _matches_protected
 
     profile = load_profile(REPO / ".factory" / "project.yaml")
@@ -1672,8 +1673,9 @@ def test_the_profile_names_its_clean_window():
     """``eval.clean_days`` loads through the real profile loader: absent
     it is the default, a whole number of days, and nothing else fits in
     the block."""
-    from factory.contract import ContractError, load_profile
+    from factory.contract import ContractError
     from factory.escapes import clean_days
+    from factory.profile import load_profile
 
     def load(extra: str):
         path = REPO / ".factory" / "project.yaml"
@@ -2661,9 +2663,10 @@ def test_the_same_model_through_another_provider_id_is_still_self_grading(
     provider (Bedrock's ``anthropic.`` id, a region prefix, a version
     qualifier) is still the reviewer's model and refuses at load; two
     genuinely different models still load."""
-    from factory.contract import ContractError, load_profile
+    from factory.contract import ContractError
     from factory.eval import EvalError, run_stored_cases
     from factory.models import model_identity
+    from factory.profile import load_profile
 
     same = ["anthropic.claude-sonnet-5-5", "claude-sonnet-5-5",
             "us.anthropic.claude-sonnet-5-5", "eu.anthropic.claude-sonnet-5-5",
@@ -2755,7 +2758,8 @@ def test_the_same_model_through_another_provider_id_is_still_self_grading(
     # The deprecated provider.models block is named where it sits too
     # (the guard itself, on the profile dict: a whole profile carrying
     # that block moves every other seat off the workhorse).
-    from factory.models import ProviderError, resolve_grader
+    from factory.models import resolve_grader
+    from factory.provider import ProviderError
 
     pinned = load_profile(profile_path, config=world.config())
     with pytest.raises(ProviderError) as info:

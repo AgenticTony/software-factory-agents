@@ -302,8 +302,8 @@ def gates_problems(gates: Any) -> "list[str]":
 def gates_violations(data: dict, origin: str) -> "list[str]":
     """The profile's ``gates`` refusals for the load, ``origin`` first.
 
-    The one hook the profile loader calls (:func:`factory.contract.
-    _profile_semantic_violations`): a ``gates`` block that cannot stand
+    The one hook the profile loader calls (:func:`factory.profile.
+    profile_semantic_violations`): a ``gates`` block that cannot stand
     refuses the profile at load with the id or key named.
 
     Args:

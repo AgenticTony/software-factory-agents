@@ -40,11 +40,11 @@ import json
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
+from factory import gitcmd
 from factory.gates import git as hardened_git
-from factory.runs import GIT_HARDENING, RUN_ID_RE, project_component
+from factory.runs import RUN_ID_RE, project_component
 from factory.state import atomic_install
 
 __all__ = [
@@ -111,9 +111,9 @@ def preserve(repo: Path, *, factory_root: Path, project: str, task_id: str,
         if not _SHA_RE.fullmatch(value or ""):
             raise WipError(f"{name} is not a commit sha: {value!r}")
     try:
-        ancestor = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(repo), "merge-base",
-             "--is-ancestor", parent, head], capture_output=True)
+        ancestor = gitcmd.run(
+            ["-C", str(repo), "merge-base", "--is-ancestor", parent, head],
+            hardened=True, capture=True)
         if ancestor.returncode != 0:
             raise WipError(
                 f"the validated head {head[:12]} does not descend from the "
@@ -137,9 +137,9 @@ def preserve(repo: Path, *, factory_root: Path, project: str, task_id: str,
             atomic_install(tmp, target)
         finally:
             tmp.unlink(missing_ok=True)
-            subprocess.run(
-                ["git", *GIT_HARDENING, "-C", str(repo), "update-ref", "-d",
-                 WIP_REF], capture_output=True)
+            gitcmd.run(
+                ["-C", str(repo), "update-ref", "-d", WIP_REF],
+                hardened=True, capture=True)
     except WipError:
         raise
     except Exception as exc:  # noqa: BLE001 — git/OS failure: one named error

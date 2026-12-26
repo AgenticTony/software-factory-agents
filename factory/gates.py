@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, ClassVar
 
-from factory.runs import GIT_HARDENING
+from factory import gitcmd
 
 # Conventional test-path globs, matched with fnmatch semantics (``*``
 # crosses ``/``). ``conftest.py`` at any depth is test infrastructure:
@@ -288,20 +288,19 @@ def default_branch_files(repo, default_branch: str, *,
             one is the exact waste F-71 exists to prevent).
     """
     repo = Path(repo)
-    remote = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(repo), "remote", "get-url",
-         "origin"],
-        capture_output=True, text=True,
+    remote = gitcmd.run(
+        ["-C", str(repo), "remote", "get-url", "origin"],
+        hardened=True, capture=True, text=True,
     )
     ref = default_branch
     if remote.returncode == 0 and remote.stdout.strip():
         tracking = f"refs/remotes/origin/{default_branch}"
         try:
-            subprocess.run(
-                ["git", *GIT_HARDENING, "-C", str(repo), "fetch", "-q",
-                 "origin", f"+refs/heads/{default_branch}:{tracking}"],
-                capture_output=True, text=True, timeout=fetch_timeout_sec,
-                check=True,
+            gitcmd.run(
+                ["-C", str(repo), "fetch", "-q", "origin",
+                 f"+refs/heads/{default_branch}:{tracking}"],
+                hardened=True, capture=True, text=True,
+                timeout=fetch_timeout_sec, check=True,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
                 OSError) as exc:
@@ -392,14 +391,14 @@ def git(repo: Path, *args: str, errors: str = "strict",
     ``errors`` does not apply to it.
     """
     if verbatim:
-        proc = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(repo), *args], capture_output=True
+        proc = gitcmd.run(
+            ["-C", str(repo), *args], hardened=True, capture=True
         )
         out = proc.stdout.decode("utf-8", errors="replace")
     else:
-        proc = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(repo), *args],
-            capture_output=True, text=True, errors=errors,
+        proc = gitcmd.run(
+            ["-C", str(repo), *args],
+            hardened=True, capture=True, text=True, errors=errors,
         )
         out = proc.stdout
     if proc.returncode != 0:
@@ -423,9 +422,9 @@ def git_rc(repo: Path, *args: str, timeout_sec: int = 60) -> int:
     fetch can never hang the round (124 on timeout, like ``sh``).
     """
     try:
-        proc = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(repo), *args],
-            capture_output=True, text=True, timeout=timeout_sec,
+        proc = gitcmd.run(
+            ["-C", str(repo), *args],
+            hardened=True, capture=True, text=True, timeout=timeout_sec,
         )
     except subprocess.TimeoutExpired:
         return 124

@@ -43,7 +43,6 @@ from _support.f72 import (
 from _support.f75 import CI
 from _support.f78 import GREEN, Parked, append_escalation
 
-import factory.orchestrator as orch
 from factory.approvals import ApprovalLedger
 from factory.approve import (
     ApprovalError,
@@ -124,7 +123,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # best-effort close — scripted like every other gh write here, so
     # the suite never calls the real gh.
     superseded: list[str] = []
-    monkeypatch.setattr(orch, "gh_pr_close",
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_close",
                         lambda url: superseded.append(url))
     # (1) J-3: three attempts spent -> park; the owner rejects, cuts the
     # contract down and re-approves; the next run starts attempt 1 of 3.

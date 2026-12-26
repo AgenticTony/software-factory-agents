@@ -667,7 +667,7 @@ def test_review13_the_stop_requires_l0_and_l1_to_have_passed():
     passing — not on the accident that L2 happens to run last."""
     from factory.l0 import L0Report
     from factory.l1 import L1Report
-    from factory.orchestrator import _round_stuck
+    from factory.pipeline.runprep import _round_stuck
 
     stuck = parse_verdict(_verdict(_finding("wrong value", file="impl.py")))
     stuck = apply_convergence(

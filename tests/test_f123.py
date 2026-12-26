@@ -32,7 +32,6 @@ from pathlib import Path
 from _support.tokens import fake_aws_key, fake_token
 
 from factory.cli import main as cli_main
-from factory.contract import load_profile
 from factory.gates import (
     _DIFF_FORMAT,
     FileChange,
@@ -42,6 +41,7 @@ from factory.gates import (
     string_only_lines,
 )
 from factory.l0 import run_l0
+from factory.profile import load_profile
 from factory.replay import patch_findings
 from factory.sentinels import (
     BUILTIN_SENTINELS,

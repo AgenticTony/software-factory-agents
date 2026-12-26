@@ -27,12 +27,14 @@ import yaml
 from _support.f63 import ledger_approve
 from _support.tokens import fake_aws_key, fake_stripe_key
 
-from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_profile
+from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.gates import FileChange
 from factory.l0 import run_l0
 from factory.l1 import L1Report
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
 from factory.prbody import PRBodyError, build_pr_body, check_pr_body
+from factory.profile import load_profile
+from factory.publish import PullRequest
 from factory.sentinels import (
     BUILTIN_SENTINELS,
     builtin_sentinel_findings,
@@ -890,7 +892,6 @@ def test_review7_risk_flags_are_computed_once(tmp_path, monkeypatch):
         calls["n"] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(sentinels_module, "matched_risk_flags", counting)
     monkeypatch.setattr(l0_module, "matched_risk_flags", counting)
     report = _run(repo, profile, task=task)
     assert report.verdict == "pass"

@@ -41,6 +41,15 @@ the public internet) are deselected by the main CI job and run in the named
 `live-network` job instead. CI (`.github/workflows/ci.yml`) runs the same
 steps plus the `typecheck` (pyright) and `wheel` install jobs.
 
+**A checkout under `$HOME` (F-55).** The sandbox denies reads under `$HOME`
+by design, so with an editable install (`.venv` mapping `factory` to the
+checkout) a SANDBOXED process cannot import the package (`PermissionError: …
+Operation not permitted: …/factory/__init__.py`). That is not a defect of
+the venv: a session needs its interpreter and the SDK inside the sandbox,
+not the package, so the suite passes. A venv proof's "imports inside a
+sandbox" half holds only for a clone outside `$HOME`.
+
+
 **Where provider credentials live (F-133).** Never inside a sandbox. A
 session's environment keeps its provider's names (`ANTHROPIC_BASE_URL`,
 `ANTHROPIC_AUTH_TOKEN`, `API_TIMEOUT_MS`), but the token's value is a

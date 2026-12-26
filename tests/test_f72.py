@@ -46,8 +46,9 @@ from _support.f72 import (
 from factory.approvals import ApprovalLedger
 from factory.approve import ApprovalError, recover_task
 from factory.config import FactoryConfig
-from factory.contract import contract_hash, load_profile
+from factory.contract import contract_hash
 from factory.orchestrator import LoopResult, run_loop
+from factory.profile import load_profile
 from factory.provider import resolve_provider
 from factory.publish import PublishError
 from factory.state import TaskQueue
@@ -642,6 +643,13 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     import factory.orchestrator as orch
 
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     env = Env72(tmp_path / "history-secret", tasks=[_dependency_task()])
     seats = Seats(impl_files=[
         {"notes.txt": f"build ref {SEAT_TOKEN}\n",
@@ -667,7 +675,9 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     def broken_push(*args, **kwargs):
         raise PublishError("git push of refs/heads/factory/x failed: boom")
 
-    monkeypatch.setattr(orch, "push_branch", broken_push)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", broken_push)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", broken_push)
+
     result = env.run(seats)
     assert result.outcome == "needs_human", result
     assert result.escalation == "pr_create_failed"
@@ -695,16 +705,16 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # with a draft PR, is re-queued (the owner's reset word, simulated the
     # state-layer way), and its next run opens a NEW draft PR: the old one
     # is closed through the close seam, best-effort and recorded.
-    import factory.orchestrator as orch_mod
+    from factory.pipeline import prpublish
 
     closed: list[str] = []
-    original_close = orch_mod.gh_pr_close
+    original_close = prpublish.gh_pr_close
 
     def recording_close(url):
         closed.append(url)
         original_close(url)
 
-    monkeypatch.setattr(orch_mod, "gh_pr_close", recording_close)
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_close", recording_close)
     env = Env72(tmp_path / "superseded",
                 tasks=[_task(budget={"size": "S", "max_attempts": 1,
                                      "max_turns": 20, "wall_clock_min": 30})])
@@ -1228,6 +1238,10 @@ def test_ac_5(tmp_path: Path, monkeypatch, capsys):
         raise RunError("gate crash (scripted)")
 
     monkeypatch.setattr(orch, "run_l1", l1_once)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", l1_once)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", l1_once)
+
     loop = run_loop(
         env.queue_path, factory_root=env.root, session_runner=runner,
         open_pr=env.open_pr, now=lambda: OFF_PEAK,

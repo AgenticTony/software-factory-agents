@@ -90,7 +90,7 @@ def this_profiles_stack_name() -> str:
     repository's own ``.factory/project.yaml`` — never typed here. The
     CI check holds every record on this repository's ledger to that
     name (F-132 review round 2), so the scripted reports must carry it."""
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     repo = Path(__file__).resolve().parents[2]
     return load_profile(repo / ".factory" / "project.yaml")["model_stack"]

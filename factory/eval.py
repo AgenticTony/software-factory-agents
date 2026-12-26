@@ -78,7 +78,6 @@ import re
 import shlex
 import shutil
 import statistics
-import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -88,7 +87,7 @@ from typing import Any, Mapping, Sequence, TypeGuard
 
 from factory import escapes
 from factory.approvals import ensure_fixture_profile_approval
-from factory.contract import ContractError, apply_profile_defaults, load_profile
+from factory.contract import ContractError, apply_profile_defaults
 from factory.egress import scrub_session_text, scrub_session_value
 from factory.gates import GateError, git_rc
 from factory.gates import git as hardened_git
@@ -100,7 +99,9 @@ from factory.l2 import (
     merge_reviews,
     parse_reviews_with_retry,
     settle_review_verdict,
+    verifier_sessions_for,
 )
+from factory.profile import load_profile
 from factory.prompts import (
     SEAT_PROMPT_FILES,
     assemble_grader_prompt,
@@ -1379,7 +1380,7 @@ def run_l2_review(
     into a union, and — when the union carries findings — the F-96
     per-finding verifier fan-out: one fresh verifier session per finding
     (a ``blocking`` or ``major`` two), run through the SAME
-    :func:`factory.orchestrator.run_verifier_fanout` the queue's own
+    :func:`factory.pipeline.reviewrun.run_verifier_fanout` the queue's own
     reviews use, so the prompts and the vote fold cannot drift (F-48
     parity, one layer down). The verdict is settled through the
     SAME shared post-review chain production renders (F-48, M-3:
@@ -1467,8 +1468,8 @@ def _l2_review(
     record the review starts."""
     from factory import orchestrator
     from factory.models import reviewer_seat_role
+    from factory.pipeline import accounting, diffwindow, gatesandbox, reviewrun, seatprompts
     from factory.prompts import assemble_verifier_prompt, reviewer_seat_prompts
-
     diff = _git(repo, "diff", "--no-color", "--no-ext-diff",
                 f"{base_ref}...{head_ref}")
     l0_dict = l0.to_dict() if l0 is not None else {}
@@ -1478,12 +1479,12 @@ def _l2_review(
     # this very diff — so the eval measures the verdict production
     # renders (F-48 parity, one layer down).
     try:
-        files = orchestrator.review_files(repo, base_ref, head_ref, diff)
-    except (GateError, orchestrator.ReviewTooLarge) as exc:
+        files = diffwindow.review_files(repo, base_ref, head_ref, diff)
+    except (GateError, diffwindow.ReviewTooLarge) as exc:
         raise EvalError(f"L2 review of {head_ref[:12]}: {exc}") from exc
     from factory.checklist import changes_from_diff, matched_items
     matched_cl = matched_items(profile, changes_from_diff(diff, files.changed))
-    prompt_text = orchestrator.review_prompt(
+    prompt_text = seatprompts.review_prompt(
         task, diff, l0_dict, l1_dict, files=files, checklist=matched_cl)
     retry_records: list = []
     # F-94 (F-48 parity): the run's seat lenses, seat for seat — and a
@@ -1532,12 +1533,12 @@ def _l2_review(
     # m-12: quota BEFORE parsing, production's order — a quota-hit
     # first-run seat is never parsed, never re-run (no tokens burned
     # against a dead quota), never counted as a retry.
-    if any(orchestrator.is_quota(r) for r in reviews):
+    if any(accounting.is_quota(r) for r in reviews):
         return None, 0
     reports, retries = parse_reviews_with_retry(
-        reviews, _rerun_review_seat, stop=orchestrator.is_quota,
+        reviews, _rerun_review_seat, stop=accounting.is_quota,
         files=files, checklist=matched_cl)
-    if any(orchestrator.is_quota(r) for r in retry_records):
+    if any(accounting.is_quota(r) for r in retry_records):
         return None, retries
     union = merge_reviews(reports)
     if union_out is not None:
@@ -1566,8 +1567,8 @@ def _l2_review(
         # hung eval session can no longer run the whole window (the
         # turn cap still bounds spend; this bounds wall clock).
         session_count = len(
-            orchestrator.verifier_sessions_for(union.findings))
-        fanout = orchestrator.run_verifier_fanout(
+            verifier_sessions_for(union.findings))
+        fanout = reviewrun.run_verifier_fanout(
             task, diff, union.findings,
             files=files,
             runner=session_runner, run_dir=repo, profile=profile,
@@ -1575,10 +1576,10 @@ def _l2_review(
             protected=list((profile.get("paths") or {}).get("protected") or []),
             system_prompt=assemble_verifier_prompt(profile),
             srt_bin_path=None, run_id=None, task_id=None, toolkit=None,
-            parallel=orchestrator.verifier_parallel(profile),
+            parallel=gatesandbox.verifier_parallel(profile),
             remaining_min=lambda: SEAT_TIMEOUT_MIN * max(1, session_count),
             timeout_cap_min=SEAT_TIMEOUT_MIN,
-            max_turns=SEAT_MAX_TURNS,
+            max_turns=SEAT_MAX_TURNS, clock=lambda: orchestrator.time.monotonic(),
         )
         ran.extend(fanout.records)
         if fanout.quota is not None:
@@ -1598,7 +1599,7 @@ def _l2_review(
     return settle_review_verdict(
         union, {}, frozenset(), delta_mode=False,
         vote=vote, reviewers=reviewers,
-        outside_diff=orchestrator.outside_diff(repo, base_ref, head_ref),
+        outside_diff=diffwindow.outside_diff(repo, base_ref, head_ref),
     ), retries
 
 
@@ -2413,8 +2414,7 @@ def grade_case(
         pass of whose grading was no vote or a failed session; ``grading``
         ``graded``, ``failed`` (a stage left unknown) or ``voided``.
     """
-    from factory import orchestrator
-
+    from factory.pipeline import accounting, gatesandbox
     findings = [finding for finding in raw if isinstance(finding, L2Finding)]
     void = {
         "stages": {stage: False for stage in escapes.STAGES}, "graded": [],
@@ -2447,14 +2447,14 @@ def grade_case(
             seat_roles=["grader"] * len(prompts),
             # The verifier fan-out's own cap: a review of N findings is
             # 2N grader sessions — a sliding pool, never all at once.
-            max_workers=orchestrator.verifier_parallel(profile),
+            max_workers=gatesandbox.verifier_parallel(profile),
         ))
         if usage_out is not None:
             usage_out.extend(records)
     except SessionConfigError as exc:
         return {**void, "grading": "voided", "voided": True,
                 "void_reason": scrub_session_text(str(exc), egress_secrets)}
-    if any(orchestrator.is_quota(record) for record in records):
+    if any(accounting.is_quota(record) for record in records):
         return {**void, "grading": "voided", "voided": True,
                 "void_reason": "grader_quota"}
     graded: list[dict] = []
@@ -2686,15 +2686,14 @@ def _case_clone(repo: Path, dest: Path, case: Mapping[str, Any]) -> None:
         EvalError: The checkout cannot be cloned, or it no longer holds
             the case's base or head commit.
     """
-    from factory.runs import GIT_HARDENING
+    from factory import gitcmd
 
     if dest.exists():
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "clone", "--quiet", "--no-checkout", "--shared",
-         "--", str(repo), str(dest)],
-        capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["clone", "--quiet", "--no-checkout", "--shared", "--", str(repo), str(dest)],
+        hardened=True, capture=True, text=True)
     if proc.returncode != 0:
         raise EvalError(
             f"case {case['id']}: the project's checkout cannot be cloned — "
@@ -2843,7 +2842,7 @@ def run_stored_cases(
     control_records: list[dict] = []
     voided = 0
     disagreements = 0
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
 
     prepared: list[tuple[StoredCase, dict, Path, tuple[str, ...], Any]] = []
     try:
@@ -5018,7 +5017,7 @@ def run_on_demand_eval(
 
     Builds a fresh SoloAdventurer fixture, runs every seeded bug and
     known-clean diff through the full validator — L0 and L1 through the
-    pinned srt sandbox (:func:`factory.orchestrator.sandboxed_runner`,
+    pinned srt sandbox (:func:`factory.pipeline.gatesandbox.sandboxed_runner`,
     the same gate path a real run uses), L2 as F-38's parallel reviewer
     and verifier over **real model sessions**
     (:func:`factory.session.run_session_sandboxed`, the default) — and
@@ -5087,15 +5086,16 @@ def _run_under_lease(factory_root: Path, out_path: "Path | None", *,
                    keep_fixture: bool, config) -> dict:
     """The eval's body, run under :func:`_eval_lease` (its signature is
     :func:`run_on_demand_eval`'s after the config is loaded)."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import RunDir, project_component
     # F-132 (review round 2): the seat prompts as they stand BEFORE the
     # first session; compared with the end of the run below.
     hashes_before = seat_prompt_hashes()
-    # F-54 (A-6): the names above are PUBLIC orchestrator entry points
-    # (review_prompt, run_verifier_fanout, gate_settings,
-    # sandboxed_runner) — the eval measures the pipeline the queue
-    # actually runs, so it calls the orchestrator's own functions, never
+    # F-54 (A-6): the names above are PUBLIC entry points (review_prompt,
+    # run_verifier_fanout on the orchestrator; gate_settings and
+    # sandboxed_runner on factory.pipeline.gatesandbox, where the
+    # orchestrator reads them too, F-55) — the eval measures the pipeline
+    # the queue actually runs, so it calls the functions the queue runs, never
     # a copy that could drift. tests/test_f54.py::test_ac_2 holds this:
     # no orchestrator private is reachable from this module.
 

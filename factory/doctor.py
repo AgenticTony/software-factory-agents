@@ -8,7 +8,7 @@ existed. Doctor fixes both halves:
 
 * it collects ALL violations through all-errors modes of the REAL
   loaders (:func:`factory.contract.iter_schema_violations`,
-  ``_semantic_violations``, ``_profile_semantic_violations``), and
+  ``_semantic_violations``, ``profile_semantic_violations``), and
 * it enumerates every repo the F-63 approval ledger records (each
   profile approval carries ``repo_path`` from F-66) plus any ``--repo``
   given, so an onboarded project is checked before it breaks mid-run.
@@ -42,13 +42,13 @@ import yaml
 from factory.contract import (
     SCHEMA_DIR,
     ContractError,
-    _profile_semantic_violations,
     _semantic_violations,
     apply_profile_defaults,
     iter_schema_violations,
     read_file,
 )
 from factory.epochs import EpochError, load_register
+from factory.profile import profile_semantic_violations
 from factory.runs import FACTORY_ROOT_DEFAULT
 
 # The named checks, in report order. One entry per check is the whole
@@ -224,7 +224,7 @@ def project_report(
                     add(_finding(
                         repo, "profile-schema",
                         f"{origin}: schema violation at {violation}"))
-                for tag, message in _profile_semantic_violations(
+                for tag, message in profile_semantic_violations(
                         data, origin):
                     add(_finding(repo, "profile-semantics", message, tag=tag))
                 if data.get("checklist"):

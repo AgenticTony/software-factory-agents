@@ -42,6 +42,7 @@ from collections import namedtuple
 from collections.abc import Callable
 from pathlib import Path
 
+from factory import gitcmd
 from factory.approvals import (
     PROFILE_SECURITY_GROUPS,
     ApprovalLedger,
@@ -53,7 +54,6 @@ from factory.contract import (
     ContractError,
     acceptance_hash,
     budget_floor,
-    load_profile,
 )
 from factory.contractreview import approval_lines as contract_review_lines
 from factory.egress import escape_approval_text
@@ -73,9 +73,10 @@ from factory.gates import (
     scope_matches as _scope_match,
 )
 from factory.mergeorder import gh_pr_state
+from factory.profile import load_profile
 from factory.progress import ProgressLog, ProgressLogError
 from factory.publish import PublishError, PushRefused, gh_pr_ready
-from factory.runs import FACTORY_ROOT_DEFAULT
+from factory.runs import FACTORY_ROOT_DEFAULT, now_iso
 from factory.state import (
     ELIGIBLE_KINDS,
     RunInProgressError,
@@ -84,7 +85,6 @@ from factory.state import (
     credential_recovery_eligible,
     holds_normal_pr,
     keep_pr_eligible,
-    now_iso,
     open_owner_steps,
     park_class,
     park_label,
@@ -234,8 +234,8 @@ def default_approver() -> str:
         user name. Overridable with ``--approved-by``.
     """
     try:
-        result = subprocess.run(
-            ["git", "config", "user.name"], capture_output=True, text=True, check=True
+        result = gitcmd.run(
+            ["config", "user.name"], capture=True, text=True, check=True
         )
         name = result.stdout.strip()
     except (OSError, subprocess.CalledProcessError):
@@ -1010,7 +1010,7 @@ def _recover_revalidate_task(
     closed. Refusals write NOTHING. On the owner's word the command
     re-validates the PR's CURRENT remote head against the current
     remote default head through the sweep's OWN code path (the shared
-    :func:`factory.orchestrator.revalidate_stale_pr` — the one re-run
+    :func:`factory.pipeline.sweep.revalidate_stale_pr` — the one re-run
     included, never a copy), under the run lease like every queue
     writer. A pass needs no confirmation prompt: the passing
     re-validation IS the evidence — the task moves
@@ -1024,8 +1024,8 @@ def _recover_revalidate_task(
     never called.
     """
     from factory.approvals import require_profile_approval
-    from factory.contract import contract_hash, load_profile
-    from factory.orchestrator import revalidate_stale_pr
+    from factory.contract import contract_hash
+    from factory.pipeline.sweep import revalidate_stale_pr
     from factory.publish import PublishError as _PublishError
 
     factory_root = factory_root or FACTORY_ROOT_DEFAULT
@@ -1175,8 +1175,8 @@ def _vouch_revalidate_head(
     vouch unblocks a round that will run gates — acting).
     """
     from factory.approvals import ApprovalLedger, require_profile_approval
-    from factory.contract import contract_hash, load_profile
-    from factory.orchestrator import _ls_remote_heads
+    from factory.contract import contract_hash
+    from factory.pipeline import gitio
     from factory.publish import PublishError as _PublishError
 
     factory_root = factory_root or FACTORY_ROOT_DEFAULT
@@ -1224,7 +1224,7 @@ def _vouch_revalidate_head(
     import re as _re
 
     if head is None or not _re.fullmatch(r"[0-9a-f]{12,40}", head):
-        current = _ls_remote_heads(profile["repo"]["remote"],
+        current = gitio._ls_remote_heads(profile["repo"]["remote"],
                                    (branch,)).get(branch, "")
         raise ApprovalError(
             f"{task_id}: an in_review head vouch must NAME the head you "
@@ -1244,9 +1244,9 @@ def _vouch_revalidate_head(
     from factory.state import RunInProgressError as _RunInProgressError
     try:
         with queue.idle_lease():
-            first = _ls_remote_heads(profile["repo"]["remote"],
+            first = gitio._ls_remote_heads(profile["repo"]["remote"],
                                      (branch,)).get(branch, "")
-            second = _ls_remote_heads(profile["repo"]["remote"],
+            second = gitio._ls_remote_heads(profile["repo"]["remote"],
                                       (branch,)).get(branch, "")
             if not first or not second or first != second:
                 shown = (first or "nothing", second or "nothing")
@@ -1433,7 +1433,7 @@ def _recover_escalation_pr(
     waiver (task, escalation, head SHA, evidence, who, when) in the
     approval ledger, re-run L0 on that exact SHA with ONLY that class
     waived and continue L1 and review as a normal round
-    (:func:`factory.orchestrator.recover_accept_round`); on pass, mark
+    (:func:`factory.pipeline.acceptrecovery.recover_accept_round`); on pass, mark
     the PR ready and move the task ``needs_human → in_review``. Any new
     commit on the branch voids the waiver (the head is re-read before
     the ready mark). A failed re-run keeps the task ``needs_human`` with
@@ -1572,8 +1572,8 @@ def _recover_escalation_pr(
     )
     if not confirm(f"Accept {escalation} on {task_id} at {head[:12]}?"):
         raise ApprovalDeclined(f"{task_id}: escalation acceptance declined")
-    from factory.orchestrator import recover_accept_round
-
+    from factory.orchestrator import BUILTIN_LAYER_RUNS
+    from factory.pipeline.acceptrecovery import recover_accept_round
     try:
         new_status = recover_accept_round(
             queue, task_id,
@@ -1585,7 +1585,7 @@ def _recover_escalation_pr(
             factory_root=(factory_root or FACTORY_ROOT_DEFAULT),
             session_runner=session_runner,
             pr_head=pr_head or gh_pr_head_sha,
-            pr_ready=pr_ready or gh_pr_ready,
+            pr_ready=pr_ready or gh_pr_ready, builtin_runs=BUILTIN_LAYER_RUNS,
         )
     except RunError as exc:
         raise ApprovalError(str(exc)) from exc

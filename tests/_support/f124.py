@@ -175,7 +175,7 @@ def list_size_repo(tmp: Path, name: str, target: int,
     directory, so the section is exact to the character."""
     from factory.gates import FileChange
     from factory.l2 import ReviewFiles
-    from factory.orchestrator import _changed_files_section
+    from factory.pipeline.diffwindow import _changed_files_section
 
     def paths_of(pad: int, extra: int) -> list[str]:
         return [f"src/{'d' * pad}/" + ("e" * extra + "/" if i == 0 else "")
@@ -461,7 +461,7 @@ def review_files_of(repo: Path, base: str, head: str, *, delta_base=None,
                     delta=None):
     """The production review context over a real repo (F-124). Imported
     here, lazily: the name does not exist on the pre-F-124 tree."""
-    from factory.orchestrator import review_files
+    from factory.pipeline.diffwindow import review_files
 
     return review_files(repo, base, head, delta_base=delta_base, delta=delta)
 

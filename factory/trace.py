@@ -60,9 +60,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from factory.egress import check_secrets, strip_control_sequences
-from factory.runs import RUN_ID_RE, project_component
+from factory.runs import RUN_ID_RE, now_iso, project_component
 from factory.sentinels import redact_credentials, scrub_literal
-from factory.state import now_iso
 
 
 class TraceError(Exception):
@@ -314,7 +313,7 @@ class TraceWriter:
 
         ``api_status`` (F-122) is the provider's HTTP error status the
         session died on, as data, beside the ``reason`` row — the
-        classifier's input (``factory.orchestrator.is_quota``), so a
+        classifier's input (``factory.pipeline.accounting.is_quota``), so a
         trace shows WHY a run stopped as quota when the reason alone
         does not say. Only a non-bool int renders; a record built before
         F-122 or carrying any other shape renders None.

@@ -75,13 +75,13 @@ import json
 import re
 import shutil
 import signal
-import subprocess
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
+from factory import gitcmd
 from factory.approvals import ApprovalLedger
 from factory.config import (
     CONFIG_FILE,
@@ -97,7 +97,6 @@ from factory.contract import (
     acceptance_hash,
     escape_recorded_text,
     iter_schema_violations,
-    load_profile,
     load_tasks,
 )
 from factory.epochs import current_epoch
@@ -124,10 +123,10 @@ from factory.l1 import DEFAULT_TEST_REF, _ref_command, not_collected_evidence
 # through the sandboxed GATE runner — the replay head is agent code
 # (gates.run_command is the fixtures-only shape its own docstring
 # disclaims for production).
-from factory.orchestrator import gate_settings, sandboxed_runner
+from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
+from factory.profile import load_profile
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunDir,
     cleanup_run,
     create_run,
@@ -326,9 +325,9 @@ def _resolve_project_repo(factory_root: Path | str | None,
 
 
 def _git_out(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(repo), *args],
-        capture_output=True, text=True,
+    proc = gitcmd.run(
+        ["-C", str(repo), *args],
+        hardened=True, capture=True, text=True,
     )
     if proc.returncode != 0:
         raise BenchError(
@@ -341,9 +340,9 @@ def _git_out(repo: Path, *args: str) -> str:
 def _git_raw(repo: Path, *args: str) -> str:
     """Like :func:`_git_out` but WITHOUT the strip: a blob's exact bytes
     (the hidden tests are stored verbatim)."""
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(repo), *args],
-        capture_output=True, text=True,
+    proc = gitcmd.run(
+        ["-C", str(repo), *args],
+        hardened=True, capture=True, text=True,
     )
     if proc.returncode != 0:
         raise BenchError(
@@ -354,9 +353,9 @@ def _git_raw(repo: Path, *args: str) -> str:
 
 
 def _git_ok(repo: Path, *args: str) -> bool:
-    return subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(repo), *args],
-        capture_output=True, text=True,
+    return gitcmd.run(
+        ["-C", str(repo), *args],
+        hardened=True, capture=True, text=True,
     ).returncode == 0
 
 
@@ -1601,20 +1600,20 @@ def _proof_clone(repo: Path, dest: Path, head: str) -> Path:
     fetched BY SHA (A2: merged branches get deleted, so no ref may
     reach the head; the upload-pack override serves the exact commit
     the task record names)."""
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "clone", "--quiet", str(repo), str(dest)],
-        capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["clone", "--quiet", str(repo), str(dest)],
+        hardened=True, capture=True, text=True,
+    )
     if proc.returncode != 0:
         raise BenchError(
             f"cannot clone {repo} for the add-time proofs: "
             f"{proc.stderr.strip()[:400]}"
         )
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(dest), "fetch", "--quiet",
-         "--no-tags",
-         "--upload-pack",
-         "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-         str(repo), head], capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["-C", str(dest), "fetch", "--quiet", "--no-tags", "--upload-pack",
+         "git -c uploadpack.allowAnySHA1InWant=true upload-pack", str(repo), head],
+        hardened=True, capture=True, text=True,
+    )
     if proc.returncode != 0 or not _git_ok(dest, "cat-file", "-e",
                                            f"{head}^{{commit}}"):
         raise BenchError(
@@ -1720,9 +1719,10 @@ def sanitize_origin(source: Path, dest: Path, base: str,
         BenchError: the construction or the verification failed.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "clone", "--quiet", str(source),
-         str(dest)], capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["clone", "--quiet", str(source), str(dest)],
+        hardened=True, capture=True, text=True,
+    )
     if proc.returncode != 0:
         raise BenchError(
             f"cannot clone {source} for the replay: "
@@ -1744,17 +1744,19 @@ def sanitize_origin(source: Path, dest: Path, base: str,
                       ignore_errors=True)
     for name in ("ORIG_HEAD", "FETCH_HEAD"):
         (dest / ".git" / name).unlink(missing_ok=True)
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(dest), "remote", "remove",
-         "origin"], capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["-C", str(dest), "remote", "remove", "origin"],
+        hardened=True, capture=True, text=True,
+    )
     if proc.returncode != 0:
         raise BenchError(
             f"cannot remove the clone's remote: {proc.stderr.strip()[:300]}"
         )
     hardened_git(dest, "reflog", "expire", "--expire=now", "--all")
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(dest), "gc", "--prune=now",
-         "--quiet"], capture_output=True, text=True)
+    proc = gitcmd.run(
+        ["-C", str(dest), "gc", "--prune=now", "--quiet"],
+        hardened=True, capture=True, text=True,
+    )
     if proc.returncode != 0:
         raise BenchError(
             f"cannot rebuild the origin's packs: {proc.stderr.strip()[:300]}"
@@ -1830,9 +1832,10 @@ def _base_absent_markers(origin: Path, markers: list) -> list:
     the marker (fail closed)."""
     kept: list[str] = []
     for marker in markers:
-        proc = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(origin), "grep", "-q",
-             "-I", "-F", "--", marker], capture_output=True, text=True)
+        proc = gitcmd.run(
+            ["-C", str(origin), "grep", "-q", "-I", "-F", "--", marker],
+            hardened=True, capture=True, text=True,
+        )
         if proc.returncode == 0:
             continue  # the base tree already holds it
         kept.append(marker)
@@ -2005,7 +2008,7 @@ def _replay_one(item: BenchItem, factory_root: Path, run_root: Path,
         profile=profile, factory_root=scratch,
         session_runner=seat_runner, open_pr=score_pr, config=config,
         now=lambda: datetime.now(timezone.utc), srt_bin_path=None,
-        gate_timeout_sec=600,
+        gate_timeout_sec=600, monotonic=lambda: orchestrator.time.monotonic(),  # F-55: late-bound
     )
     # AC-2's artefact check, run BEFORE any session starts: everything
     # the parent has built so far (the queue, the scratch, the origin)

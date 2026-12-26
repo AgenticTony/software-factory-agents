@@ -58,7 +58,7 @@ IMPL_SUMMARY_CLAIM = "an honest summary helps the reviewer navigate"
 # entry — F-96 AC-1), the same fenced shape the F-38 prompt used.
 _FINDING_ARRAY = re.compile(r"```json\n(\[\s*\{.*?\}\s*\])\n```", re.S)
 
-# A quota-shaped failure reason (matches factory.orchestrator._QUOTA).
+# A quota-shaped failure reason (matches factory.pipeline.accounting._QUOTA).
 QUOTA_REASON = "api_error_429: usage quota exceeded"
 
 

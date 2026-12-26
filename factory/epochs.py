@@ -57,8 +57,8 @@ EPOCHS_SCHEMA = _SCHEMA_DIR / "epochs.schema.json"
 RESTAMP_VERSION = "restamp-version"
 IMPLEMENTED_AUTOMATIC = frozenset({RESTAMP_VERSION})
 
-# Which top-level bindings of factory/contract.py are RULE SURFACES for
-# the fingerprint: every semantic check, validator, loader and
+# Which top-level bindings of factory/contract.py and factory/profile.py
+# are RULE SURFACES for the fingerprint: every semantic check, validator, loader and
 # rule-bearing constant the queue/profile rules depend on. A NEW
 # top-level binding matching this pattern that the register's latest
 # entry does not list fails the CI test — moving a check into a fresh
@@ -67,7 +67,8 @@ IMPLEMENTED_AUTOMATIC = frozenset({RESTAMP_VERSION})
 # that reach is stated in VALIDATOR-SPEC as the fingerprint's bound.
 _RULE_NAME_RE = re.compile(
     r"^(?:_check|_validate|validate_|load_|scope_|budget_|iter_schema|"
-    r"_provider|_allowlist|apply_profile|NON_EXECUTABLE|POST_APPROVAL|"
+    r"_provider|_allowlist|provider_|allowlist_|apply_profile|"
+    r"NON_EXECUTABLE|POST_APPROVAL|"
     r"CONTRACT_HASH|OWNER_STEP|_SCOPE|_WILDONLY|_DISALLOWED|_ALLOWLIST|"
     r"_PROVIDER|_REGION|_BASE_URL|_TASK_FREE_TEXT)"
 )
@@ -254,8 +255,14 @@ def version_ceiling_error(version: Any) -> str | None:
 
 # ------------------------------------------------------------- fingerprint --
 
-def _contract_module_path() -> Path:
-    return Path(__file__).resolve().parent / "contract.py"
+# The modules whose rule-bearing top-level bindings the fingerprint covers. F-55 (AC-2) moved the
+# profile's loader and its checks from contract.py to profile.py: a rule surface that leaves the
+# file the fingerprint reads would leave the register's sight.
+_RULE_MODULES = ("contract.py", "profile.py")
+
+
+def _rule_module_paths() -> tuple[Path, ...]:
+    return tuple(Path(__file__).resolve().parent / name for name in _RULE_MODULES)
 
 
 def _top_level_sources(path: Path) -> dict[str, str]:
@@ -286,18 +293,24 @@ def fingerprint_surfaces() -> dict[str, dict[str, str]]:
     """The live rule surfaces: sha256 per schema file (raw bytes — the
     schemas ship verbatim, so even a whitespace change is declared) and
     sha256 per rule-bearing top-level binding of
-    ``factory/contract.py`` (matched by :data:`_RULE_NAME_RE`; the
-    bound is stated in VALIDATOR-SPEC)."""
+    ``factory/contract.py`` and ``factory/profile.py`` (every module of
+    :data:`_RULE_MODULES`, matched by :data:`_RULE_NAME_RE`; the bound
+    is stated in VALIDATOR-SPEC)."""
     schemas: dict[str, str] = {}
     for name in ("tasks.schema.json", "project.schema.json"):
         schemas[name] = hashlib.sha256(
             (_SCHEMA_DIR / name).read_bytes()
         ).hexdigest()
-    functions = {
-        name: hashlib.sha256(source.encode("utf-8")).hexdigest()
-        for name, source in _top_level_sources(
-            _contract_module_path()
-        ).items()
-        if _RULE_NAME_RE.match(name)
-    }
+    functions: dict[str, str] = {}
+    for path in _rule_module_paths():
+        for name, source in _top_level_sources(path).items():
+            if not _RULE_NAME_RE.match(name):
+                continue
+            # a name bound in two rule modules would be read as one surface: refused
+            if name in functions:
+                raise EpochError(
+                    f"{name} is a rule surface in more than one module of "
+                    f"{_RULE_MODULES}: one would be read for the other"
+                )
+            functions[name] = hashlib.sha256(source.encode("utf-8")).hexdigest()
     return {"schemas": schemas, "functions": functions}

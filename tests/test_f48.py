@@ -163,27 +163,33 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     """
     from factory import eval as eval_module
     from factory import l2 as l2_module
-    from factory import orchestrator as orchestrator_module
+    from factory.pipeline import acceptrecovery, reviewrun
 
     # One function object, bound in the module that owns the verdict
-    # primitives and in both consumers.
+    # primitives and in every consumer: eval, the round's review (reviewrun)
+    # and the accept round (acceptrecovery — F-55 S2d, slice B; the
+    # orchestrator binds it no more).
     shared = l2_module.settle_review_verdict
     assert eval_module.settle_review_verdict is shared
-    assert orchestrator_module.settle_review_verdict is shared
+    assert reviewrun.settle_review_verdict is shared
+    assert acceptrecovery.settle_review_verdict is shared
 
     # The real orchestrator path: one scripted pass round through
     # run_once (the test_f38 harness), the shared symbol spied where the
-    # orchestrator bound it, delegating to the real function.
+    # review reads it, delegating to the real function.
     from _support.f38 import Env, Fanout, _one_round_task, _verdict
 
     orch_calls: list[dict] = []
-    real = orchestrator_module.settle_review_verdict
+    real = reviewrun.settle_review_verdict
 
     def orch_spy(union, prior, delta_files, **kwargs):
         orch_calls.append(kwargs)
         return real(union, prior, delta_files, **kwargs)
 
-    monkeypatch.setattr(orchestrator_module, "settle_review_verdict", orch_spy)
+    monkeypatch.setattr(reviewrun, "settle_review_verdict", orch_spy)
+    # F-55 S2d, slice B: the accept round reads it through acceptrecovery — the
+    # same spy on that home.
+    monkeypatch.setattr(acceptrecovery, "settle_review_verdict", orch_spy)
     env = Env(tmp_path / "orch", tasks=[_one_round_task()])
     result = env.run(Fanout(reviews=_verdict()))  # a clean one-round pass
     assert result.outcome == "pr_opened", result
@@ -193,7 +199,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     assert orch_calls[0]["vote"] is None  # no findings -> no verifier ran
 
     # The real eval path: one scripted seed review through run_seed.
-    monkeypatch.setattr(orchestrator_module, "settle_review_verdict", real)
+    monkeypatch.setattr(reviewrun, "settle_review_verdict", real)
+    monkeypatch.setattr(acceptrecovery, "settle_review_verdict", real)
     eval_calls: list[dict] = []
 
     def eval_spy(union, prior, delta_files, **kwargs):

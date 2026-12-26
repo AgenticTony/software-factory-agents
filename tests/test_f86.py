@@ -52,7 +52,7 @@ def test_ac_1(tmp_path):
     attempt's own budgets), the full L0 runs again, and a pass continues
     to L1 and review as if L0 had passed first time."""
     env = env86(tmp_path)
-    from factory.orchestrator import LINT_REPAIR_TURN_CAP
+    from factory.pipeline.gaterun import LINT_REPAIR_TURN_CAP
 
     seats = RepairSeats(
         impl_files=[{"impl.py": IMPL_LINTY}],
@@ -183,7 +183,7 @@ def test_ac_1_no_repair_beside_escalation(tmp_path):
 def test_ac_1_unfunded_turns(tmp_path):
     """No repair runs when the attempt's implementer turns cannot fund
     one: the refusal is traced, naming the cap."""
-    from factory.orchestrator import LINT_REPAIR_TURN_CAP
+    from factory.pipeline.gaterun import LINT_REPAIR_TURN_CAP
 
     env = env86(tmp_path, tasks=[_task(budget=_budget(1, max_turns=4))])
     seats = RepairSeats(
@@ -394,7 +394,7 @@ def test_eligibility_id_whitelist():
     a forged finding wearing the command's prefix never triggers a
     repair session on its own."""
     from factory.gates import Finding
-    from factory.orchestrator import _lint_repair_commands
+    from factory.pipeline.gaterun import _lint_repair_commands
 
     profile = {"commands": {"lint": "ruff check .", "test": "pytest -q"}}
     # the honest shape: lint's own new_error
@@ -422,18 +422,28 @@ def test_gate_crash_first_pass_no_leak(tmp_path, monkeypatch):
     cleans its clone, and the attempt's note carries the gate's own
     error — never an UnboundLocalError masking it."""
     import factory.orchestrator as orch
-    from factory.l0 import GateError
+    from factory.gates import GateError
 
     env = env86(tmp_path, tasks=[_task(budget=_budget(1))])
     created = []
     real_create = orch.create_run
     monkeypatch.setattr(orch, "create_run",
                         _spying_create(created, real_create))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", _spying_create(created, real_create))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", orch.create_run)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", orch.create_run)
+
 
     def boom(*args, **kwargs):
         raise GateError("checkout HEAD abc is not head_ref PROBE")
 
-    monkeypatch.setattr(orch, "run_l0", boom)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", boom)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", boom)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", boom)
+
     seats = RepairSeats(impl_files=[{"impl.py": IMPL_LINTY}])
     result = env.run(seats)
     assert result.outcome == "error"
@@ -452,14 +462,21 @@ def test_gate_crash_second_pass_no_leak(tmp_path, monkeypatch):
     pass (after a repair committed) cleans THAT clone too — the pass
     that raised owns its clone, whichever pass it is."""
     import factory.orchestrator as orch
-    from factory.l0 import GateError
+    from factory.gates import GateError
+    from factory.pipeline import gaterun
 
     env = env86(tmp_path, tasks=[_task(budget=_budget(1))])
     created = []
     real_create = orch.create_run
     monkeypatch.setattr(orch, "create_run",
                         _spying_create(created, real_create))
-    real_run_l0 = orch.run_l0
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", _spying_create(created, real_create))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", orch.create_run)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", orch.create_run)
+
+    real_run_l0 = gaterun.run_l0
     calls = {"n": 0}
 
     def flaky(*args, **kwargs):
@@ -468,7 +485,11 @@ def test_gate_crash_second_pass_no_leak(tmp_path, monkeypatch):
             return real_run_l0(*args, **kwargs)
         raise GateError("checkout HEAD abc is not head_ref PROBE-2")
 
-    monkeypatch.setattr(orch, "run_l0", flaky)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", flaky)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", flaky)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", flaky)
+
     seats = RepairSeats(
         impl_files=[{"impl.py": IMPL_LINTY}],
         repair_files=[{"impl.py": REPAIR_GOOD}],
@@ -525,7 +546,7 @@ def test_residual_suppression_reaches_review(tmp_path):
 def test_fit_refusals():
     """The funding rule (unit): turns, wall clock and the peak window
     each refuse a repair, naming what refused."""
-    from factory.orchestrator import (
+    from factory.pipeline.gaterun import (
         LINT_REPAIR_MIN_TURNS,
         LINT_REPAIR_TURN_CAP,
         _lint_repair_fit,
@@ -574,7 +595,7 @@ def test_prompt_is_fence_and_escape_safe():
     break out, and embedded instructions stay data."""
     from factory.gates import CommandResult, Finding
     from factory.l0 import L0Report
-    from factory.orchestrator import _lint_repair_prompt
+    from factory.pipeline.seatprompts import _lint_repair_prompt
 
     hostile = (
         "impl.py:1:1: F401 \x1b[31m`os` imported but unused\x1b[0m\r"

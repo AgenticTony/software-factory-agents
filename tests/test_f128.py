@@ -25,10 +25,11 @@ from _support.f128 import (
 
 from factory import gatemodes
 from factory.approvals import PROFILE_SECURITY_GROUPS, ApprovalLedgerError
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
 from factory.gates import run_command
 from factory.l0 import run_l0
 from factory.prbody import build_pr_body, check_pr_body
+from factory.profile import load_profile
 from factory.prompts import PROMPTS_DIR
 
 # The pin's line in tests/test_f09.py: no test imports another test module
@@ -644,7 +645,7 @@ def _token_gone(token: str) -> bool:
 def test_sandbox_kills_backgrounded_process(tmp_path: Path):
     """B2: through the real sandboxed_runner a backgrounded process is
     killed after a pass and on a timeout."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import cleanup_run, create_run
     from factory.verify import run_verify
 
@@ -755,6 +756,10 @@ def test_orchestrator_sites(tmp_path: Path, monkeypatch):
         )
 
     monkeypatch.setattr(orchestrator, "run_l1", lambda *a, **kw: L1Report(verdict="pass"))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", lambda *a, **kw: L1Report(verdict="pass"))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", orchestrator.run_l1)
+
     monkeypatch.setattr(orchestrator, "_keep_wip", lambda *a, **kw: None)
     monkeypatch.setattr(orchestrator, "run_verify_after_l1", spy_run_verify_after_l1)
 
@@ -922,7 +927,7 @@ def test_runner_required_and_evidence_size_cap(tmp_path: Path, monkeypatch):
 
 def test_sandbox_strips_credentials_and_blocks_egress(tmp_path: Path, monkeypatch):
     """Verify under sandboxed_runner strips credential-shaped env vars and blocks unlisted hosts."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
     from factory.runs import cleanup_run, create_run
     from factory.verify import run_verify
 

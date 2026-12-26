@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from factory.contract import ContractError, acceptance_hash, load_profile, load_tasks
+from factory.contract import ContractError, acceptance_hash, load_tasks
+from factory.profile import load_profile
 
 REPO = Path(__file__).resolve().parent.parent
 

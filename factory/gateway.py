@@ -72,7 +72,7 @@ from typing import IO, Any, Sequence
 from urllib.parse import urlsplit
 
 import factory
-from factory.state import _atomic_write_json
+from factory.state import atomic_write_json
 
 __all__ = [
     "ANOTHER_HOST",
@@ -1865,7 +1865,7 @@ async def _serve(gateway: _Gateway, sock: Path, state_dir: Path,
         "gateway_pid": os.getpid(), "orchestrator_pid": orchestrator_pid,
         "nonce": gateway.nonce, "socket": str(sock), "seat": gateway.seat,
         "kind": gateway.kind, "host": gateway.host, "status": "live"}
-    _atomic_write_json(state_dir / "state.json", state)
+    atomic_write_json(state_dir / "state.json", state)
     gateway.recorder.event("ready", pid=os.getpid(), socket=str(sock),
                            provider=gateway.kind, host=gateway.host)
     print("READY " + json.dumps({"pid": os.getpid(), "nonce": gateway.nonce}),
@@ -1925,9 +1925,9 @@ async def _serve(gateway: _Gateway, sock: Path, state_dir: Path,
     # siblings go while a straggler of its own is still up): the record
     # of how it ended is still written
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _atomic_write_json(state_dir / "summary.json", summary)
+    atomic_write_json(state_dir / "summary.json", summary)
     state["status"] = "stopped"
-    _atomic_write_json(state_dir / "state.json", state)
+    atomic_write_json(state_dir / "state.json", state)
     return 0
 
 

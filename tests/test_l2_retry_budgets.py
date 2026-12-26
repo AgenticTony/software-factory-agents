@@ -32,7 +32,7 @@ from pathlib import Path
 from _support.f23 import Env, Scripted, _finding, _review_rounds, _verdict
 
 from factory.l2 import parse_reviews_with_retry
-from factory.orchestrator import _retry_budget, is_quota
+from factory.pipeline.accounting import _retry_budget, is_quota
 from factory.session import SessionRecord
 
 GARBAGE = "Reviewer notes: the diff looks fine (no JSON)."
@@ -54,7 +54,7 @@ def test_retry_budget_grants_the_fixed_reviewer_cap():
     record funds or drains them (the old remainder arithmetic read the
     session-writable num_turns, so the fit no longer takes records at
     all); only the wall clock is recomputed."""
-    from factory.orchestrator import REVIEWER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
 
     budget = {"max_turns": 40, "wall_clock_min": 10.0}
     # The take-nothing baseline, the window after a 5-minute spend, and
@@ -211,7 +211,7 @@ def test_turn_spent_budget_still_runs_one_rerun_per_seat(tmp_path):
     re-run — every invalid seat still gets its ONE retry at the fixed
     REVIEWER_TURN_CAP; the round stays fail-closed (every attempt's
     review void) and the task runs out of attempts, never of retries."""
-    from factory.orchestrator import REVIEWER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
 
     env = Env(tmp_path)
     seats = Scripted(impls=Scripted.MOVING,
@@ -245,7 +245,8 @@ def test_a_retry_never_starves_the_verifier(tmp_path):
     (budget_exhausted -> needs_human) a task that would otherwise fail a
     normal round. The round-1 seats die, their re-runs rescue them, the
     PR ships."""
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
 
     env = Env(tmp_path)
     seats = Scripted(impls=Scripted.MOVING,
@@ -480,6 +481,10 @@ def test_the_real_session_seconds_refuses_later_re_runs(
     env = Env(tmp_path)
     clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
     seats = Scripted(impls=Scripted.MOVING,
                      reviews=("not verdict json at all",))
     base_call = seats.__call__

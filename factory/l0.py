@@ -588,7 +588,7 @@ def check_diff_policy(profile: dict, changes: list, task: dict | None = None,
                         file=path,
                     )
                 )
-            # The gate runner's venv (factory/orchestrator._create_gate_venv)
+            # The gate runner's venv (factory.pipeline.gatesandbox._create_gate_venv)
             # is factory infrastructure inside the clone: a tracked path
             # under .venv/ means an implementer `git add -f`-ed planted
             # environment (a .pth is imported code) into the tree the gates

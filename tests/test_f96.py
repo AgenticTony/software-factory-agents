@@ -334,6 +334,10 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # publishes unverified.
     fake = _FakeTime()
     monkeypatch.setattr(orchestrator, "time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
+
     burned = VoteSeats(conformance=_verdict(minors[0], declared="pass"),
                        hunt=_verdict(declared="pass"))
 
@@ -360,6 +364,10 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # verify that silently drops the unverified findings.
     fake2 = _FakeTime()
     monkeypatch.setattr(orchestrator, "time", fake2)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake2)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake2)
+
     mid = VoteSeats(conformance=_verdict(*minors, declared="pass"),
                     hunt=_verdict(declared="pass"))
 
@@ -376,12 +384,16 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # the real clock back: the parity arm below must not inherit the
     # burned one (its pool admissions would all refuse).
     monkeypatch.setattr(orchestrator, "time", __import__("time"))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", __import__('time'))
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", __import__('time'))
+
 
     # Parity (F-48): the eval's verifier fan-out sends the same
     # per-finding prompts the run sent, and the attempt's
     # prompt_versions carries the verifier hash.
     attempt = env.task()["attempts"][-1]
-    from factory.contract import load_profile
+    from factory.profile import load_profile
     from factory.prompts import prompt_versions
 
     loaded = load_profile(env.queue_path.parent / "project.yaml")
@@ -710,7 +722,7 @@ def test_accept_round_repairs_in_the_sessions_own_home(tmp_path: Path):
     settings — a wave-2 malformed vote's repair call carries that
     session's own ``-vN`` settings path, through the accept path's own
     fan-out (run_accept_verifier_fanout -> accept_collect_vote)."""
-    from factory.orchestrator import run_accept_verifier_fanout
+    from factory.pipeline.acceptrecovery import run_accept_verifier_fanout
 
     major_a = _finding("R2C-A major: the row lies", severity="major")
     major_b = _finding("R2C-B major: scope creep", severity="major")
@@ -761,7 +773,7 @@ def test_accept_window_is_one_total_window(tmp_path: Path, monkeypatch):
     across every wave — a second wave that no longer fits starves, and
     (finding 4) the returned vote SAYS the fan-out did not finish."""
     from factory import orchestrator
-    from factory.orchestrator import run_accept_verifier_fanout
+    from factory.pipeline.acceptrecovery import run_accept_verifier_fanout
 
     class _Burn:
         def __init__(self):
@@ -774,6 +786,10 @@ def test_accept_window_is_one_total_window(tmp_path: Path, monkeypatch):
 
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
+
     minors = [_finding(f"R2-WIN minor {i}: wording {i}", severity="minor")
               for i in range(1, 4)]  # 3 sessions, sliding cap 2
     # 50 minutes per clock tick from session 1's start: the window
@@ -801,7 +817,7 @@ def test_accept_quota_is_visible_and_keeps_everything(tmp_path: Path):
     """Round-2 finding 4 (the quota arm): a quota-dead verifier session
     on the accept path keeps every finding — with a verifier_error
     naming that verification did not finish, never a silent no-vote."""
-    from factory.orchestrator import run_accept_verifier_fanout
+    from factory.pipeline.acceptrecovery import run_accept_verifier_fanout
 
     major = _finding("R2-QUOTA major: the row lies", severity="major")
     union = _union_of(major)
@@ -826,7 +842,7 @@ def test_accept_repair_spends_the_same_window(tmp_path: Path, monkeypatch):
     waves — a spent window means NO repair call (the invalid-vote
     outcome stands, the finding kept), not a fresh 30 minutes."""
     from factory import orchestrator
-    from factory.orchestrator import run_accept_verifier_fanout
+    from factory.pipeline.acceptrecovery import run_accept_verifier_fanout
 
     class _Burn:
         def __init__(self):
@@ -839,6 +855,10 @@ def test_accept_repair_spends_the_same_window(tmp_path: Path, monkeypatch):
 
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
+
     minor = _finding("R3-WINDOW minor: rename helper", severity="minor")
     union = _union_of(minor)
     seats = VoteSeats(conformance=_verdict(), hunt=_verdict(),
@@ -1049,7 +1069,8 @@ def test_session_timeout_is_read_at_admission(tmp_path: Path):
     """Round-5 fix 1: each session's timeout is the window remaining
     AT ITS ADMISSION, not at pool start — a session admitted at minute
     55 of a 60-minute window gets ~5 minutes, never a fresh 60."""
-    from factory.orchestrator import run_verifier_fanout
+    import factory.orchestrator as orchestrator
+    from factory.pipeline.reviewrun import run_verifier_fanout
 
     majors = [_finding(f"R5-TIMEOUT major {i}: scope creep {i}",
                        severity="major") for i in range(1, 3)]
@@ -1081,6 +1102,7 @@ def test_session_timeout_is_read_at_admission(tmp_path: Path):
         factory_root=None, protected=[], system_prompt="sys",
         srt_bin_path=None, run_id=None, task_id="T-1", toolkit=None,
         parallel=1, remaining_min=remaining_min,
+        clock=lambda: orchestrator.time.monotonic(),
     )
     timeouts = sorted(kw["timeout_min"] for kw in captured)
     assert len(captured) == 4, [k.get("timeout_min") for k in captured]
@@ -1167,7 +1189,8 @@ def test_on_record_fires_as_each_session_ends(tmp_path: Path):
     1's, not after the whole pool returns."""
     import threading
 
-    from factory.orchestrator import run_verifier_fanout
+    import factory.orchestrator as orchestrator
+    from factory.pipeline.reviewrun import run_verifier_fanout
 
     minors = [_finding("R5-TRACE-SLOW minor: the slow one", severity="minor"),
               _finding("R5-TRACE-FAST minor: the fast one", severity="minor")]
@@ -1201,6 +1224,7 @@ def test_on_record_fires_as_each_session_ends(tmp_path: Path):
             srt_bin_path=None, run_id=None, task_id="T-1", toolkit=None,
             parallel=2, remaining_min=lambda: 30.0,
             on_record=on_record,
+            clock=lambda: orchestrator.time.monotonic(),
         )
     finally:
         release.set()
@@ -1222,7 +1246,7 @@ def test_eval_starved_pool_voids_the_review(tmp_path: Path, monkeypatch):
 
     from factory import eval as eval_module
     from factory import orchestrator
-    from factory.contract import load_profile
+    from factory.profile import load_profile
     from factory.session import run_settings_base  # noqa: F401 (shape)
 
     class _Burn:
@@ -1236,6 +1260,10 @@ def test_eval_starved_pool_voids_the_review(tmp_path: Path, monkeypatch):
 
     fake = _Burn()
     monkeypatch.setattr(orchestrator, "time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
+
     minors = [_finding(f"R6-EVAL minor {i}: wording {i}", severity="minor")
               for i in range(1, 13)]
     seats = VoteSeats(conformance=_verdict(*minors, declared="pass"),
@@ -1253,6 +1281,10 @@ def test_eval_starved_pool_voids_the_review(tmp_path: Path, monkeypatch):
     assert report is None, "a starved pool must void the review"
     assert why == ["verifier_window_starved"], why
     monkeypatch.setattr(orchestrator, "time", __import__("time"))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", __import__('time'))
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", __import__('time'))
+
 
 
 def test_eval_pool_never_shrinks_per_session_timeouts(tmp_path: Path):
@@ -1262,7 +1294,7 @@ def test_eval_pool_never_shrinks_per_session_timeouts(tmp_path: Path):
     sized SEAT_TIMEOUT_MIN x sessions, so no late session starves or
     runs on a shrunken window."""
     from factory import eval as eval_module
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     captured: list[dict] = []
     minors = [_finding(f"R6-FULL minor {i}: wording {i}", severity="minor")

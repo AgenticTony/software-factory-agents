@@ -48,7 +48,8 @@ from _support.f80 import (
 from factory.approvals import ApprovalLedgerError
 from factory.approve import approve_task
 from factory.config import FactoryConfig
-from factory.contract import ContractError, contract_hash, load_profile
+from factory.contract import ContractError, contract_hash
+from factory.profile import load_profile
 from factory.provider import ProviderError, resolve_provider
 from factory.runs import ProjectSlugError
 from factory.state import RunInProgressError, TaskQueue

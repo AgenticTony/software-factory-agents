@@ -40,8 +40,9 @@ from factory.l2 import (
     parse_verdict,
     parse_verifier_vote,
 )
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
 from factory.prompts import assemble_reviewer_prompt
+from factory.publish import PullRequest
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 
@@ -590,7 +591,8 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     # and never squeezed out by the implementer; the PR opens only after
     # it passed. (The pre-F-64 remainder rule escalated budget_exhausted
     # here — the exact starvation the amendment removes.)
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
 
     env = Env(tmp_path / "turns", tasks=[_task(
         # max_turns 13 is deliberately NOT the verifier cap (10) or the
@@ -626,6 +628,10 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     env2 = Env(tmp_path / "wall")
     fake = _FakeTime()
     monkeypatch.setattr("factory.orchestrator.time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
+
 
     def burn_on_delta(prompt: str) -> None:
         if "## Delta since the last review" in prompt:

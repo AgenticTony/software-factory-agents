@@ -49,6 +49,7 @@ import factory.orchestrator as orch
 from factory.approve import ApprovalError, recover_task
 from factory.config import FactoryConfig
 from factory.mergeorder import CIState
+from factory.pipeline import gaterun
 from factory.progress import ProgressLog
 from factory.publish import PublishError
 from factory.state import TaskQueue, TransitionError
@@ -80,10 +81,20 @@ FLAKE_GREEN_SCRIPT = [RED, RED, PENDING, GREEN]
 def _seams(monkeypatch, env: Env76, actions: Actions | None = None):
     """Patch the F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -109,8 +120,16 @@ def _real_gates(monkeypatch):
     import factory.l0
     import factory.l1
 
-    monkeypatch.setattr(orch, "run_l0", factory.l0.run_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", factory.l0.run_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", factory.l0.run_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", factory.l0.run_l0)
+
     monkeypatch.setattr(orch, "run_l1", factory.l1.run_l1)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", factory.l1.run_l1)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", factory.l1.run_l1)
+
 
 
 # ============================================================= AC-1 =========
@@ -273,6 +292,13 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # run's failing text are scrubbed/escaped before the progress log.
     secret = fake_token("f76-flake")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (secret,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     env = Env76(tmp_path / "flake-note")
     assert env.run_once().outcome == "pr_opened"
     env.advance_remote_main(None, extra_file="remote_only.txt")
@@ -296,6 +322,13 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # crosses the seam: id, file:line and text.
     secret2 = fake_token("f76-file")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret2,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (secret2,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     env = Env76(tmp_path / "flake-file")
     assert env.run_once().outcome == "pr_opened"
     env.advance_remote_main(None, extra_file="remote_only.txt")
@@ -342,15 +375,23 @@ def test_ac_1(tmp_path: Path, monkeypatch):
              "-c", "user.name=x", *args], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(scratch), "push", "-q", "origin",
                     "HEAD:main"], check=True, capture_output=True)
-    real_l0, real_l1 = orch.run_l0, orch.run_l1
+    real_l0, real_l1 = gaterun.run_l0, orch.run_l1
     clones: list[Path] = []
 
     def spy_l0(profile, repo, *a, **kw):
         clones.append(Path(repo))
         return real_l0(profile, repo, *a, **kw)
 
-    monkeypatch.setattr(orch, "run_l0", spy_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", spy_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", spy_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", spy_l0)
+
     monkeypatch.setattr(orch, "run_l1", real_l1)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", real_l1)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", real_l1)
+
     result = env.run_once()
     assert result.outcome == "needs_human", result
     assert result.escalation == "stale_base"
@@ -628,7 +669,11 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     branch = env.task()["links"]["branch"]
     env.push_to_branch(branch, "def answer():\n    return 42  # hand\n",
                        message="first hand fix")
-    real_ls = orch._ls_remote_heads
+    # F-55 S2d-1 (P2): _ls_remote_heads lives in factory/pipeline/gitio.py, and the vouch —
+    # approve's lazy import — reads it there at call time. The seam sits on its home.
+    from factory.pipeline import gitio
+
+    real_ls = gitio._ls_remote_heads
     ls_calls = {"n": 0}
 
     def moving_ls(remote, refs):
@@ -638,14 +683,14 @@ def test_ac_2(tmp_path: Path, monkeypatch):
                                message="moved under the vouch")
         return real_ls(remote, refs)
 
-    monkeypatch.setattr(orch, "_ls_remote_heads", moving_ls)
+    monkeypatch.setattr(gitio, "_ls_remote_heads", moving_ls)
     before = json.dumps(TaskQueue(env.queue_path).get("T-1"),
                         sort_keys=True)
     with pytest.raises(ApprovalError, match="moved"):
         recover_task(TaskQueue(env.queue_path), "T-1", revalidate=True,
                      head=env.remote_branch_sha(branch),
                      factory_root=env.root, pr_state=lambda u: "open")
-    monkeypatch.setattr(orch, "_ls_remote_heads", real_ls)
+    monkeypatch.setattr(gitio, "_ls_remote_heads", real_ls)
     after = json.dumps(TaskQueue(env.queue_path).get("T-1"), sort_keys=True)
     assert after == before, "the moved-head vouch wrote something"
 
@@ -787,6 +832,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # the untrusted heading; its push updates the SAME PR (fast-forward
     # on the same branch); the round counts as an attempt; green on the
     # fixed head ends pr_opened on the same URL.
+    from factory.pipeline import prpublish
     env = Env76(tmp_path / "fix", tasks=[_task(
         budget={"size": "S", "max_attempts": 2, "max_turns": 20,
                 "wall_clock_min": 30})])
@@ -800,14 +846,16 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     attempts_before = len(env.task()["attempts"])
     # the update push carries the LEASE on the proved head (a spy over
     # push_branch; the F-75 in-run pin, replayed at the sweep's entry)
-    real_push = orch.push_branch
+    real_push = prpublish.push_branch
     pushes: list[dict] = []
 
     def spy_push(*a, **kw):
         pushes.append(kw)
         return real_push(*a, **kw)
 
-    monkeypatch.setattr(orch, "push_branch", spy_push)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", spy_push)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", spy_push)
+
     reviewers_before = sum(1 for seat, *_ in seats.calls if seat == "reviewer")
     result = env.run_once(seats, ci_state=CI(by_sha={head1: list(RED_SCRIPT)},
                                              default=GREEN),
@@ -1029,7 +1077,9 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     q.get("T-1")["links"]["ci_rerun_heads"] = [head]
     q.save()
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
-    monkeypatch.setattr(orch, "CIActions", lambda: actions)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions)
     result = env.run_once(seats, ci_state=CI(
         by_sha={head: [RED, RED]}, default=GREEN),
         config=FactoryConfig(ci_wait_min=5))
@@ -1059,6 +1109,13 @@ def test_ac_3(tmp_path: Path, monkeypatch):
                                      logs={101: attack_tail}))
     monkeypatch.setattr(orch, "run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     seats = Seats(impl_files=[{}, {"impl.py": IMPL_FIXED}])
     assert env.run_once(seats, ci_state=CI(default=GREEN)).outcome \
         == "pr_opened"
@@ -1165,7 +1222,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         == "pr_opened"
     head1 = env.remote_branch_sha(env.task()["links"]["branch"])
     url1 = env.task()["links"]["pr"]
-    real_l0 = orch.run_l0
+    real_l0 = gaterun.run_l0
     boom = {"n": 0}
 
     def crashing_l0(*a, **kw):
@@ -1174,11 +1231,19 @@ def test_ac_3(tmp_path: Path, monkeypatch):
             raise RuntimeError("gate crashed")
         return real_l0(*a, **kw)
 
-    monkeypatch.setattr(orch, "run_l0", crashing_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", crashing_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", crashing_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", crashing_l0)
+
     r = env.run_once(seats, ci_state=CI(by_sha={head1: list(RED_SCRIPT)},
                                         default=GREEN),
                      config=FactoryConfig(ci_wait_min=5))
-    monkeypatch.setattr(orch, "run_l0", real_l0)
+    monkeypatch.setattr("factory.pipeline.gaterun.run_l0", real_l0)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l0", real_l0)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l0", real_l0)
+
     assert r.outcome == "error", r
     task = env.task()
     assert task["status"] == "in_review", \
@@ -1200,7 +1265,8 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     assert env.run_once(seats, ci_state=CI(default=GREEN)).outcome \
         == "pr_opened"
     head1 = env.remote_branch_sha(env.task()["links"]["branch"])
-    real_fup = orch._finish_unrecorded_publish
+    from factory.pipeline import prpublish
+    real_fup = prpublish._finish_unrecorded_publish
 
     def boom_fup(*a, **kw):
         raise KeyboardInterrupt("operator stop")

@@ -11,11 +11,12 @@ settings without a trace.
 import os
 import re
 import shutil
-import subprocess
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from factory import gitcmd
 
 FACTORY_ROOT_DEFAULT = Path.home() / "factory"
 
@@ -24,12 +25,6 @@ FACTORY_ROOT_DEFAULT = Path.home() / "factory"
 # ``<factory_root>/trace/<project>/`` by argument spelling.
 RUN_ID_RE = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 
-# Every git command the orchestrator runs outside the sandbox disables hooks
-# and fsmonitor: a hook planted inside a run (or a stale one from a bypassed
-# deny) must never execute with the orchestrator's credentials. Sessions
-# inside the sandbox can't rewrite .git/hooks or .git/config either (the
-# sandbox settings deny both), so this is the outer layer of the same rule.
-GIT_HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 
 # F-62 AC-3: the project-slug shape. Identical to the profile schema's
 # ``name`` pattern (project.schema.json) — a fullmatch here, because a
@@ -49,6 +44,17 @@ class ProjectSlugError(RunError):
     component is refused, never sanitised — a ``../x``, an absolute
     path, ``a/b`` or a Unicode look-alike must never choose where under
     the factory root (or outside it) the factory writes or reads."""
+
+
+def now_iso() -> str:
+    """UTC now in the queue's timestamp style (second precision, Z).
+
+    Public so every writer stamps timestamps identically (F-04 approval
+    fields, queue ``updated_at``).
+    """
+    return (
+        datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
 
 
 def project_component(name: str) -> str:
@@ -167,15 +173,16 @@ def create_run(
     # and silently does a full clone — every run would copy all blobs of all
     # history, defeating D3's "clones are cheap". Overriding the upload-pack
     # command turns the filter on for the local source too.
-    clone_cmd = ["git", *GIT_HARDENING, "clone"]
+    clone_cmd = ["clone"]
     if not full:
         clone_cmd += [
             "--filter=blob:none",
             "--upload-pack", "git -c uploadpack.allowFilter=true upload-pack",
         ]
-    result = subprocess.run(
+    result = gitcmd.run(
         [*clone_cmd, source.as_uri(), str(dest)],
-        capture_output=True,
+        hardened=True,
+        capture=True,
         text=True,
     )
     if result.returncode != 0:
@@ -189,10 +196,11 @@ def create_run(
     for fetch_src, refspec in local_fetch or ():
         # F-101: local only, no timeout wrapper — a path the caller owns
         # (the work clone this run dir was just cloned from).
-        result = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(dest), "fetch", "--quiet",
+        result = gitcmd.run(
+            ["-C", str(dest), "fetch", "--quiet",
              "--no-tags", str(Path(fetch_src).resolve()), refspec],
-            capture_output=True,
+            hardened=True,
+            capture=True,
             text=True,
         )
         if result.returncode != 0:
@@ -210,9 +218,10 @@ def create_run(
         if commit is None:
             shutil.rmtree(dest, ignore_errors=True)
             raise RunError(f"ref {ref!r} not found in clone of {source} (run {dest})")
-        result = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(dest), "checkout", "--detach", commit],
-            capture_output=True,
+        result = gitcmd.run(
+            ["-C", str(dest), "checkout", "--detach", commit],
+            hardened=True,
+            capture=True,
             text=True,
         )
         if result.returncode != 0:
@@ -294,9 +303,9 @@ def _refuse_tracked_collisions(dest: Path, warm_cache: Path) -> None:
     package-lock.json in the cache would silently mutate the checkout the
     agent is supposed to diff against (phantom lockfile changes, L0
     new_dependency escalations, cache content in the PR)."""
-    tracked = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(dest), "ls-files"],
-        check=True, capture_output=True, text=True,
+    tracked = gitcmd.run(
+        ["-C", str(dest), "ls-files"],
+        hardened=True, check=True, capture=True, text=True,
     ).stdout
     top_tracked = {
         line.split("/", 1)[0] for line in tracked.splitlines() if line.strip()
@@ -403,12 +412,13 @@ def _seed_run_excludes(dest: Path, warm_cache: Path | None) -> None:
 def _resolve_commit(repo: Path, ref: str) -> str | None:
     """First of ``ref`` / ``origin/<ref>`` that resolves to a commit, else None."""
     for candidate in (ref, f"origin/{ref}"):
-        result = subprocess.run(
+        result = gitcmd.run(
             [
-                "git", *GIT_HARDENING, "-C", str(repo),
+                "-C", str(repo),
                 "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}",
             ],
-            capture_output=True,
+            hardened=True,
+            capture=True,
             text=True,
         )
         if result.returncode == 0:

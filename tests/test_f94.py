@@ -106,7 +106,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     prompt; the run, the eval and a retried seat 2 all use the same
     assignment."""
     from factory import eval as eval_module
-    from factory import orchestrator
+    from factory.pipeline import reviewrun
     from factory.prompts import (
         assemble_reviewer_prompt,
         prompt_hash,
@@ -144,10 +144,14 @@ def test_ac_2(tmp_path: Path, monkeypatch):
             return real(specs, *args, **kwargs)
         return wrapper
 
-    monkeypatch.setattr(orchestrator, "run_sessions_parallel",
-                        recording("run", orchestrator.run_sessions_parallel))
     monkeypatch.setattr(eval_module, "run_sessions_parallel",
                         recording("eval", eval_module.run_sessions_parallel))
+    monkeypatch.setattr(reviewrun, "run_sessions_parallel",
+                        recording("run", reviewrun.run_sessions_parallel))
+    # F-55 S2d, slice B: the accept round reads it through acceptrecovery — the one run
+    # wrapper already built, on that home too (never a second wrapper).
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_sessions_parallel",
+                        reviewrun.run_sessions_parallel)
 
     # The run, reviewers: 2 — and seat 2's first verdict is malformed,
     # so its fresh retry must still carry the defect-hunt lens.
@@ -189,7 +193,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
 
 
 def _loaded_profile(env) -> dict:
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     return load_profile(env.queue_path.parent / "project.yaml")
 

@@ -22,7 +22,7 @@ the orchestrator's credentials, so both are fenced in code:
 * :func:`gh_pr_create` opens the PR. The factory never merges: merging is
   the owner's act (TASK-CONTRACT §3, v0 everything is ``merge: human``).
 
-Every git call uses :data:`factory.runs.GIT_HARDENING` (no hooks, no
+Every git call uses :data:`factory.gitcmd.GIT_HARDENING` (no hooks, no
 fsmonitor): the run's clone was written by an agent.
 """
 
@@ -42,10 +42,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from factory import gitcmd
 from factory.attribution import attribution_match, title_attribution_match
 from factory.egress import check_secrets
 from factory.gates import GateError
-from factory.runs import GIT_HARDENING
 from factory.sentinels import credential_commits, is_scrubbable_secret
 
 BRANCH_PREFIX = "factory/"
@@ -274,10 +274,10 @@ def check_push_content(
 
     repo = Path(repo)
     listing = remote_call(
-        [
-            "git", *GIT_HARDENING, "-C", str(repo),
-            "rev-list", "--objects", f"{base_sha}..{head_sha}",
-        ],
+        gitcmd.argv(
+            ["-C", str(repo), "rev-list", "--objects", f"{base_sha}..{head_sha}"],
+            hardened=True,
+        ),
         what="secret scan object listing of the published range",
     )
     if listing.returncode != 0:
@@ -297,8 +297,8 @@ def check_push_content(
         return
 
     deadline = time.monotonic() + NET_TIMEOUT_SEC
-    batch = subprocess.Popen(
-        ["git", *GIT_HARDENING, "-C", str(repo), "cat-file", "--batch"],
+    batch = gitcmd.popen_argv(
+        gitcmd.argv(["-C", str(repo), "cat-file", "--batch"], hardened=True),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         env={**os.environ, **GIT_NET_ENV},
@@ -524,8 +524,8 @@ def remote_call(cmd: Sequence[str], *, env_extra: dict | None = None,
     env = {**os.environ, **(GIT_NET_ENV if env_extra is None else env_extra)}
     label = what or " ".join(str(part) for part in list(cmd)[:3])
     try:
-        return subprocess.run(
-            [str(part) for part in cmd], capture_output=True, text=True,
+        return gitcmd.run_argv(
+            [str(part) for part in cmd], capture=True, text=True,
             env=env, timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
@@ -656,8 +656,7 @@ def push_branch(
         # publish's own refusal class) instead of a bare git failure
         # reading as orchestrator_error.
         probe = remote_call(
-            ["git", *GIT_HARDENING, "-C", str(repo), "ls-remote", remote_url,
-             ref],
+            gitcmd.argv(["-C", str(repo), "ls-remote", remote_url, ref], hardened=True),
             what=f"lease pre-check of {ref}",
         )
         if probe.returncode != 0:
@@ -682,10 +681,9 @@ def push_branch(
                 f"{lease_sha[:12]} — someone pushed to the branch since it "
                 "was last read; refusing instead of overwriting"
             )
-    argv = [
-        "git", *GIT_HARDENING, "-C", str(repo), "push", "--no-follow-tags",
-        "--porcelain",
-    ]
+    argv = gitcmd.argv(
+        ["-C", str(repo), "push", "--no-follow-tags", "--porcelain"], hardened=True
+    )
     if lease_sha is not None:
         argv.append(f"--force-with-lease={ref}:{lease_sha}")
     argv += [remote_url, f"{sha}:{ref}"]
@@ -693,7 +691,7 @@ def push_branch(
     if proc.returncode != 0:
         raise PublishError(f"git push of {ref} failed: {proc.stderr.strip()[:1000]}")
     probe = remote_call(
-        ["git", *GIT_HARDENING, "-C", str(repo), "ls-remote", remote_url, ref],
+        gitcmd.argv(["-C", str(repo), "ls-remote", remote_url, ref], hardened=True),
         what=f"ls-remote readback of {ref}",
     )
     if probe.returncode != 0:

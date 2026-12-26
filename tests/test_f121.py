@@ -107,10 +107,20 @@ def _add_then_delete(repo: Path, line: str) -> tuple[str, str, str]:
 def _ci_seams(monkeypatch, env: Env75, actions: Actions | None = None) -> FakeClock:
     """The four F-75 orchestrator seams (the test_f75 shape)."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -812,17 +822,22 @@ def test_every_push_names_the_range_it_publishes():
     must pass the base its push publishes from — a new push site that
     forgets it fails here, never publishes unscanned. And the fence sits
     inside ``push_branch``, before the push, in one place."""
-    tree = ast.parse((REPO_ROOT / "factory" / "orchestrator.py").read_text())
-    calls = [node for node in ast.walk(tree)
+    # F-55 S2d, slice B: the accept round's one push moved to acceptrecovery — both homes are read.
+    # F-55 S2d-2: the publish path's three pushes moved to prpublish — it is read too.
+    homes = ("factory/orchestrator.py", "factory/pipeline/acceptrecovery.py",
+             "factory/pipeline/prpublish.py")
+    trees = [ast.parse((REPO_ROOT / home).read_text())
+             for home in homes]
+    calls = [(node, home) for home, tree in zip(homes, trees) for node in ast.walk(tree)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
              and node.func.id in ("push_branch", "check_push_commits")]
-    pushes = [call for call in calls if call.func.id == "push_branch"]
-    assert len(pushes) == 4, [call.lineno for call in pushes]
-    assert not [call for call in calls if call.func.id == "check_push_commits"], (
-        "the orchestrator calls the fence through push_branch, never beside it")
-    for call in pushes:
+    pushes = [(call, home) for call, home in calls if call.func.id == "push_branch"]
+    assert len(pushes) == 4, [(home, call.lineno) for call, home in pushes]
+    assert not [call for call, _home in calls if call.func.id == "check_push_commits"], (
+        "the code calls the fence through push_branch, never beside it")
+    for call, home in pushes:
         assert any(keyword.arg == "base_sha" for keyword in call.keywords), (
-            f"orchestrator.py:{call.lineno}: push_branch without base_sha publishes "
+            f"{home}:{call.lineno}: push_branch without base_sha publishes "
             "unscanned commits")
 
     publish = (REPO_ROOT / "factory" / "publish.py").read_text()

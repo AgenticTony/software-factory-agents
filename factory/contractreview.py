@@ -67,7 +67,6 @@ from factory.contract import (
     ContractError,
     contract_hash,
     contract_view,
-    load_profile,
 )
 from factory.egress import (
     escape_approval_text,
@@ -85,15 +84,16 @@ from factory.l2 import (
     validate_contract_findings,
 )
 from factory.prbody import fence
+from factory.profile import load_profile
 from factory.provider import ProviderError, run_secrets
-from factory.runs import RunError, cleanup_run, create_run, project_component
+from factory.runs import RunError, cleanup_run, create_run, now_iso, project_component
 from factory.sandbox import preflight_host
 from factory.session import (
     SessionRecord,
     probe_session_interpreter,
     run_session_sandboxed,
 )
-from factory.state import TaskQueue, atomic_install, now_iso
+from factory.state import TaskQueue, atomic_install
 
 __all__ = [
     "LENSES",
@@ -432,7 +432,7 @@ def build_prompt(task: dict, *, source: _Source, profile: dict,
 def _repair_prompt(parse_error: str, criterion_ids: list[str]) -> str:
     """F-108 AC-1: the ONE follow-up turn a contract-review session whose
     reply failed the strict parse gets — F-85's reviewer repair
-    (:func:`factory.orchestrator._repair_reviewer_prompt` is the model),
+    (:func:`factory.pipeline.seatprompts._repair_reviewer_prompt` is the model),
     written here over the findings protocol. The parse error verbatim
     (the session's own text quoted back to the same session), the
     required schema, and the instruction that bounds what a repair may
@@ -903,7 +903,7 @@ def _turns(record: SessionRecord) -> int | None:
 
 def _sum_usage(first: dict | None, second: dict | None) -> dict | None:
     """Two session-REPORTED usage blocks summed, holding the F-59 rule
-    both were validated under (``factory.orchestrator._attempt_usage``
+    both were validated under (``factory.pipeline.accounting._attempt_usage``
     semantics): a count unknown on either side makes that total unknown —
     None, never 0 — and a pair that reported nothing omits the block.
     Telemetry only; it drives no decision."""
@@ -1044,7 +1044,7 @@ def review_contract(
     # twice — F-108 pins its wording) with the record's path and stats
     # appended. Every failed exit shares it.
     def _fail(status: str, reason: str, message: str) -> ContractReviewError:
-        from factory.orchestrator import _attempt_cost_estimated
+        from factory.pipeline.accounting import _attempt_cost_estimated
 
         turns = _turns(record)
         usage = _usage(record)
@@ -1134,7 +1134,7 @@ def review_contract(
             repair_note: str | None = None
             if (parsed.error is not None and record.status == "completed"
                     and record.session_id):
-                from factory.orchestrator import REPAIR_TURN_CAP
+                from factory.pipeline.reviewrun import REPAIR_TURN_CAP
 
                 remaining = REVIEW_WALL_CLOCK_MIN - (
                     time.monotonic() - started) / 60.0

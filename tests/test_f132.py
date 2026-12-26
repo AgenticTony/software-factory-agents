@@ -51,12 +51,16 @@ def _no_peak_window(monkeypatch):
     import factory.bench as bench_module
     import factory.cli as cli_module
 
-    for module in (bench_module, cli_module):
-        real = module.load_config
-        monkeypatch.setattr(
-            module, "load_config",
-            lambda path, _real=real: dataclasses.replace(
-                _real(path), peak_window=None))
+    # One literal seam per module (F-55's seam guard fails closed on a
+    # target held in a loop variable).
+    monkeypatch.setattr(
+        bench_module, "load_config",
+        lambda path, _real=bench_module.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
+    monkeypatch.setattr(
+        cli_module, "load_config",
+        lambda path, _real=cli_module.load_config: dataclasses.replace(
+            _real(path), peak_window=None))
 
 
 @pytest.fixture(autouse=True)
@@ -73,10 +77,19 @@ def _no_real_session(monkeypatch):
     def refused(*_args, **_kwargs):
         raise AssertionError("a real session was about to start")
 
-    for module in (bench_module, eval_module, orchestrator_module,
-                   session_module):
-        monkeypatch.setattr(module, "run_session_sandboxed", refused,
-                            raising=False)
+    # One literal seam per module, in the loop's order (F-55's seam guard
+    # fails closed on a target held in a loop variable).
+    monkeypatch.setattr(bench_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(eval_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(orchestrator_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(session_module, "run_session_sandboxed", refused,
+                        raising=False)
+    monkeypatch.setattr(
+        "factory.pipeline.acceptrecovery.run_session_sandboxed", refused, raising=False)
+
 
 
 # ------------------------------------------------------------------ AC-1 ---
@@ -1450,10 +1463,10 @@ def test_usage_is_recorded_per_case(tmp_path):
     what their sessions reported — tokens, cache reads, the reported
     ``total_cost_usd`` — and the stack each case ran on, read off the
     real ``run_stored_cases`` path with metered scripted seats."""
-    from factory.contract import load_profile
     from factory.escapes import load_cases
     from factory.eval import run_stored_cases, usage_summary
     from factory.models import resolve_grader, resolve_role
+    from factory.profile import load_profile
     from factory.session import SessionRecord
 
     # usage_summary: every session counted once; an unknown is never a 0.
@@ -1987,7 +2000,7 @@ def _real_profiles(tmp_path: Path) -> "list[dict | None]":
     standards files) and the two project adapters — plus a synthetic
     project with two standards and every mechanic the implementer prompt
     carries, and no profile at all."""
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     own = load_profile(REPO / ".factory" / "project.yaml")
     assert len(own.get("standards") or []) == 2

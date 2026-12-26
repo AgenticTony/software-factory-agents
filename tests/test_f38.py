@@ -36,7 +36,8 @@ from _support.f38 import (
 )
 
 from factory.config import ConfigError, FactoryConfig, load_config
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
+from factory.profile import load_profile
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 
@@ -425,7 +426,8 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     # IMPLEMENTER's count — the number max_turns bounds — with
     # `turns_by_seat` carrying each seat's, session-REPORTED telemetry
     # only (amended in place).
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
 
     assert {kw["max_turns"] for kw in seats.kwargs("reviewer")} == {
         REVIEWER_TURN_CAP
@@ -447,6 +449,10 @@ def test_ac_5(tmp_path: Path, monkeypatch):
     env2 = Env(tmp_path / "spent")
     fake = _FakeTime()
     monkeypatch.setattr("factory.orchestrator.time", fake)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", fake)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", fake)
+
 
     def burn_wall_clock():
         fake.step = 3600.0  # the reviewers' session "takes" an hour
@@ -1078,7 +1084,8 @@ def test_review3_turn_caps_are_fixed_not_remainder(tmp_path: Path):
     spent (19, or 15 with the reviewers claiming their full caps) still
     runs the whole fan-out at full caps: review is the quality guarantee,
     never squeezed out, and no record funds or drains a seat."""
-    from factory.orchestrator import REVIEWER_TURN_CAP, VERIFIER_TURN_CAP
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
 
     env = Env(tmp_path)
     seats = Fanout(
@@ -1416,7 +1423,7 @@ def test_review9_reclaim_regex_sweeps_every_suffix(tmp_path: Path):
     PR creates — the base settings, -runner/-scratch/-toolkit (F-06/F-09/
     F-22) and the fan-out's per-session spellings with their own
     siblings — while a foreign project's and a non-run-id's files stay."""
-    from factory.orchestrator import reclaim_runs
+    from factory.pipeline.gatesandbox import reclaim_runs
     from factory.state import TaskQueue
 
     run_id = "20261030T000000Z-abc123"

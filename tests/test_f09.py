@@ -23,9 +23,10 @@ import yaml
 from claude_agent_sdk import ResultMessage
 
 from factory.config import FactoryConfig
-from factory.contract import ContractError, load_profile, load_tasks
+from factory.contract import ContractError, load_tasks
 from factory.l1 import run_l1
 from factory.l2 import L2Report, parse_verdict
+from factory.profile import load_profile
 from factory.prompts import (
     DEFECT_HUNT_LENS,
     GRADER_FILE,

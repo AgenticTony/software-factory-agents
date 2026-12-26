@@ -167,11 +167,11 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # exception in the note — the reason says the class, not the
     # round's (passing) findings.
     import factory.orchestrator as orch
-    from factory.orchestrator import _attempt_reason
+    from factory.pipeline.accounting import _attempt_reason
     from factory.publish import PushRefused
 
     env3c = _quota_env(tmp_path / "fence")
-    monkeypatch.setattr(orch, "check_push_content",
+    monkeypatch.setattr("factory.pipeline.prpublish.check_push_content",
                         lambda *a, **k: (_ for _ in ()).throw(
                             PushRefused("the fence refused this range")))
     result3c = env3c.run(Seats(), config=FactoryConfig(ci_wait_min=0))
@@ -184,16 +184,18 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     blank_reports = {"L0": None, "L1": None, "L2": None}
     assert _attempt_reason(
         "escalated", "orchestrator_error", "ValueError: boom", [],
-        blank_reports, [], ()).startswith("orchestrator_error: ValueError")
+        blank_reports, [], (),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS).startswith("orchestrator_error: ValueError")
     assert _attempt_reason(
         "escalated", "pr_create_failed", "gh refused", [],
-        blank_reports, [], ()).startswith("pr_create_failed: gh refused")
+        blank_reports, [], (),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS).startswith("pr_create_failed: gh refused")
 
     # (4) the decider is the FAILING gate, not the first finding: L0
     # passed with its own findings on the record and L2 failed — the
     # reason names L2. (Driven on the builder with the exact report
     # shape the gates store.)
-    from factory.orchestrator import _numbered_findings
+    from factory.pipeline.report import _numbered_findings
 
     reports = {
         "L0": {"verdict": "pass", "findings": [
@@ -202,19 +204,22 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         "L2": {"verdict": "fail", "findings": [
             {"id": "R-9", "text": "the await dropped from the fetch"}]},
     }
-    built = _attempt_reason("fail", None, None, [], reports, [], ())
+    built = _attempt_reason("fail", None, None, [], reports, [], (),
+                            builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert built.startswith("[L2 R-9]"), built
     # L0 failed and nothing else ran: L0's finding decides.
     reports_l0 = {"L0": {"verdict": "fail", "findings": [
                       {"id": "cmd-1", "text": "lint: exited 1"}]},
                   "L1": None, "L2": None}
     built_l0 = _attempt_reason("fail", None, None, [], reports_l0,
-                               ["[session completed] noise"], ())
+                               ["[session completed] noise"], (),
+                               builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert built_l0.startswith("[L0 cmd-1]"), built_l0
     # The SAME scrubbed lines the progress log gets: the decider line is
     # one of _numbered_findings' own lines for that layer (minus its
     # list number — a reason is one line, not a list item).
-    raw = _numbered_findings({"L2": reports["L2"]}, [], secrets=())[0]
+    raw = _numbered_findings({"L2": reports["L2"]}, [], secrets=(),
+                            builtin_runs=orch.BUILTIN_LAYER_RUNS)[0]
     assert built.startswith(raw[len("1. "):]), (built, raw)
     # The F-86 shape: lint repair fixed L0 (pass), then L1 failed —
     # L1's finding decides, not L0's record.
@@ -223,13 +228,15 @@ def test_ac_1(tmp_path: Path, monkeypatch):
                   "L1": {"verdict": "fail", "findings": [
                       {"id": "t-1", "text": "the contract test stayed red"}]},
                   "L2": None}
-    built_l1 = _attempt_reason("fail", None, None, [], reports_l1, [], ())
+    built_l1 = _attempt_reason("fail", None, None, [], reports_l1, [], (),
+                              builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert built_l1.startswith("[L1 t-1]"), built_l1
     # An escalation says the class, not the round's finding.
     escalated = _attempt_reason(
         "escalated", "budget_exhausted",
         "wall-clock budget spent before the L2 review\nsecond line",
-        [], reports, [], ())
+        [], reports, [], (),
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert escalated == ("budget_exhausted: wall-clock budget spent "
                          "before the L2 review"), escalated
 
@@ -241,6 +248,12 @@ def test_ac_1(tmp_path: Path, monkeypatch):
                               "max_turns": 20, "wall_clock_min": 30})
     monkeypatch.setattr(orch, "run_secrets",
                         lambda *a, **k: ("seat-token-f118",))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets", lambda *a, **k: ("seat-token-f118",))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     hostile = (
         "\x1b[2Jwipe\b‮" + "x" * 10_000 + " `code` seat-token-f118\n"
         "second line")
@@ -262,7 +275,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # dangling `\x0`.
     import re as _re
 
-    from factory.orchestrator import REASON_CAP, _reason_flat
+    from factory.pipeline.accounting import REASON_CAP, _reason_flat
 
     for pad in range(0, 6):
         boundary = "A" * (REASON_CAP - 2 - pad) + "\nB" + "tail"
@@ -281,7 +294,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
 
     # (6) an attempt with no decider at all still says something.
     assert _attempt_reason("fail", None, None, [], {"L0": None, "L1": None,
-                                                    "L2": None}, [], ()
+                                                    "L2": None}, [], (),
+                                                    builtin_runs=orch.BUILTIN_LAYER_RUNS
                            ) is not None
 
     # (7) the hand-built escalation attempts — the pre-run refusals and
@@ -297,7 +311,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     assert attempt7["reason"].startswith(
         "scope_missing: T-1 declares no file scope"), attempt7["reason"]
 
-    from factory.orchestrator import _sweep_escalation
+    from factory.pipeline.sweep import _sweep_escalation
     from factory.state import TaskQueue
 
     sweep_queue = write_queue_pair(
@@ -312,7 +326,8 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         TaskQueue(sweep_queue), tmp_path / "sw", profile, "T-1",
         escalation="stale_base",
         note="the re-validation failed on the new base\nsecond line",
-        run_id="20260101T000000Z-f11802")
+        run_id="20260101T000000Z-f11802",
+        builtin_runs=orch.BUILTIN_LAYER_RUNS, result_class=RunResult)
     assert result_s.outcome == "needs_human", result_s
     attempt_s = TaskQueue(sweep_queue).get("T-1")["attempts"][-1]
     assert attempt_s["reason"] == (
@@ -497,23 +512,28 @@ def test_ac_2(tmp_path: Path, monkeypatch, capsys):
 def test_ac_3(tmp_path: Path, monkeypatch):
     """AC-3 — no stored report is empty; every session-bearing attempt
     links one."""
-    from factory.orchestrator import _escalation_pr_body, _store
+    import factory.orchestrator as orch
+    from factory.pipeline.prpublish import _escalation_pr_body
+    from factory.pipeline.report import _store
 
     empty = {"L0": None, "L1": None, "L2": None}
     # (1) the refusal.
     with pytest.raises(Exception, match="stopped"):
-        _store(tmp_path, "20260101T000000Z-f11800", 1, empty)
+        _store(tmp_path, "20260101T000000Z-f11800", 1, empty,
+               builtin_runs=orch.BUILTIN_LAYER_RUNS)
     # (2) a stopped entry makes the empty report honest.
     stopped = {"seat": "implementer", "status": "aborted",
                "reason": "quota", "gates": "none ran"}
     path = _store(tmp_path, "20260101T000000Z-f11800", 2, empty,
+                  builtin_runs=orch.BUILTIN_LAYER_RUNS,
                   stopped=stopped)
     stored = json.loads(path.read_text())
     assert stored["stopped"]["seat"] == "implementer"
     # (3) a report with gate content needs no stopped entry.
     layered = {"L0": {"verdict": "fail", "findings": []}, "L1": None,
                "L2": None}
-    _store(tmp_path, "20260101T000000Z-f11800", 3, layered)
+    _store(tmp_path, "20260101T000000Z-f11800", 3, layered,
+           builtin_runs=orch.BUILTIN_LAYER_RUNS)
 
     # (4) a quota abort mid-run links its report: the implementer-quota
     # arm (all-null layers, a stopped entry) …
@@ -567,11 +587,13 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     # content, and its line quotes stopped.
     reports_dir = tmp_path / "reports"
     reports_dir.mkdir()
-    _store(reports_dir, "20260101T000000Z-f11800", 1, empty, stopped=stopped)
+    _store(reports_dir, "20260101T000000Z-f11800", 1, empty,
+           stopped=stopped, builtin_runs=orch.BUILTIN_LAYER_RUNS)
     task = {"id": "T-1", "title": "t"}
     body = _escalation_pr_body(
         task, "budget_exhausted", "note", reports_dir=reports_dir,
-        run_id="20260101T000000Z-f11800", pushed_tree=None)
+        run_id="20260101T000000Z-f11800", pushed_tree=None,
+        builtin_runs=orch.BUILTIN_LAYER_RUNS)
     assert "produced no report content" in body
     assert "implementer" in body and "quota" in body, body
     assert "## L0 summary" not in body  # no gate result rendered from it
@@ -659,7 +681,7 @@ def test_ac_4(tmp_path: Path):
     # (5) the attempt: an aborted session with observed usage is priced
     # and marked estimated; a completed session's reported cost is
     # never replaced; one unknown poisons the total.
-    from factory.orchestrator import _attempt_cost_estimated
+    from factory.pipeline.accounting import _attempt_cost_estimated
 
     aborted = SessionRecord(
         seat="implementer", status="aborted", reason="wall_clock",

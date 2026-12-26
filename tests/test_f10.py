@@ -36,16 +36,13 @@ from _support.f63 import ledger_approve
 from factory import l0 as l0_module
 from factory import l1 as l1_module
 from factory.config import ConfigError, PeakWindow, in_peak_window, load_config
-from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash, load_profile
+from factory.contract import SCHEMA_DIR, ContractError, acceptance_hash
 from factory.gates import CommandResult
+from factory.gitcmd import GIT_HARDENING
 from factory.l1 import L1Report
 from factory.mergeorder import Protection
-from factory.orchestrator import (
-    PullRequest,
-    reclaim_runs,
-    run_loop,
-    run_once,
-)
+from factory.orchestrator import run_loop, run_once
+from factory.pipeline.gatesandbox import reclaim_runs
 from factory.prbody import (
     REQUIRED_SECTIONS,
     PRBodyError,
@@ -55,10 +52,11 @@ from factory.prbody import (
     door,
     how_to_revert,
 )
+from factory.profile import load_profile
 from factory.progress import ProgressLog, ProgressLogError
 from factory.prompts import PROMPTS_DIR, prompt_versions
-from factory.publish import PushRefused, gh_pr_create, push_branch
-from factory.runs import GIT_HARDENING, RunError, create_run
+from factory.publish import PullRequest, PushRefused, gh_pr_create, push_branch
+from factory.runs import RunError, create_run
 from factory.session import SessionRecord
 from factory.state import TaskQueue
 
@@ -663,11 +661,11 @@ def test_ac_7(tmp_path: Path, monkeypatch):
         check_pr_body(body.replace("**Door:**", "Door"))
 
     # Orchestrator path: a body missing a section is never pushed or opened.
-    import factory.orchestrator as orchestrator
+    from factory.pipeline import prpublish
 
-    real = orchestrator.build_pr_body
+    real = prpublish.build_pr_body
     monkeypatch.setattr(
-        orchestrator, "build_pr_body",
+        "factory.pipeline.prpublish.build_pr_body",
         lambda *a, **k: real(*a, **k).replace("## Evidence\n", "## Evidenc\n"),
     )
     env2 = Env(tmp_path / "second")
@@ -920,7 +918,7 @@ def test_gate_runner_uses_a_run_local_venv_not_ambient_pip(
     ambient PATH is then never resolved, and ``pip``/``python`` land in
     the run's venv. The venv is git-excluded, so the clean-tree gate
     still sees a clean checkout."""
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.sandbox import build_settings, write_settings
 
     repo = tmp_path / "source-repo"
@@ -966,7 +964,7 @@ def test_gate_runner_uses_a_run_local_venv_not_ambient_pip(
     )
     write_settings(settings, run.settings_path)
 
-    runner = orch.sandboxed_runner(run.root, run.settings_path)
+    runner = gatesandbox.sandboxed_runner(run.root, run.settings_path)
     result = runner(
         "probe",
         'pip --version && python -c "import sys; print(\'prefix:\' + sys.prefix)"',
@@ -992,7 +990,7 @@ def test_committed_venv_is_refused_and_flagged(tmp_path: Path):
     (factory infrastructure inside the clone is never agent-writable),
     and the gate venv creation refuses outright when ``<run>/.venv``
     already exists — before a single gate command can run through it."""
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.runs import RunError
 
     planted = ".venv/lib/python3.11/site-packages/evil.pth"
@@ -1029,7 +1027,7 @@ def test_committed_venv_is_refused_and_flagged(tmp_path: Path):
     run = create_run("fixture", repo, factory_root=root, ref="HEAD")
     assert (run.root / ".venv").is_dir(), "fixture setup error: no planted venv"
     with pytest.raises(RunError, match="already exists"):
-        orch.sandboxed_runner(run.root, run.settings_path)
+        gatesandbox.sandboxed_runner(run.root, run.settings_path)
 
 
 def test_gate_venv_exclude_line_is_written_once(tmp_path: Path):
@@ -1039,7 +1037,7 @@ def test_gate_venv_exclude_line_is_written_once(tmp_path: Path):
     ``.git/info/exclude``."""
     import shutil as _shutil
 
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
 
     repo = tmp_path / "source-repo"
     repo.mkdir()
@@ -1053,9 +1051,9 @@ def test_gate_venv_exclude_line_is_written_once(tmp_path: Path):
     (root / "holdouts").mkdir(parents=True)
     run = create_run("fixture", repo, factory_root=root)
 
-    orch._create_gate_venv(run.root)
+    gatesandbox._create_gate_venv(run.root)
     _shutil.rmtree(run.root / ".venv")  # the one way creation can re-run
-    orch._create_gate_venv(run.root)
+    gatesandbox._create_gate_venv(run.root)
     exclude = (run.root / ".git" / "info" / "exclude").read_text()
     assert exclude.count("/.venv/\n") == 1, exclude
 
@@ -1306,6 +1304,8 @@ def test_default_seat_runner_signature_matches(tmp_path: Path, monkeypatch):
         return seats(*args, **kwargs)
 
     monkeypatch.setattr(orchestrator, "run_session_sandboxed", checked)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_session_sandboxed", checked)
+
     env = Env(tmp_path)
     result = run_once(env.queue_path, factory_root=env.root, open_pr=env.open_pr,
                       protection=lambda r, b: PROTECTED_STRICT,
@@ -1376,10 +1376,10 @@ def test_review1_push_publishes_the_validated_sha_not_the_branch(tmp_path, monke
     remote receives must be the validated commit, not whatever the branch
     points at now.
     """
-    from factory import orchestrator as orch
+    from factory.pipeline import prpublish
 
     env = Env(tmp_path)
-    real_push = orch.push_branch
+    real_push = prpublish.push_branch
 
     def sneaky_push(repo, remote_url, branch, **kwargs):
         repo = Path(repo)
@@ -1390,7 +1390,9 @@ def test_review1_push_publishes_the_validated_sha_not_the_branch(tmp_path, monke
         # committing on the current branch already moves it — no -f needed
         return real_push(repo, remote_url, branch, **kwargs)
 
-    monkeypatch.setattr(orch, "push_branch", sneaky_push)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", sneaky_push)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", sneaky_push)
+
     env.run(Seats())
 
     branch = env.task()["links"]["branch"]
@@ -1482,6 +1484,10 @@ def test_review2_orchestrator_error_records_attempts_and_bounds_the_loop(
         raise RuntimeError("sandbox exploded")
 
     monkeypatch.setattr(orch, "run_l1", boom)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", boom)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", boom)
+
     # Review round 2: each loop stops at the first error, so a persistent
     # crash is bounded across invocations by the attempt budget (3 here).
     # F-72: the final invocation PARKS the attempts_exhausted escalation
@@ -1627,7 +1633,6 @@ def test_review5_bookkeeping_failure_after_pr_never_opens_a_second_pr(
 def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch):
     """A fence refusal is deterministic: retrying can't make it pass, so it
     escalates on the first occurrence instead of spending the budget."""
-    from factory import orchestrator as orch
     from factory.publish import PushRefused
 
     env = Env(tmp_path)
@@ -1635,7 +1640,9 @@ def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch)
     def refuse(*args, **kwargs):
         raise PushRefused("refusing to push: fence")
 
-    monkeypatch.setattr(orch, "push_branch", refuse)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", refuse)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", refuse)
+
     seats = Seats()
     result = env.run(seats)
 
@@ -1649,7 +1656,6 @@ def test_review6_push_fence_refusal_escalates_immediately(tmp_path, monkeypatch)
 
 
 def test_review6_pr_body_refusal_escalates_immediately(tmp_path, monkeypatch):
-    from factory import orchestrator as orch
     from factory.prbody import PRBodyError
 
     env = Env(tmp_path)
@@ -1657,7 +1663,7 @@ def test_review6_pr_body_refusal_escalates_immediately(tmp_path, monkeypatch):
     def refuse(body):
         raise PRBodyError("missing section: Evidence")
 
-    monkeypatch.setattr(orch, "check_pr_body", refuse)
+    monkeypatch.setattr("factory.pipeline.prpublish.check_pr_body", refuse)
     result = env.run(Seats())
 
     assert (result.outcome, result.escalation) == ("needs_human", "publish_refused")
@@ -1676,6 +1682,10 @@ def test_review6_loop_stops_on_an_orchestrator_error(tmp_path, monkeypatch):
         raise RuntimeError("sandbox exploded")
 
     monkeypatch.setattr(orch, "run_l1", boom)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_l1", boom)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_l1", boom)
+
     seats = Seats()
     result = env.loop(seats)
 

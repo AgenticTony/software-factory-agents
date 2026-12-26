@@ -47,7 +47,6 @@ the run's result.
 import json
 import os
 import shutil
-import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,19 +54,18 @@ from typing import Sequence
 
 import yaml
 
-from factory import sandbox
+from factory import gitcmd, sandbox
 from factory.approvals import ApprovalLedger, ensure_fixture_profile_approval
 from factory.contract import (
     acceptance_hash,
     apply_profile_defaults,
-    load_profile,
     load_tasks,
 )
 from factory.gates import git as hardened_git
 from factory.mergeorder import Protection
 from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.publish import PullRequest
-from factory.runs import GIT_HARDENING
 from factory.session import SessionRecord
 
 REHEARSAL_TEST_REF = "tests/test_feature.py::test_ac_1"
@@ -418,14 +416,13 @@ def build_rehearsal_fixture(dest: Path) -> RehearsalFixture:
     # (review round 2, finding 7): a host's global insteadOf/hooks config
     # must not reach the fixture's remotes. check=True stays — a failed
     # clone is a build failure, not a verdict.
-    subprocess.run(
-        ["git", *GIT_HARDENING, "clone", "--bare", "-q", str(dest), str(remote)],
+    gitcmd.run(
+        ["clone", "--bare", "-q", str(dest), str(remote)],
+        hardened=True,
         check=True,
     )
     scratch = dest.parent / f"{dest.name}-scratch"
-    subprocess.run(
-        ["git", *GIT_HARDENING, "clone", "-q", str(remote), str(scratch)], check=True
-    )
+    gitcmd.run(["clone", "-q", str(remote), str(scratch)], hardened=True, check=True)
     identity = (
         "-c", "user.email=rehearsal@example.com", "-c", "user.name=Rehearsal",
     )
@@ -578,13 +575,14 @@ def run_rehearsal(
     # rc 0 = the remote's advanced main is in the PR head; anything
     # else (rc 1 = not an ancestor, or a git error, with stderr
     # surfaced in the message) means the run built on a stale or
-    # unknown base: not ready, by construction. GIT_HARDENING matches
-    # factory.gates.git; raw subprocess only because the rc IS the answer
+    # unknown base: not ready, by construction. gitcmd.run with the
+    # hardening, not factory.gates.git, only because the rc IS the answer
     # here and gates.git raises on any non-zero exit.
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(fixture.remote), "merge-base", "--is-ancestor",
+    proc = gitcmd.run(
+        ["-C", str(fixture.remote), "merge-base", "--is-ancestor",
          fixture.remote_main, f"refs/heads/{prs[-1].head}"],
-        capture_output=True,
+        hardened=True,
+        capture=True,
         text=True,
     )
     if proc.returncode != 0:

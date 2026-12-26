@@ -94,11 +94,9 @@ class _StepClock:
 def test_ac_1(tmp_path: Path, monkeypatch):
     # The fixed per-seat caps and the review wall reserve (F-64 AC-1's
     # named constants — imported here so each AC carries its own red).
-    from factory.orchestrator import (
-        REVIEW_WALL_RESERVE_MIN,
-        REVIEWER_TURN_CAP,
-        VERIFIER_TURN_CAP,
-    )
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
+    from factory.pipeline.runsupport import REVIEW_WALL_RESERVE_MIN
 
     # A planted num_turns on the implementer record — 0 (funds seats) and
     # 10**9 (drains them) — changes no later seat's cap: every reviewer is
@@ -133,7 +131,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # X14): the attempt's telemetry sum ignores -5 / True / 1.5 / "999"
     # entirely — never raw, never subtracted, never a crash — and the
     # one VALID count (the implementer's 3) is all that renders.
-    from factory.orchestrator import _session_turns
+    from factory.pipeline.accounting import _session_turns
 
     for bad in (-5, True, "999", 1.5):
         assert _session_turns(SessionRecord(
@@ -269,6 +267,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     })])
     clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
+
     seats = Fanout(reviews=_pass_with_a_finding())
     base = seats.__call__
 
@@ -319,6 +321,10 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     })])
     late_clock = _StepClock()
     monkeypatch.setattr("factory.orchestrator.time", late_clock)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", late_clock)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.time", late_clock)
+
     seats = Fanout(reviews=_pass_with_a_finding())
     fail_round1 = _verdict(
         _finding("wrong value returned", severity="major"), declared="fail")
@@ -505,6 +511,11 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         return clock["now"].isoformat(timespec="seconds").replace("+00:00", "Z")
 
     monkeypatch.setattr("factory.orchestrator.now_iso", fake_now_iso)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.now_iso", fake_now_iso)
+    # F-55: `attempt_record` lives in factory.pipeline.accounting and reads
+    # `now_iso` through ITS module now, so the same clock follows that reader.
+    monkeypatch.setattr("factory.pipeline.accounting.now_iso", fake_now_iso)
 
     def tick(seconds: float):
         clock["now"] += timedelta(seconds=seconds)
@@ -619,12 +630,10 @@ def test_owner_confirmed_budget_values():
     # behavioural tests above derive from the constants, so this pin is
     # what makes a change to any of them a visible, reviewed edit — an
     # implementer quietly loosening a quota or a review floor fails here.
-    from factory.orchestrator import (
-        _MIN_IMPLEMENTER_WALL_MIN,
-        REVIEW_WALL_RESERVE_MIN,
-        REVIEWER_TURN_CAP,
-        VERIFIER_TURN_CAP,
-    )
+    from factory.orchestrator import _MIN_IMPLEMENTER_WALL_MIN
+    from factory.pipeline.accounting import REVIEWER_TURN_CAP
+    from factory.pipeline.reviewrun import VERIFIER_TURN_CAP
+    from factory.pipeline.runsupport import REVIEW_WALL_RESERVE_MIN
     from factory.state import (
         FREE_QUOTA_REQUEUES_PER_DAY,
         FREE_QUOTA_REQUEUES_TOTAL,

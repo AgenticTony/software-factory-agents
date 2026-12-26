@@ -42,7 +42,7 @@ from claude_agent_sdk import (
 
 from factory import trace as trace_module
 from factory.cli import main as cli_main
-from factory.orchestrator import reclaim_runs
+from factory.pipeline.gatesandbox import reclaim_runs
 from factory.runs import cleanup_run, create_run
 from factory.sandbox import build_settings, run_sandboxed, write_settings
 from factory.session import SessionRecord, run_session

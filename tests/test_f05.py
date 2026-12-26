@@ -1152,7 +1152,7 @@ def test_planted_hook_never_fires_for_orchestrator_git(tmp_path: Path):
     orchestrator's own git commands must never execute it: every git call
     runs with hooks and fsmonitor disabled. The control proves the detector
     works by firing the hook with a plain git commit first."""
-    from factory.runs import GIT_HARDENING
+    from factory.gitcmd import GIT_HARDENING
 
     run = create_run("fixture", _fixture_repo(tmp_path), factory_root=_factory_root(tmp_path))
     # Clones carry no git identity (local config doesn't propagate, and the
@@ -2248,20 +2248,20 @@ def test_gate_settings_carry_allow_local_binding(tmp_path: Path):
     L0/L1 commands' sandbox (the stale-base re-validation clone uses the
     same settings), so the profile opt-in must survive that path — and
     ONLY that path (review decision on #76)."""
-    import factory.orchestrator as orch
+    import factory.pipeline.gatesandbox as gatesandbox
     from factory.runs import RunDir
 
     run, root, _ = _make_run(tmp_path)
     clean = RunDir(project="fixture", run_id=run.root.name, root=run.root,
                    settings_path=run.settings_path)
-    orch.gate_settings(
+    gatesandbox.gate_settings(
         {"sandbox": {"allow_local_binding": True}}, clean, root
     )
     gate_settings = json.loads(run.settings_path.read_text())
     assert gate_settings["network"]["allowLocalBinding"] is True
 
     # and the gate grants nothing without the opt-in
-    orch.gate_settings({"sandbox": {"allow_local_binding": False}}, clean, root)
+    gatesandbox.gate_settings({"sandbox": {"allow_local_binding": False}}, clean, root)
     gate_settings = json.loads(run.settings_path.read_text())
     assert "allowLocalBinding" not in gate_settings["network"]
 

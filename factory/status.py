@@ -55,6 +55,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from factory import gitcmd
 from factory.config import (
     CONFIG_FILE,
     ConfigError,
@@ -116,9 +117,9 @@ def pr_number(url: str) -> str | None:
 def _git_out(repo: Path | str, *args: str) -> str | None:
     """A git query's stdout, stripped; None when git refuses it."""
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True, text=True, check=True,
+        proc = gitcmd.run(
+            ["-C", str(repo), *args],
+            capture=True, text=True, check=True,
         )
     except (subprocess.CalledProcessError, OSError):
         return None
@@ -179,12 +180,12 @@ def git_commits(repo: Path | str) -> list[dict[str, str]]:
     """
     refs = _default_branch_refs(repo)
     try:
-        proc = subprocess.run(
+        proc = gitcmd.run(
             [
-                "git", "-C", str(repo), "log", *refs,
+                "-C", str(repo), "log", *refs,
                 "--pretty=format:%H%x1f%s%x1f%b%x1f%cI%x1e", "--",
             ],
-            capture_output=True,
+            capture=True,
             text=True,
             check=True,
         )

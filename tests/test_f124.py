@@ -69,7 +69,8 @@ from _support.f124 import (
 
 from factory.config import FactoryConfig
 from factory.l2 import parse_reviews_with_retry, parse_verdict
-from factory.orchestrator import _REVIEW_DIFF_CAP, review_prompt
+from factory.pipeline.diffwindow import _REVIEW_DIFF_CAP
+from factory.pipeline.seatprompts import review_prompt
 from factory.session import SessionRecord
 
 REPO = Path(__file__).resolve().parent.parent
@@ -710,7 +711,7 @@ def _no_repair(round_no, call_no):
 
 def _ac_5_boundaries(tmp_path):
     """AC-5 without the sandbox: each bound at its edge."""
-    from factory.orchestrator import (
+    from factory.pipeline.diffwindow import (
         REVIEW_DIFF_LIMIT,
         REVIEW_FILES_LIMIT,
         REVIEW_LIST_LIMIT,
@@ -1205,7 +1206,7 @@ def test_nothing_at_base_is_read_when_the_merge_base_cannot_be_found(tmp_path):
     """Two histories with no common ancestor: there is no merge-base, so
     no base copy exists. The count is None — never what an empty ref
     would read, which is the index's copy of the file."""
-    from factory.orchestrator import _line_counter
+    from factory.pipeline.diffwindow import _line_counter
 
     repo, base, _ = repo_with(tmp_path, "orphan", base_files={"f.py": "x = 1\n" * 300})
     orphan = orphan_commit(repo, {"f.py": "y = 2\n"})
@@ -1219,7 +1220,7 @@ def test_the_cut_section_names_the_text_that_was_cut(tmp_path):
     The arbiter is handed the full diff alone, so it hears about the full
     diff's cut only."""
     from factory.l2 import L2Finding
-    from factory.orchestrator import _arbiter_prompt
+    from factory.pipeline.seatprompts import _arbiter_prompt
 
     def section_of(prompt: str) -> str:
         text = unshown_section(prompt)
@@ -1380,7 +1381,7 @@ def test_the_repair_prompt_s_schema_shows_reviewed_files():
     protocol (F-85): it is valid JSON, it carries ``reviewed_files``, and
     the one instruction is unchanged — a seat repairing a formatting
     slip on a cut diff is shown the list it already gave."""
-    from factory.orchestrator import _repair_reviewer_prompt
+    from factory.pipeline.seatprompts import _repair_reviewer_prompt
 
     prompt = _repair_reviewer_prompt("the parse error, verbatim")
     assert "the parse error, verbatim" in prompt
@@ -1397,7 +1398,7 @@ def test_the_verifier_and_arbiter_prompts_say_what_the_cut_hid(tmp_path):
     read the change — a file shown in full gets no note. The arbiter,
     shown the same cut diff, gets the list of files not shown in full."""
     from factory.l2 import L2Finding
-    from factory.orchestrator import _arbiter_prompt, _verifier_finding_prompts
+    from factory.pipeline.seatprompts import _arbiter_prompt, _verifier_finding_prompts
 
     repo, base, head = _spell_repo(tmp_path)
     files = review_files_of(repo, base, head)
@@ -1458,13 +1459,31 @@ def test_every_review_site_hands_over_the_files():
                 if isinstance(node, ast.Call) and callee(node) in names]
 
     sites = {"review_prompt": 0, "parse_reviews_with_retry": 0, "parse_verdict": 0}
-    for relative in ("factory/orchestrator.py", "factory/eval.py"):
+    # F-55: _missed_the_cut moved to factory/pipeline/diffwindow.py with its one parse of
+    # a seat's verdict — the pin follows it there. S2c-3: the round's and the final
+    # review's sites moved to factory/pipeline/reviewrun.py; S2d, slice B: the accept
+    # round's to factory/pipeline/acceptrecovery.py; the pin follows them and
+    # holds what it finds there, so a home it scans and finds nothing in fails.
+    found: dict = {}
+    for relative in ("factory/orchestrator.py", "factory/eval.py",
+                    "factory/pipeline/diffwindow.py",
+                    "factory/pipeline/reviewrun.py",
+                    "factory/pipeline/acceptrecovery.py"):
         for name in sites:
             for node in calls(relative, (name,)):
                 assert any(kw.arg == "files" for kw in node.keywords), (
                     f"{relative}:{node.lineno}: {name}(...) without files=")
                 sites[name] += 1
+                found[relative, name] = found.get((relative, name), 0) + 1
     assert sites["review_prompt"] == 4, sites      # round, final, accept, eval
+    # the round's and the final's, in their new home
+    assert found.get(("factory/pipeline/reviewrun.py", "review_prompt")) == 2, found
+    assert found.get(
+        ("factory/pipeline/reviewrun.py", "parse_reviews_with_retry")) == 1, found
+    # the accept round's, in their new home (S2d, slice B)
+    assert found.get(("factory/pipeline/acceptrecovery.py", "review_prompt")) == 1, found
+    assert found.get(
+        ("factory/pipeline/acceptrecovery.py", "parse_reviews_with_retry")) == 1, found
     assert sites["parse_reviews_with_retry"] == 3  # round+final, accept, eval
     assert sites["parse_verdict"] >= 2             # the repair turns
 

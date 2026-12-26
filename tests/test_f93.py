@@ -26,7 +26,7 @@ from _support.f72 import Env72, Seats, _task
 
 from factory import orchestrator, state, status
 from factory.approve import approve_task
-from factory.orchestrator import _close_merged_tasks
+from factory.pipeline.sweep import _close_merged_tasks
 from factory.state import TaskQueue, _requeue_target, unmet_dependencies
 from factory.status import render_status, render_task_status
 
@@ -120,6 +120,10 @@ def test_ac_1(tmp_path):
     assert orchestrator._is_merged is state._is_merged
     assert "def _is_merged" not in inspect.getsource(orchestrator)
     assert "def _is_merged" in inspect.getsource(state)
+    # F-55: nowhere in the package the orchestrator's moved code lives in.
+    split = sorted((REPO_ROOT / "factory/pipeline").glob("*.py"))
+    assert split and not [path.name for path in split
+                           if "def _is_merged" in path.read_text(encoding="utf-8")]
     for links in ({"pr": PR_A, "merged": PR_A}, {"pr": PR_B, "merged": PR_A},
                   {"merged": PR_A}, {}):
         assert status.is_merged({"links": links}) == state._is_merged(links)

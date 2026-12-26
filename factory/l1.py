@@ -61,12 +61,12 @@ belongs to the full validator report F-10 owns.
 import contextlib
 import re
 import shlex
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
+from factory import gitcmd
 from factory.gates import (
     CommandResult,
     CommandRunner,
@@ -81,7 +81,6 @@ from factory.gates import (
     ref_path,
     run_command,
 )
-from factory.runs import GIT_HARDENING
 
 # Runs one named test. {ref} = the whole node id, {path}/{name} = its two
 # halves (jest-style runners take them as separate arguments), {python} =
@@ -335,9 +334,9 @@ def _setup_outputs(profile: dict) -> tuple[str, ...]:
 
 def _file_on_ref(repo: Path, ref: str, path: str) -> bool:
     """True when ``path`` exists in ``ref``'s tree."""
-    proc = subprocess.run(
-        ["git", *GIT_HARDENING, "-C", str(repo), "cat-file", "-e", f"{ref}:{path}"],
-        capture_output=True,
+    proc = gitcmd.run(
+        ["-C", str(repo), "cat-file", "-e", f"{ref}:{path}"],
+        hardened=True, capture=True,
     )
     return proc.returncode == 0
 

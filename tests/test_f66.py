@@ -30,7 +30,6 @@ from factory.cli import build_parser, main
 from factory.contract import (
     ContractError,
     apply_profile_defaults,
-    load_profile,
     validate_queue,
 )
 from factory.epochs import (
@@ -41,6 +40,7 @@ from factory.epochs import (
 )
 from factory.importer import ImportRefused, run_import
 from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.state import TaskQueue
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -671,9 +671,9 @@ def test_collectors_total_over_malformed_shapes(tmp_path):
     refuse naming the FIRST violation (never a traceback), and doctor
     reports the same finding without crashing."""
     from factory.contract import (
-        _profile_semantic_violations,
         _semantic_violations,
     )
+    from factory.profile import profile_semantic_violations
     for tasks, expected in QUEUES_TOTAL:
         doc = {"version": current_epoch(), "project": PROJECT,
                "tasks": tasks}
@@ -685,7 +685,7 @@ def test_collectors_total_over_malformed_shapes(tmp_path):
         repo, qp, pp = _write_repo(tmp_path / f"p{index}",
                                     profile_extra=overrides)
         data = yaml.safe_load(pp.read_text())
-        violations = _profile_semantic_violations(data, str(pp))
+        violations = profile_semantic_violations(data, str(pp))
         assert violations and expected in violations[0][1], overrides
         findings = doctor.project_report(
             pp, qp, factory_root=tmp_path / "root").findings

@@ -34,6 +34,7 @@ import factory.orchestrator as orch
 from factory.config import FactoryConfig
 from factory.contract import load_tasks
 from factory.mergeorder import CIState
+from factory.pipeline import gitio, prpublish
 from factory.publish import PublishError
 
 # The pushed history's explicit identity (F-72's CI lesson: CI has no
@@ -72,10 +73,20 @@ GREEN = ci_state("success", checks=((CHECK_NAME, "success"),))
 def _seams(monkeypatch, env: Env75, actions: Actions | None = None):
     """Patch the four F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -279,13 +290,15 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     _seams(monkeypatch, env, actions)
     pushes: list[dict] = []
-    real_push = orch.push_branch
+    real_push = prpublish.push_branch
 
     def push_spy(repo, remote, branch, **kwargs):
         pushes.append(kwargs)
         return real_push(repo, remote, branch, **kwargs)
 
-    monkeypatch.setattr(orch, "push_branch", push_spy)
+    monkeypatch.setattr("factory.pipeline.prpublish.push_branch", push_spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.push_branch", push_spy)
+
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
                      ci_state("pending", checks=((CHECK_NAME, "in_progress"),)),
                      ci_state("failed", checks=((CHECK_NAME, "failure"),)),
@@ -393,6 +406,13 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     )
     env = Env75(tmp_path / "hostile")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (secret,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (secret,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     actions = Actions(failed_default=[FAILED_RUN], logs={101: hostile})
     _seams(monkeypatch, env, actions)
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
@@ -472,6 +492,13 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     # round whose new commit carries the run's secret is refused.
     env = Env75(tmp_path / "fence")
     monkeypatch.setattr(orch, "run_secrets", lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orch.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orch.run_secrets)
+
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     _seams(monkeypatch, env, actions)
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
@@ -566,7 +593,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
     env = Env75(tmp_path / "rewritten")
     actions = Actions(failed_default=[FAILED_RUN], logs={101: LOG_TAIL})
     _seams(monkeypatch, env, actions)
-    real_commit = orch._commit_work
+    real_commit = gitio._commit_work
     commit_calls = []
 
     def rewriting_commit(work, branch, base_sha, message):
@@ -579,6 +606,8 @@ def test_ac_2(tmp_path: Path, monkeypatch):
         return real_commit(work, branch, base_sha, message)
 
     monkeypatch.setattr(orch, "_commit_work", rewriting_commit)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun._commit_work", rewriting_commit)
     ci = CI(default=[ci_state("failed", checks=((CHECK_NAME, "failure"),)),
                      ci_state("pending", checks=((CHECK_NAME, "in_progress"),)),
                      ci_state("failed", checks=((CHECK_NAME, "failure"),))])

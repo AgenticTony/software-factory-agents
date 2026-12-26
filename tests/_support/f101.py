@@ -188,7 +188,7 @@ def park(tmp_path: Path, *, branch: str = BRANCH,
 
 
 class AcceptSpy:
-    """Wraps ``factory.orchestrator.create_run`` for one accept round.
+    """Wraps ``create_run`` as ``factory.orchestrator`` binds it, for one accept round.
 
     The first call (source = the project repo) is the WORK clone; the
     call whose source IS that work clone is the CLEAN clone. The

@@ -250,10 +250,11 @@ def test_ac_3(tmp_path: Path):
     """Selection and precedence, the providers_allowed guard, the
     restriction answers, and the F-59 client/zai refusal they replace."""
     from factory.approvals import ApprovalLedger, changed_groups
-    from factory.contract import ContractError, load_profile
-    from factory.models import ProviderError as ModelsProviderError
+    from factory.contract import ContractError
     from factory.models import check_profile_stack
+    from factory.profile import load_profile
     from factory.provider import ProviderError
+    from factory.provider import ProviderError as ModelsProviderError
 
     cfg = load_config(config_path(tmp_path))
 
@@ -685,7 +686,9 @@ def test_every_seat_call_passes_the_registry_config():
              "run_verifier_fanout", "run_secrets", "_run_prepared"}
     ATTRS = {"session_runner"}  # ctx.session_runner — the orchestrator seam
     offenders: list[str] = []
-    for path in sorted((REPO_ROOT / "factory").glob("*.py")):
+    # F-55 S2c-3: the round's and the final review's seat calls moved to
+    # factory/pipeline/reviewrun.py — the scan covers the package.
+    for path in sorted((REPO_ROOT / "factory").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -718,12 +721,20 @@ def test_every_seat_call_passes_the_registry_config():
     # The reviewer fan-outs thread each seat's lens role (AC-2): the
     # orchestrator's two review fan-outs carry seat_roles beside the
     # per-seat prompts.
-    orch = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
+    # F-55 S2c-3: the round's and the final review's fan-outs moved to
+    # factory/pipeline/reviewrun.py; S2d, slice B: the accept round's to
+    # factory/pipeline/acceptrecovery.py.
+    # Each home is held on its own, so a home that holds none fails.
+    reviewrun = (REPO_ROOT / "factory" / "pipeline" / "reviewrun.py").read_text()
+    assert (reviewrun.count("seat_system_prompts=reviewer_systems") == 2
+            and reviewrun.count("seat_roles=reviewer_roles") == 2), \
+        "the round's and the final review's fan-outs lost their lens or their role"
+    orch = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()
     fanouts = orch.count("seat_system_prompts=reviewer_systems")
     roles = (orch.count("seat_roles=reviewer_roles")
              + orch.count("seat_roles=[reviewer_seat_role("))
-    # three fan-outs (round, final, accept), each with its seat roles
-    assert fanouts == 3 and roles >= 3, (fanouts, roles)
+    # the accept fan-out, with its seat roles
+    assert fanouts == 1 and roles >= 1, (fanouts, roles)
 
 
 def test_r1_secrets_follow_the_owners_registry(tmp_path: Path, monkeypatch):
@@ -775,7 +786,7 @@ def test_r2_the_fanout_repair_carries_role_and_config(tmp_path, monkeypatch):
     it is repairing — the fan-out's verifier repair (the shared
     collect path) passes role="verifier" and the caller's config."""
     from factory.config import FactoryConfig
-    from factory.orchestrator import accept_collect_vote
+    from factory.pipeline.acceptrecovery import accept_collect_vote
     from factory.session import SessionRecord
 
     cfg = FactoryConfig()
@@ -804,7 +815,8 @@ def test_r2_the_fanout_repair_carries_role_and_config(tmp_path, monkeypatch):
     assert captured[0].get("config") is cfg
     # The accept reviewer repair (the lens seat) pins its role at the
     # source — the guard's mutation row drops it and goes RED there.
-    orch = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
+    # F-55 S2d, slice B: the accept round moved to acceptrecovery.
+    orch = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()
     assert "role=reviewer_seat_role(seat_no, config.reviewers)," in orch
 
 
@@ -832,12 +844,19 @@ def test_r5_run_secrets_refuses_none_config(tmp_path: Path, monkeypatch):
     # The revalidation path's sink receives the RUN's config: the
     # captured _sweep_trace_sink kwargs carry it (source-pinned; the
     # guard forbids config=None on these calls).
+    # F-55 S2d-1: the revalidation path's sink call is factory/pipeline/sweep.py's.
     orch = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
-    assert "profile=profile,\n                config=config)" in orch \
-        or "config=config)" in orch
-    # And no FactoryConfig() substitution remains on the ci-fix sweep
-    # (the path that reaches run_secrets at ~4541).
+    sweep = (REPO_ROOT / "factory" / "pipeline" / "sweep.py").read_text()
+    assert "profile=profile,\n                config=config)" in sweep
+    # And no FactoryConfig() substitution remains on the ci-fix sweep, in either
+    # file (the path that reaches run_secrets).
     assert "config if config is not None else FactoryConfig()" not in orch
+    assert "config if config is not None else FactoryConfig()" not in sweep
+    # F-55 S2d, slice B: the accept round's own sink call moved with it — held there.
+    # F-55 S2d, step 2: the call stands in _accept_gates now, eight spaces in — the same two lines.
+    accept = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()
+    assert "profile=profile,\n        config=config)" in accept
+    assert "config if config is not None else FactoryConfig()" not in accept
 
 
 def test_r5_sweep_sink_gets_the_runs_config(tmp_path: Path, monkeypatch):
@@ -846,7 +865,7 @@ def test_r5_sweep_sink_gets_the_runs_config(tmp_path: Path, monkeypatch):
     with a real config scrubs the stack's anthropic token (the writer's
     extra secrets, resolved through cfg)."""
     from factory.config import FactoryConfig
-    from factory.orchestrator import _sweep_trace_sink
+    from factory.pipeline.runsupport import _sweep_trace_sink
     from factory.provider import ProviderError
 
     cfg = FactoryConfig()

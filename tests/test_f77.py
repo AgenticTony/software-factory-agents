@@ -69,10 +69,20 @@ def _seams(monkeypatch, env: Env76, actions: Actions | None = None) -> Actions:
     actions = actions or Actions(failed_default=[FAILED_RUN],
                                  logs={101: LOG_TAIL})
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions)
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return actions
 
 
@@ -541,7 +551,13 @@ def test_ac_3(tmp_path: Path, monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "run_loop", lambda *a, **kw: LoopResult(
         "queue_empty", list(parked), parked=list(parked)))
-    monkeypatch.setattr("factory.mergeorder.gh_pr_state", no_gh)
+    # The name's readers: approve.py and orchestrator.py each bind it by
+    # their own from-import, so a patch on factory.mergeorder never reached
+    # either — this tripwire was dead until F-55's seam guard (the loop
+    # line formats the results and calls none of them).
+    import factory.approve as approve_mod
+    monkeypatch.setattr(approve_mod, "gh_pr_state", no_gh)
+    monkeypatch.setattr(orch, "gh_pr_state", no_gh)
     capsys.readouterr()
     code = cli.main(["loop", "--queue", str(p.env.queue_path),
                      "--factory-root", str(p.env.root)])

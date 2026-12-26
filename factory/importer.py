@@ -136,6 +136,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from factory import gitcmd
 from factory.approvals import require_profile_approval
 from factory.config import CONFIG_FILE, ConfigError, load_config
 from factory.contract import (
@@ -144,7 +145,6 @@ from factory.contract import (
     budget_floor,
     canonical_json,
     iter_schema_violations,
-    load_profile,
     load_tasks,
     read_file,
     scope_pattern_error,
@@ -162,6 +162,7 @@ from factory.gates import (
     default_branch_files,
     scope_risk_flags,
 )
+from factory.profile import load_profile
 from factory.provider import (
     ProviderError,
     gateway_refusal,
@@ -171,12 +172,12 @@ from factory.provider import (
 )
 from factory.runs import (
     FACTORY_ROOT_DEFAULT,
-    GIT_HARDENING,
     RunDir,
     RunError,
     cleanup_run,
     create_run,
     new_run_id,
+    now_iso,
     project_component,
     sandbox_settings_path,
 )
@@ -191,9 +192,8 @@ from factory.state import (
     ELIGIBLE_KINDS,
     RunInProgressError,
     TaskQueue,
-    _atomic_write_json,
+    atomic_write_json,
     contract_change_action,
-    now_iso,
     queue_writer_lock,
 )
 from factory.trace import TraceWriter
@@ -1211,7 +1211,7 @@ class ProposeCollector:
         if self.scratch_dir is None:
             return
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
-        _atomic_write_json(
+        atomic_write_json(
             self.scratch_dir / PROPOSAL_OUTPUT_NAME,
             {"project": self.project, "tasks": self.tasks()},
         )
@@ -3129,7 +3129,7 @@ def apply_import(
                     raise stale
                 from factory.state import _check_attempts_append_only
                 _check_attempts_append_only(raw, doc)
-                _atomic_write_json(path, doc)
+                atomic_write_json(path, doc)
             return True
         queue = TaskQueue(path)
         # The baseline check: the queue this instance loaded must be the
@@ -3162,7 +3162,7 @@ def apply_import(
             # queue has no TaskQueue instance yet, so the temp+rename
             # write is used directly — same-package use of the one writer
             # primitive, now under the one writer lock.
-            _atomic_write_json(path, doc)
+            atomic_write_json(path, doc)
     return True
 
 
@@ -3594,9 +3594,9 @@ def _repair_workspace(root: Path, project: str, run_id: str) -> Path | None:
          "-c", "user.email=repair@factory.invalid",
          "commit", "-q", "--allow-empty", "-m", "repair workspace (empty)"),
     ):
-        proc = subprocess.run(
-            ["git", *GIT_HARDENING, "-C", str(workspace), *args],
-            capture_output=True, text=True,
+        proc = gitcmd.run(
+            ["-C", str(workspace), *args],
+            hardened=True, capture=True, text=True,
         )
         if proc.returncode != 0:
             shutil.rmtree(workspace, ignore_errors=True)
@@ -3659,7 +3659,7 @@ def _repair_refused_proposal(
     answer goes through the SAME :func:`parse_proposal` → egress scrub →
     :func:`plan_import` chain the original faced — a repair is a second
     chance to be valid, never a second door. A still-refused repair (or
-    one that dies, or hits quota — :func:`factory.orchestrator.is_quota`,
+    one that dies, or hits quota — :func:`factory.pipeline.accounting.is_quota`,
     the one quota seam, reused here as F-48 reused it) names BOTH saved
     files. Never a repair of the repair: this function is called once
     per import, from one place.
@@ -3670,9 +3670,9 @@ def _repair_refused_proposal(
     caller falls back to today's keep-refused path exactly: nothing was
     spent, so nothing is claimed.
     """
-    # Deferred like eval.py's (F-48): the orchestrator is the seam's
-    # owner; F-54 owns promoting it. Recorded in the F-57 ledger.
-    from factory.orchestrator import is_quota
+    # Deferred like eval.py's (F-48): the classifier's module is the seam's
+    # owner since F-55; F-54 owns promoting it. Recorded in the F-57 ledger.
+    from factory.pipeline.accounting import is_quota
 
     secrets = check_secrets(secrets)
     root = Path(factory_root) if factory_root else FACTORY_ROOT_DEFAULT

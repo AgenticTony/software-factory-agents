@@ -291,10 +291,10 @@ def _is_shallow_repo(repo: Path) -> bool:
 
 def _diff_for_commit(repo: Path, sha: str) -> str:
     """A commit's diff against its first parent — the review's own command
-    (:func:`factory.orchestrator.review_diff`: hardened git, no colour, no
+    (:func:`factory.pipeline.diffwindow.review_diff`: hardened git, no colour, no
     external driver), so the source check and the review parse identical
     text (F-127 R2 N2). A root commit has no parent to diff against."""
-    from factory.orchestrator import review_diff
+    from factory.pipeline.diffwindow import review_diff
 
     parent = _git(repo, "rev-parse", "--verify", f"{sha}^1")
     if parent is None:

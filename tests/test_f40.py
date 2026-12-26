@@ -41,7 +41,8 @@ from factory.approvals import (
     require_profile_approval,
 )
 from factory.approve import approve_profile, render_profile_security
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
+from factory.profile import load_profile
 from factory.runs import create_run
 from factory.sandbox import (
     SandboxError,
@@ -111,7 +112,7 @@ def _write_profile(tmp_path: Path, profile: dict, name: str = "p") -> Path:
 def _gate(tmp_path: Path, profile: dict):
     """A real gate runner (settings + sandboxed_runner) for ``profile`` —
     the orchestrator's own pair, not a copy."""
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
 
     root = tmp_path / "factory-root"
     (root / "holdouts").mkdir(parents=True)
@@ -499,7 +500,7 @@ def test_ac_4(tmp_path: Path, monkeypatch):
     Python-only in effect (nothing but the interpreters in it, the tool
     never installed there)."""
     from factory.l0 import run_l0
-    from factory.orchestrator import gate_settings, sandboxed_runner
+    from factory.pipeline.gatesandbox import gate_settings, sandboxed_runner
 
     home, bin_dir, tool = _fake_home(tmp_path, monkeypatch)
     # The fixture tool with real verbs, reading a tracked manifest.

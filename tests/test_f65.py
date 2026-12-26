@@ -34,11 +34,11 @@ from factory.contract import (
     CONTRACT_HASH_EXCLUDED_FIELDS,
     ContractError,
     contract_hash,
-    load_profile,
     load_tasks,
 )
 from factory.gates import diff_file_changes, scope_matches
 from factory.l0 import check_diff_policy
+from factory.profile import load_profile
 from factory.progress import ProgressLog
 from factory.prompts import assemble_implementer_prompt, prompt_hash
 from factory.session import SessionRecord, parse_scope_requests
@@ -933,7 +933,7 @@ def test_ac_3(monkeypatch):
     assert result.outcome == "pr_opened", result.escalation
 
     # --- the per-run user prompt lists the task's scope paths.
-    from factory.orchestrator import _implementer_prompt
+    from factory.pipeline.seatprompts import _implementer_prompt
 
     prompt = _implementer_prompt(_task(scope=SCOPE), None, "b", "", 1, 3)
     assert "impl.py" in prompt and "request_scope" in prompt

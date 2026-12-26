@@ -42,6 +42,7 @@ from _support.f83 import FAILED_RUN, GREEN_CHECK, LOG_TAIL, TelemetrySeats
 from claude_agent_sdk import ResultError, ResultMessage
 
 import factory.orchestrator as orch
+import factory.pipeline.accounting as accounting
 from factory.ci import settle as ci_settle
 from factory.cli import main as cli_main
 from factory.config import FactoryConfig
@@ -78,10 +79,20 @@ IMPL_FIXED = "def answer():\n    return 42  # CI fix round\n"
 def _seams(monkeypatch, env: Env76, actions: Actions | None = None):
     """Patch the F-75 orchestrator seams; returns the clock."""
     clock = FakeClock()
-    monkeypatch.setattr(orch, "ci_clock", clock)
-    monkeypatch.setattr(orch, "ci_sleep", clock.sleep)
-    monkeypatch.setattr(orch, "CIActions", lambda: actions or Actions())
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_clock", clock)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_clock", clock)
+    monkeypatch.setattr("factory.pipeline.prpublish.ci_sleep", clock.sleep)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.ci_sleep", clock.sleep)
+    monkeypatch.setattr("factory.pipeline.prpublish.CIActions", lambda: actions or Actions())
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.CIActions", lambda: actions or Actions())
     monkeypatch.setattr(orch, "gh_pr_draft", env.draft)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.gh_pr_draft", env.draft)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_draft", env.draft)
     return clock
 
 
@@ -162,7 +173,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         SessionRecord(seat="arbiter", status="completed",
                       num_turns="many"),  # the forged shape renders 0
     ]
-    by_seat = orch._turns_by_seat(records)
+    by_seat = accounting._turns_by_seat(records)
     assert by_seat == {"implementer": 60, "reviewer": 20, "verifier": 0,
                        "arbiter": 0}, by_seat
 
@@ -314,7 +325,7 @@ def test_ac_2(tmp_path: Path, monkeypatch):
                              "output": 1}),  # no block: primary, no model
         SessionRecord(seat="arbiter", status="failed"),  # nothing at all
     ]
-    rows = orch._attempt_provider_usage(
+    rows = accounting._attempt_provider_usage(
         records, {"kind": "zai", "endpoint_host": "api.z.ai"})
     assert [(row["kind"], row["model"]) for row in rows] == [
         ("zai", "glm-4.7"), ("anthropic", "opus-5"),

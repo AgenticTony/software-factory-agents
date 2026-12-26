@@ -43,7 +43,8 @@ import yaml
 from _support.tokens import fake_aws_key, fake_token
 from factory.approvals import ApprovalLedger
 from factory.config import FactoryConfig, load_config
-from factory.contract import acceptance_hash, load_profile
+from factory.contract import acceptance_hash
+from factory.profile import load_profile
 from factory.session import SessionRecord
 
 __all__ = [
@@ -851,10 +852,6 @@ class CaptureEntry:
         monkeypatch.setattr(
             "factory.provider._keychain_token",
             lambda service: self.token if service.startswith("factory-")
-            else None)
-        monkeypatch.setattr(
-            session_module, "_keychain_token",
-            lambda service=None: self.token if service.startswith("factory-")
             else None)
 
         def fake_entry(cmd, run_dir, settings_path, **kwargs):

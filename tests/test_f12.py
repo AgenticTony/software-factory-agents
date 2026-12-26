@@ -718,7 +718,6 @@ def _forbid_in_process_session(monkeypatch):
         )
 
     monkeypatch.setattr("factory.session.run_session", in_process)
-    monkeypatch.setattr("factory.importer.run_session", in_process, raising=False)
     monkeypatch.setattr("factory.provider._keychain_token",
                         lambda service: "tok"
                         if service == "factory-zai" else None)

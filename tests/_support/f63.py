@@ -9,13 +9,15 @@ every task in a frozen-contract status. This is the ONE helper for that
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from factory.approvals import (
     ApprovalLedger,
     changed_groups,
 )
-from factory.contract import load_profile, load_tasks
+from factory.contract import load_tasks
+from factory.profile import load_profile
 from factory.state import CONTRACT_FROZEN_STATUSES
 
 # Statuses whose tasks need a ledger entry: everything that implies a
@@ -103,20 +105,27 @@ FACTORY_ROOT_PINNED_MODULES = (
     "factory.eval",
     "factory.importer",
     "factory.orchestrator",
+    "factory.pipeline.acceptrecovery",
     "factory.session",
 )
 
 
 def modules_binding_factory_root_default() -> list[str]:
-    """Every factory submodule holding a ``FACTORY_ROOT_DEFAULT`` name."""
+    """Every factory submodule holding a ``FACTORY_ROOT_DEFAULT`` name.
+
+    F-55: ``walk_packages``, into subpackages. The split moves orchestrator
+    code that reads the default into ``factory.pipeline``; a module there
+    that binds it must be seen here, or it stays unpinned and a test can
+    write the owner's real ``~/factory``.
+    """
     import importlib
     import pkgutil
 
     import factory
 
     names = []
-    for info in pkgutil.iter_modules(factory.__path__):
-        module = importlib.import_module(f"factory.{info.name}")
+    for info in pkgutil.walk_packages(factory.__path__, prefix="factory."):
+        module = importlib.import_module(info.name)
         if hasattr(module, "FACTORY_ROOT_DEFAULT"):
             names.append(module.__name__)
     return sorted(names)
@@ -124,14 +133,46 @@ def modules_binding_factory_root_default() -> list[str]:
 
 def pin_factory_root_default(monkeypatch, target) -> None:
     """Redirect every pinned module's ``FACTORY_ROOT_DEFAULT`` to
-    ``target`` (the conftest autouse fixture's one call)."""
-    import importlib
+    ``target`` (the conftest autouse fixture's one call).
 
+    One literal seam per module, in the tuple's order. F-55's seam guard
+    resolves each target statically — a loop variable is a name held in a
+    variable, which it fails closed on — and each line names a module
+    whose own code reads the name. ``raising=False`` as before: a module
+    that binds the name only inside functions (eval has such imports;
+    they read ``factory.runs`` at call time, which IS pinned) is set
+    harmlessly. The closing check holds the lines and the tuple together:
+    a module added to the tuple without its line fails every test.
+    """
+    import factory.approvals
+    import factory.approve
+    import factory.bench
+    import factory.cli
+    import factory.dashboard
+    import factory.doctor
+    import factory.eval
+    import factory.importer
+    import factory.orchestrator
+    import factory.pipeline.acceptrecovery
+    import factory.runs
+    import factory.session
+
+    monkeypatch.setattr(factory.runs, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.approvals, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.approve, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.bench, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.cli, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.dashboard, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.doctor, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.eval, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.importer, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    # F-55 S2d, slice B: the accept round binds the default now — an unpinned one would write to
+    # the owner's real factory root.
+    monkeypatch.setattr(factory.pipeline.acceptrecovery, "FACTORY_ROOT_DEFAULT", target,
+                        raising=False)
+    monkeypatch.setattr(factory.orchestrator, "FACTORY_ROOT_DEFAULT", target, raising=False)
+    monkeypatch.setattr(factory.session, "FACTORY_ROOT_DEFAULT", target, raising=False)
     for name in FACTORY_ROOT_PINNED_MODULES:
-        # raising=False: factory.eval binds the name inside functions, so
-        # the module attribute may not exist yet — setting it (a) is
-        # harmless and (b) makes any later module-level import patched too.
-        monkeypatch.setattr(
-            importlib.import_module(name), "FACTORY_ROOT_DEFAULT", target,
-            raising=False,
-        )
+        assert vars(sys.modules[name])["FACTORY_ROOT_DEFAULT"] is target, (
+            f"{name} is in FACTORY_ROOT_PINNED_MODULES but was not pinned: "
+            "add its line above")

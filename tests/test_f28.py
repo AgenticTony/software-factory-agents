@@ -107,7 +107,7 @@ def test_branch_protection_declared_unavailable():
     exception), so admission accepts the factory's own up-to-date check.
     The profile loads through the canonical validating loader: schema
     and semantics both accept the declaration."""
-    from factory.contract import load_profile
+    from factory.profile import load_profile
 
     profile = load_profile(REPO / ".factory" / "project.yaml")
     assert profile["repo"]["branch_protection"] == "unavailable"

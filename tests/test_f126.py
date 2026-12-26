@@ -57,7 +57,8 @@ from _support.f72 import (
 from _support.f126 import same_run as _same_run
 from _support.tokens import fake_aws_key
 
-from factory.contract import ContractError, load_profile, load_tasks
+from factory.contract import ContractError, load_tasks
+from factory.profile import load_profile
 
 REPO = Path(__file__).resolve().parent.parent
 RULE, SECOND = f126.RULE, f126.SECOND_RULE
@@ -114,7 +115,7 @@ def _record(event: dict) -> dict:
 
 def test_ac_1(tmp_path: Path, monkeypatch):
     f126.install(monkeypatch)
-    gatemodes = _gatemodes()
+    import factory.gatemodes as gatemodes
     from factory.gates import Finding
 
     # One registry, every observable rule by id, each described.
@@ -256,7 +257,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
 
 def test_ac_2(tmp_path: Path, monkeypatch):
     f126.install(monkeypatch)
-    gatemodes = _gatemodes()
+    import factory.gatemodes as gatemodes
 
     # The table holds a fixture for EVERY registered rule — and the check
     # itself is proven on a rule that has none.
@@ -405,6 +406,13 @@ def test_a_record_carries_no_secret(tmp_path: Path, monkeypatch):
     f126.install(monkeypatch, without=(RULE, SECOND), extra=[f126.echo_rule()])
     monkeypatch.setattr(orchestrator, "run_secrets",
                         lambda profile, config=None: (SEAT_TOKEN,))
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.run_secrets",
+                        lambda profile, config=None: (SEAT_TOKEN,))
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.run_secrets", orchestrator.run_secrets)
+
+    monkeypatch.setattr("factory.pipeline.runsupport.run_secrets", orchestrator.run_secrets)
+
     env = Env72(tmp_path / "scrub")
     line = f"# {f126.MARKER} ref {SEAT_TOKEN} key {key}\n"
     seats = Seats(impl_files=[{"impl.py": IMPL_GOOD + line}])
@@ -463,16 +471,35 @@ def test_every_stored_report_hands_the_records_over():
     would-refuse records beside the layers — except the two that run
     before any gate could observe one (the implementer's quota abort and
     a scope request). A new store site that forgets them is named here."""
-    tree = ast.parse((REPO / "factory" / "orchestrator.py").read_text(encoding="utf-8"))
     sites: dict = {}
-    for function in (node for node in ast.walk(tree)
-                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
-        for call in ast.walk(function):
-            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                    and call.func.id == "_store"):
-                sites[call.lineno] = (
-                    function.name,
-                    any(keyword.arg == "would_refuse" for keyword in call.keywords))
+    per_module: dict = {}
+    # F-55 S2c-3: the review's six store sites moved out of the orchestrator — the
+    # verifier fan-out's starved wave and the too-large park to
+    # factory/pipeline/reviewrun.py, and each review's two window stops to
+    # factory/pipeline/reviewstops.py. S2d, slice B: the accept round's one store
+    # moved to factory/pipeline/acceptrecovery.py. F-55 S2d-3: the L0 escalation's and
+    # the arbiter parks' three stores moved to factory/pipeline/gaterun.py. The pin
+    # reads each home and holds the count it finds there.
+    for relative in ("factory/orchestrator.py", "factory/pipeline/reviewrun.py",
+                    "factory/pipeline/reviewstops.py",
+                    "factory/pipeline/acceptrecovery.py",
+                    "factory/pipeline/gaterun.py"):
+        tree = ast.parse((REPO / relative).read_text(encoding="utf-8"))
+        per_module[relative] = 0
+        for function in (node for node in ast.walk(tree)
+                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for call in ast.walk(function):
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                        and call.func.id == "_store"):
+                    per_module[relative] += (relative, call.lineno) not in sites
+                    sites[relative, call.lineno] = (
+                        function.name,
+                        any(keyword.arg == "would_refuse" for keyword in call.keywords))
+    assert per_module == {"factory/orchestrator.py": 5,
+                          "factory/pipeline/reviewrun.py": 2,
+                          "factory/pipeline/reviewstops.py": 4,
+                          "factory/pipeline/acceptrecovery.py": 1,
+                          "factory/pipeline/gaterun.py": 3}, per_module
     assert len(sites) >= 15, sorted(sites)
     exempt = sorted(name for name, hands in sites.values() if not hands)
     assert exempt == ["_phase_implement", "_phase_implement"], sites
@@ -565,7 +592,7 @@ def test_a_scan_answers_under_its_own_id(monkeypatch):
     """A rule's refusal carries the rule's id: a scan that returns a
     finding under another id is refused, never merged into the findings
     nor recorded as the rule's own."""
-    rules = _gatemodes()
+    import factory.gatemodes as rules
     f126.install(monkeypatch)
     from factory.gates import Finding
 
@@ -1074,7 +1101,7 @@ entry = sys.argv[3]
 out = {"before": before}
 try:
     if entry == "loader":
-        from factory.contract import load_profile
+        from factory.profile import load_profile
         out["mode"] = gatemodes.mode_for(load_profile(sys.argv[1]), "f126_owned_a")
     elif entry == "rules":
         out["rules"] = [rule.id for rule in gatemodes.rules()]
@@ -1266,29 +1293,63 @@ def _first_bound(func: ast.FunctionDef) -> dict:
 
 
 def test_the_accept_round_binds_what_its_failure_report_reads():
-    """Review round 1 (B1). The accept round's ``accept_fail`` writes the
-    report when any later step fails; a name it reads that the enclosing
-    function binds only at the L0 step would turn a failure before L0 into
-    a NameError — and lose the report. Every name it reads is bound above
-    its definition."""
-    source = (REPO / "factory" / "orchestrator.py").read_text(encoding="utf-8")
-    outer = next(node for node in ast.walk(ast.parse(source))
-                 if isinstance(node, ast.FunctionDef)
-                 and node.name == "_recover_accept_leased")
-    # accept_fail sits inside the function's try block: search its own
-    # statements, not only its top level.
-    inner = next(node for node in _own_nodes(outer)
-                 if isinstance(node, ast.FunctionDef) and node.name == "accept_fail")
-    reads = {node.id for node in _own_nodes(inner)
-             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
-    bound = _first_bound(outer)
-    late = {name: line for name, line in bound.items()
-            if name in reads and line > inner.lineno}
-    assert late == {}, (
-        "accept_fail reads a name that _recover_accept_leased binds only "
-        f"below its definition: {late}")
-    assert {"accept_reports", "observed"} <= reads, (
-        "the names this test exists for are no longer read by accept_fail")
+    """Review round 1 (B1). The accept round's failure helper writes the
+    report when any later step fails; a name it reads that is bound only
+    at the L0 step would turn a failure before that into an error — and
+    lose the report. Since F-55 S2d the names live on the round's record
+    (``_AcceptRound`` in factory/pipeline/acceptrecovery.py): the record
+    binds ``reports`` and ``observed`` when it is made, the entry makes
+    the record before its first ``try``, the failure helper reads both
+    off the record, and no helper unpacks either into a name of its own
+    (a copy would not see what L0 stamps)."""
+    source = (REPO / "factory" / "pipeline" / "acceptrecovery.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    def _function(name: str):
+        return next(node for node in tree.body
+                    if isinstance(node, ast.FunctionDef) and node.name == name)
+
+    record = next(node for node in tree.body
+                  if isinstance(node, ast.ClassDef) and node.name == "_AcceptRound")
+    post = next(node for node in record.body
+                if isinstance(node, ast.FunctionDef) and node.name == "__post_init__")
+
+    def _names_bound_on(node) -> set:
+        """The attributes of ``self`` an assignment in ``node`` binds."""
+        bound = set()
+        for stmt in ast.walk(node):
+            if isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    for part in ast.walk(target):
+                        if (isinstance(part, ast.Attribute) and isinstance(part.value, ast.Name)
+                                and part.value.id == "self"):
+                            bound.add(part.attr)
+        return bound
+
+    bound = _names_bound_on(post)
+    assert {"reports", "observed"} <= bound, (
+        "the record does not bind both names when it is made: "
+        f"{sorted({'reports', 'observed'} - bound)}")
+    reads = {node.attr for node in ast.walk(_function("_accept_fail"))
+             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+             and node.value.id == "r"}
+    assert {"reports", "observed"} <= reads, (
+        "the names this test exists for are no longer read by the failure helper")
+    copies = sorted(
+        (fn.name, node.id)
+        for fn in tree.body if isinstance(fn, ast.FunctionDef)
+        for stmt in ast.walk(fn) if isinstance(stmt, ast.Assign)
+        for target in stmt.targets
+        for node in ast.walk(target)
+        if isinstance(node, ast.Name) and node.id in {"reports", "observed", "accept_reports"})
+    assert not copies, f"a helper holds a copy of its own: {copies}"
+    entry = _function("_recover_accept_leased")
+    made = [node.lineno for node in ast.walk(entry)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "_AcceptRound"]
+    first_try = min(node.lineno for node in ast.walk(entry) if isinstance(node, ast.Try))
+    assert len(made) == 1 and made[0] < first_try, (
+        "the record must be made once, before the round's first try")
 
 
 # --------------------------------------------------------------------------

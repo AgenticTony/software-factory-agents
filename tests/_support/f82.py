@@ -96,7 +96,6 @@ def edited_round(tmp: Path, monkeypatch, round1=OPEN_A, round2=OPEN_B,
     Returns ``(parked, fix_result, edited)`` — the Parked fixture, the
     fix round's RunResult and every ``(url, body)`` handed to the
     PR-body refresh seam."""
-    import factory.orchestrator as orch
     from _support.f78 import IMPL_FIXED
     from _support.f79 import fix_round, recover_open
 
@@ -105,7 +104,7 @@ def edited_round(tmp: Path, monkeypatch, round1=OPEN_A, round2=OPEN_B,
     def record_edit(url, body):
         edited.append((url, body))
 
-    monkeypatch.setattr(orch, "gh_pr_edit", record_edit)
+    monkeypatch.setattr("factory.pipeline.prpublish.gh_pr_edit", record_edit)
     p = Parked(tmp, monkeypatch,
                tasks=[_task(budget=ONE_ATTEMPT)],
                seats=Seats(impl_files=[{}, {"impl.py": IMPL_FIXED}],

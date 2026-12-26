@@ -30,12 +30,13 @@ from _support.f63 import importer_fixture_approve, ledger_approve
 from _support.tokens import fake_jwt, fake_token, fake_zai_key
 
 from factory.config import FactoryConfig
-from factory.contract import acceptance_hash, load_profile
+from factory.contract import acceptance_hash
 from factory.gates import FileChange
 from factory.importer import ImportRefused, run_import
-from factory.orchestrator import PullRequest, run_once
+from factory.orchestrator import run_once
+from factory.profile import load_profile
 from factory.progress import ProgressLog
-from factory.publish import PushRefused, check_pr_text
+from factory.publish import PullRequest, PushRefused, check_pr_text
 from factory.replay import patch_findings
 from factory.session import SessionConfigError, SessionRecord, _save_session_stdout
 from factory.state import TaskQueue
@@ -558,9 +559,10 @@ _EGRESS_MODULES = {
         # F-75: gh's stdout IS attacker text here (CI logs are produced
         # by code a session wrote), so unlike publish.py/mergeorder.py
         # this module is watched. ci.py only BOUNDS and buckets the
-        # bytes — the egress seam itself lives in the orchestrator
-        # (_ci_finding_lines: scrub_session_text → escape_approval_text,
-        # the _esc composition) and in the stored report's
+        # bytes — the egress seam itself lives in factory/pipeline/runsupport.py
+        # (F-55 S2d-1: _ci_finding_lines moved there from the orchestrator:
+        # scrub_session_text → escape_approval_text, the _esc composition)
+        # and in the stored report's
         # scrub_session_value. CIHelperError carries gh's stderr into
         # its message, which leaves only through the trace writer
         # (scrubbed at write, F-30) and never a prompt, note or PR.
@@ -675,6 +677,59 @@ _EGRESS_MODULES = {
     },
 }
 
+# F-55: the pipeline package holds code that handled session text in the
+# orchestrator at the base. It is listed by glob: a list written by hand is
+# one a move can walk out of, and this one held no module of the package
+# from the first move on. Each module gets the names it needs and no more;
+# an unguarded flow in one fails test_ac_6 (6). tests/test_f55.py holds this
+# list to the modules that hold the orchestrator's code.
+_PIPELINE_ALLOW = {
+    "factory/pipeline/diffwindow.py": {"parse_verdict"},
+    "factory/pipeline/reviewrun.py": {
+        "flush_vents", "parse_verdict", "parse_verifier_vote",
+        "_repair_verdict_usable", "_repair_vote_usable",
+        # F-55 S2c-3, with the review code that moved here from the orchestrator:
+        # `run_verifier_fanout` — _verifier_fanout's one call, which hands the
+        # diff and the findings to the fan-out (it was allowed there for the same call);
+        # `result` — the run's result the moved code builds with session text in it
+        # (the escalation's note, the kept work's url): transitions.result(...) in
+        # _verifier_fanout, _park_review_too_large, _review_round_stops and
+        # _review_final_stops (there it was called `_result`, and allowed).
+        "result", "run_verifier_fanout",
+    },
+    # F-55 S2c-3: the two window stops moved here. `result` — each stop's two
+    # `transitions.result(...)` calls build the run's result with the reports
+    # beside it (in the orchestrator they were called `_result`, and allowed):
+    # _review_round_stops's "peak_window" and "needs_human" results, and
+    # _review_final_stops's two.
+    "factory/pipeline/reviewstops.py": {"result"},
+    # F-55 S2d, slice B: the accept round moved here from the orchestrator, with the
+    # verdict plumbing it was allowed there for: the verifier vote's parse and its
+    # repair check (accept_collect_vote), the seat's parse and its repair check
+    # (_recover_accept_leased's repair and re-run), and the accept fan-out itself,
+    # which hands the diff and the findings to run_verifier_fanout.
+    "factory/pipeline/acceptrecovery.py": {
+        "parse_verdict", "parse_verifier_vote",
+        "_repair_verdict_usable", "_repair_vote_usable", "run_accept_verifier_fanout",
+    },
+    # F-55 S2d-2: the publish path and the kept work moved here from the orchestrator.
+    # `scrub_session_text` — the seam itself, on the implementer's notes before the
+    # PR-body writer (allowed there as the seam); `finish` and `result` —
+    # _publish_ci_wait's needs_human landing and its two results, through the
+    # transitions (there they were called `finish` and `_result`, and allowed).
+    "factory/pipeline/prpublish.py": {"scrub_session_text", "finish", "result"},
+    # F-55 S2d-3: the L0 escalation and the two arbiter parks moved here from the
+    # orchestrator. `result` — each one's `transitions.result(...)` call builds
+    # the run's result with the reports beside it (there it was called `_result`,
+    # and allowed).
+    "factory/pipeline/gaterun.py": {"result"},
+}
+for _module in sorted((REPO_ROOT / "factory" / "pipeline").glob("*.py")):
+    _relative = _module.relative_to(REPO_ROOT).as_posix()
+    _EGRESS_MODULES[_relative] = {
+        "names": (), "extra_attrs": (), "allow": _PIPELINE_ALLOW.get(_relative, set()),
+    }
+
 _PURE_OPS = {
     # Expression plumbing that cannot write anywhere by itself.
     "bool", "str", "len", "sorted", "list", "dict", "set", "tuple",
@@ -730,11 +785,14 @@ def test_ac_6():
     # save, the CLI's keep path and every other module that handles
     # session-derived values (the _EGRESS_MODULES derivation above).
 
-    # (1) every build_pr_body call scrubs BOTH session-text inputs.
+    # (1) every build_pr_body call scrubs BOTH session-text inputs. (F-55 S2d-2: the
+    # PR-body writer moved to factory/pipeline/prpublish.py; rules 1 and 2 follow the
+    # call there, rules 3 and 4 stay with the orchestrator.)
     tree = ast.parse((REPO_ROOT / "factory" / "orchestrator.py").read_text())
-    text_scrubbed = _scrub_assigned_names(tree, "scrub_session_text")
-    value_scrubbed = _scrub_assigned_names(tree, "scrub_session_value")
-    builds = [n for n in ast.walk(tree)
+    publish = ast.parse((REPO_ROOT / "factory" / "pipeline" / "prpublish.py").read_text())
+    text_scrubbed = _scrub_assigned_names(publish, "scrub_session_text")
+    value_scrubbed = _scrub_assigned_names(publish, "scrub_session_value")
+    builds = [n for n in ast.walk(publish)
               if isinstance(n, ast.Call) and _callee_name(n) == "build_pr_body"]
     assert builds, "the PR-body writer is gone — update this enumeration"
     for call in builds:
@@ -742,7 +800,7 @@ def test_ac_6():
         assert notes is not None and (
             _mentions(notes, "scrub_session_text")
             or (isinstance(notes, ast.Name) and notes.id in text_scrubbed)
-        ), f"orchestrator.py:{call.lineno}: implementer notes bypass the seam"
+        ), f"prpublish.py:{call.lineno}: implementer notes bypass the seam"
         reports = _kw(call, "reports")
         assert reports is not None and (
             _mentions(reports, "scrub_session_value")
@@ -751,24 +809,29 @@ def test_ac_6():
                 for n in ast.walk(reports)
             )
         ), (
-            f"orchestrator.py:{call.lineno}: the validator reports (L2 finding "
+            f"prpublish.py:{call.lineno}: the validator reports (L2 finding "
             "text, verdict JSON) bypass the seam"
         )
 
     # (2) the pre-push fence sees the secrets (AC-2's independent check).
-    fences = [n for n in ast.walk(tree)
+    fences = [n for n in ast.walk(publish)
               if isinstance(n, ast.Call) and _callee_name(n) == "check_pr_text"]
     assert fences and any(_kw(c, "secrets") is not None for c in fences), (
         "check_pr_text is called without the seat secrets"
     )
 
-    # (3) every vent flush hands over the secrets.
-    flushes = [n for n in ast.walk(tree)
+    # (3) every vent flush hands over the secrets. (F-55: the review code's
+    # vent writer moved whole into factory/pipeline/reviewrun.py; the
+    # enumeration follows the call.)
+    review = ast.parse((REPO_ROOT / "factory" / "pipeline" / "reviewrun.py").read_text())
+    flushes = [("orchestrator.py", n) for n in ast.walk(tree)
                if isinstance(n, ast.Call) and _callee_name(n) == "flush_vents"]
+    flushes += [("pipeline/reviewrun.py", n) for n in ast.walk(review)
+                if isinstance(n, ast.Call) and _callee_name(n) == "flush_vents"]
     assert flushes, "the vent flush is gone — update this enumeration"
-    for call in flushes:
+    for where, call in flushes:
         assert _kw(call, "secrets") is not None, (
-            f"orchestrator.py:{call.lineno}: vents flushed without secrets"
+            f"{where}:{call.lineno}: vents flushed without secrets"
         )
 
     # (4) the trace writer scrubs the same literals at write.
@@ -1248,11 +1311,40 @@ def test_review9(tmp_path, monkeypatch):
         lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
                       or real_value(v, s)),
     )
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.scrub_session_value",
+                        lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
+                                              or real_value(v, s)))
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.scrub_session_value",
+                        lambda v, s: (counts.__setitem__("value", counts["value"] + 1)
+                                                                      or real_value(v, s)))
     monkeypatch.setattr(
         orch, "scrub_session_text",
         lambda t, s: (counts.__setitem__("text", counts["text"] + 1)
                       or real_text(t, s)),
     )
+    # F-55: `_reason_flat` lives in factory.pipeline.accounting and reads the
+    # scrub through ITS module now, so the same counting wrapper follows that
+    # reader; the seam above still counts what reads it in the orchestrator.
+    import factory.pipeline.accounting as accounting
+    monkeypatch.setattr(accounting, "scrub_session_text", orch.scrub_session_text)
+    # F-55: `_numbered_findings` lives in factory.pipeline.report and reads the
+    # scrub through ITS module too, so the same counting wrapper follows that
+    # reader as well.
+    import factory.pipeline.report as report
+    monkeypatch.setattr(report, "scrub_session_text", orch.scrub_session_text)
+    # F-55: `_lint_repair_prompt` lives in factory.pipeline.seatprompts and reads
+    # the scrub through ITS module too, so the same counting wrapper follows that
+    # reader as well.
+    import factory.pipeline.seatprompts as seatprompts
+    monkeypatch.setattr(seatprompts, "scrub_session_text", orch.scrub_session_text)
+    # F-55 S2d-1 twin: _ci_finding_lines reads this name in factory.pipeline.runsupport now.
+    monkeypatch.setattr("factory.pipeline.runsupport.scrub_session_text", orch.scrub_session_text)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.scrub_session_text", orch.scrub_session_text)
+    # F-55 S2d-2 twin: the publish code reads this name in factory.pipeline.prpublish now.
+    monkeypatch.setattr("factory.pipeline.prpublish.scrub_session_text", orch.scrub_session_text)
     huge_review = json.dumps({
         "verdict": "pass",
         "findings": [{

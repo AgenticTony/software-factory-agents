@@ -53,9 +53,10 @@ from _support.f71 import (
 from _support.f71 import _task as prespend_task
 
 from factory.approve import ApprovalError, approve_task
-from factory.contract import ContractError, load_profile
+from factory.contract import ContractError
 from factory.importer import plan_import, render_summary
 from factory.l0 import run_l0
+from factory.profile import load_profile
 from factory.state import TaskQueue
 
 REPO = Path(__file__).resolve().parent.parent

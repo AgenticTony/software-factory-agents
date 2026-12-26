@@ -5059,3 +5059,3250 @@ Built 2026-12-10 (design T, approved at the Stage 1 checkpoint; the contract was
 **Behaviour change to know about:** an `anthropic_compatible` base URL that is plain `http` or names an address literal is refused before launch since F-133 (before it was dialled from inside the sandbox); none of the shipped adapters uses one. README, DESIGN D3 and VALIDATOR-SPEC say so.
 
 **Status to set at reconcile:** `done` (AC-1, AC-2, AC-3, AC-4 and AC-5 proven by tests/test_f133.py).
+
+## F-55 — Module hygiene and the orchestrator split
+
+- **AC-1** proven: `tests/test_f55.py::test_ac_1` — The venv creation, the prompt builders and `reclaim_runs` have left `factory/orchestrator.py`; `now_iso()` lives in `factory/runs.py`; `factory/importer.py` no longer imports `_atomic_write_json` privately.
+- **AC-2** proven: `tests/test_f55.py::test_ac_2` — The `contract`/`toolkit` import cycle is broken, and a test asserts the package's import graph is acyclic.
+- **AC-3** proven: `tests/test_f55.py::test_ac_3` — One git wrapper, `factory/gitcmd.py`; a test asserts no direct `subprocess` git call outside it.
+- **AC-4** proven: `tests/test_f55.py::test_ac_4` — Guards first, green on the unsplit code: seam integrity, fence coverage, and the golden runs compared byte for byte; the base-comparing scaffolding of the move (AC-4(d): the golden runs and their recorded files, the before/after test-id comparison, the reach check against the base's AST and the base-defined check) passed at the S3 head and is retired by the last slice, each one's last result recorded in this entry.
+- **AC-5** proven: `tests/test_f55.py::test_ac_5` — The split: `factory/orchestrator.py` keeps the run state, the F-53 phase drivers and the entry points; the gate-layer registry and the stored-report helpers live under `factory/pipeline/`; the line ceilings hold.
+- **AC-6** proven: `tests/test_f55.py::test_ac_6` — Every reference follows the code: imports from the defining module, every seam passing AC-4(a), every source reader still failing on its mutant, every recorded mutant's killers collected now; the golden runs were byte-identical and the collected test ids differed from the base's by no rename and no deletion at the S3 head, before AC-4(d) retired those two comparisons; no test a run at the base ran is skipped or xfailed.
+- **AC-7** proven: `tests/test_f55.py::test_ac_7` — Docs and fences: the current docs name each moved function's new home; the historical records are byte-identical; `.factory/project.yaml` protects `factory/pipeline/**`.
+
+Each criterion's check is the contract's own test, as `.factory/tasks.json` names it; each was read by id and passed in the gate that carried this entry. The evidence follows slice by slice, oldest first; the sections under `### Slice` and `####` are the record of each commit and each reading.
+
+
+**Source:** BUILD-ORDER §F-55 and `.factory/tasks.json` F-55 as the owner approved them
+(acceptance_hash 1a12eff57c39…, approved 2026-12-09T07:21:36Z). Base: ca4350c — main after the
+F-128 reconcile; 3903060 plus the tasks.json reconcile only (`git diff --stat` names that one
+file) — until main 9f09a68 was merged; the base is the main commit the branch last merged
+(the owner's amendment of 2026-12-10, #236), and "The base moved" below records each move.
+
+### Slice S1 — the guards (AC-4), green on the unsplit code
+
+Commit: `test: guards before the orchestrator split (F-55 S1)` on ca4350c. No file under
+`factory/` changes in this slice: the goldens are the unsplit code's bytes.
+
+- **AC-4** proven: `tests/test_f55.py::test_ac_4`, `::test_golden_run[pass|fix_round|park|sweep|accept_pass|accept_fail]`,
+  `::test_golden_recording_refuses_on_split_code`. The logic is `tests/_support/f55.py`.
+
+  (a) Seam integrity — `seam_report`: an AST pass over `tests/` resolving every `*.setattr(...)`
+  call (the receiver is not examined: the fixture, a `MonkeyPatch.context()` target or a bare
+  instance). Three failures, each naming file:line: the module does not bind the name; it binds
+  the name but nothing reads it through that module; the target or name cannot be resolved
+  statically (a loop variable, a parameter, a reassigned import, a `*args` target). On the
+  unsplit tree after the cleanup: 530 seams, 0 violations.
+
+  (b) Fence coverage — `fence_violations`: `paths.protected` from the live profile; the risk
+  globs from the profile AT THE BASE (`git show ca4350c:.factory/project.yaml`) and from the
+  live one, by the factory's own matcher (`factory.gates.matches`). No risk glob matched
+  `factory/orchestrator.py` at the base; the test asserts that and will notice the day one does.
+
+  (c) Golden runs — six scripted end-to-end runs through the existing fixtures (Env72, Env76,
+  `_support.f101.park`): real git, clone manager, queue and L0/L1 sandboxes; scripted seats and
+  the gh/CI seams those fixtures already script. Recorded per scenario: every stored report, the
+  trace, the progress log, the PR (title, body, draft, label), the queue, the remote's refs, the
+  fix list (every implementer prompt after round 1), the ledger's waiver lines, the RunResults
+  and a private record. Normalisation is by EXACT value only: the temp root, this interpreter,
+  the checkout, every git object id (40 and 12 hex), every run id, every second of the run's
+  wall-clock window in the factory's timestamp style, the `prev` hash-chain links of the
+  JSON-lines records, and pytest's own ` in 0.01s` on its summary line.
+
+| scenario | entered (recorded) |
+|---|---|
+| pass | run_once 1 · _sweep_stale_prs 1 · _record_publish_followup 1 |
+| fix_round | run_once 1 · run_verifier_fanout 1 · _sweep_stale_prs 1 · _record_publish_followup 1 |
+| park | run_once 1 · run_verifier_fanout 3 · _sweep_stale_prs 1 |
+| sweep | run_once 2 · _sweep_stale_prs 2 · revalidate_pr_base 1 · _record_publish_followup 1 |
+| accept_pass | _recover_accept_leased 1 |
+| accept_fail | _recover_accept_leased 1 · run_verifier_fanout 1 |
+
+Byte-identical across five independent recordings' worth of comparison runs at the base.
+`F55_RECORD_GOLDEN=1` re-records, and refuses unless `factory/` is exactly the base's.
+
+#### Readings recorded
+
+- **AC-4a "the module's own code reads it"** (reviewer-accepted): a Name load in the module's
+  own code, OR an attribute load `<m>.<name>` in another factory module where `<m>` resolves
+  through THAT reader's own import binding to the module. Never the identifier's text: a
+  parameter or local that merely shares the name, a string, a comment, a docstring or a store
+  is not a read. The AC's own purpose clause: "so a patch left on a name's old home fails
+  instead of silently patching nothing". Pinned both ways in test_ac_4: test_f68's
+  `approvals.recorded_repos` seam is live (doctor.py, lifecycle.py and escapes.py read it
+  through the module); planted fakes are flagged.
+- **AC-5 per the 2026-12-09 amendment (#232):** every function in `factory/orchestrator.py`
+  and `factory/pipeline/` is at most 150 lines, so F-53's ceiling allowlist is empty; every
+  other function in `factory/` longer than 150 lines at the F-55 base is listed by name at its
+  base length and may not grow; and every function not on that list is at most 150 lines. The
+  list is `PINNED_LONG_FUNCTIONS` (tests/_support/f55.py), and `pin_list_violations` holds it
+  to what the base actually contained. The 48, at their ca4350c lengths: approve.py recover_task 291,
+  _recover_escalation_pr 222, _recover_attempts_task 215, _recover_scope_task 163,
+  _recover_revalidate_task 159, _recover_credential_task 151; bench.py bench_run 344, bench_add
+  331, _hidden_pins 227, _replay_one 175; cli.py build_parser 631; contract.py
+  _profile_semantic_violations 184, resolve_test_ref 161; contractreview.py review_contract 348;
+  doctor.py project_report 234; eval.py run_l2_review 200, grade_case 171, render_report 159,
+  run_seed 151; importer.py run_import 450, plan_import 309, _repair_refused_proposal 295,
+  sdk_import_session 259, build_import_prompt 205, render_summary 189, _account_reference 167;
+  l0.py run_l0 262, check_diff_policy 208; l1.py run_l1 179; l2.py _validated_report 239,
+  apply_convergence 196, apply_vote 196, combine_finding_votes 194, _extract_json 168;
+  publish.py check_push_content 186; sandbox.py build_settings 344, run_sandboxed 227,
+  _toolchain_allowread 167; session.py run_session 450, _run_prepared 286,
+  run_session_sandboxed 247, run_sessions_parallel 199, build_options 167, _fanout_sandboxed 152;
+  state.py TaskQueue.recover_attempts 151; status.py gates_report 222, render_status 219,
+  render_task_status 197.
+- **AC-2** (reading, reported to the reviewer): acyclicity is asserted on the module-level
+  import graph. At the base that graph has no cycle; counting function-local imports too joins
+  25 modules into one strongly connected component (models/provider is the other). The
+  contract/toolkit break is checked in any form, and no `factory/pipeline/**` module may import
+  `orchestrator.py` at all.
+
+#### Dead seams on main, cleared (reviewer-approved; graph + rg evidence in the S1 report)
+
+| seam | why it was dead | what replaced it |
+|---|---|---|
+| tests/conftest.py `factory.session._keychain_token` | session.py defines the delegate but nothing reads it; every reader goes through the resolver | line deleted; the resolver seam beside it stays |
+| tests/_support/f125.py `factory.session._keychain_token` | same | line deleted |
+| tests/test_f25.py `sentinels.matched_risk_flags` | l0.py reads its own from-import; a counter of its own fires 0 times | line deleted; the l0 seam beside it stays |
+| tests/test_f77.py `"factory.mergeorder.gh_pr_state"` | approve.py and orchestrator.py bind it by their own from-import; the tripwire never fired | re-pointed to approve_mod and orch `gh_pr_state`; test_ac_3 passes with it armed |
+| tests/test_f12.py `"factory.importer.run_session"` (`raising=False`) | importer.py has no such name | line deleted; `factory.session.run_session` beside it stays |
+
+Variable-held targets made literal: tests/_support/f63.py (the `FACTORY_ROOT_DEFAULT` pin: eleven
+seams, one per module, the tuple kept for test_f63), tests/test_f54.py (four spies),
+tests/test_f104.py and tests/test_f110.py (two seams each), tests/test_f126.py (three bindings
+now import the module). tests/test_f57.py's hand-rolled `_MonkeyPatch` replaced by
+`pytest.MonkeyPatch.context()` at both sites.
+
+Beyond the list, reported: `_support.f63.modules_binding_factory_root_default` now walks
+subpackages (`pkgutil.walk_packages`) — the split moves code that reads `FACTORY_ROOT_DEFAULT`
+into `factory/pipeline/`, and the old `iter_modules` scan would not have seen a module there.
+
+  The ids the collection is held against (`tests/_support/f55_ids_base.txt`, 1847 at the base)
+  carry each bracketed parameter value as a digest: one collected id quotes a credential-shaped
+  value a test builds at runtime, and written verbatim into a tracked file it is the token
+  literal the F-58 lint refuses.
+
+Test renames: none.
+
+#### Review round 1 on S2a part 1 (commit 07e697a) — for the ledger
+
+- **Proposed follow-up (the owner decides after F-55; not built here):** a lasting "every name" rule
+  for attribute reads through a module that only imports the name. Today the check is held against
+  MOVED names only; the wider net would raise 50 reads on the tree at 07e697a of names that never
+  moved (`orchestrator.create_run` <- `factory.runs`, `orchestrator.run_l0` <- `factory.l0`,
+  `session.build_settings` <- `factory.sandbox`, ...) — the attribute twin of AC-6's 20 import
+  lines. The base-comparing checks (`secondhand_read_violations`, `moved_bindings`, the
+  `test_ac_6` line) retire in S4 with `moved()`'s checks (AC-4(d)); a lasting rule would be a new
+  guard that reads no base.
+- **Residual, by design:** the read check fails open where the resolver cannot name the object —
+  an IfExp, a BoolOp, a call result or a subscript as the object
+  (`(orchestrator if x else orchestrator).is_quota(...)`), a module carried in a parameter or an
+  attribute, `vars(mod)["N"]`, `mod.__dict__`, `sys.modules[...]`, `operator.attrgetter`, `getattr`
+  with a name held in a variable. Most attribute loads are not modules, so it cannot fail closed on
+  everything unresolved, as the seam guard does.
+
+#### After the merge of main 15c79a6 (F-132, #234) — five small commits, 2026-12-10
+
+- **The source census resolves a dotted path** (`486b8dc`). `_source_of` took the root of every
+  path handed to `inspect.getsource`, so a reader of `factory.prompts` was reported as naming the
+  package `factory`. It reads the whole path now and names a module of the split only: 26 readers
+  before, 24 after, the two that left being F-132's. A planted file carries a path to the split
+  module, an attribute of it, and a module outside the split; one mutant per line.
+- **F-132's two loop-variable seams** (`7a42a01`): one literal seam per module in
+  `tests/test_f132.py`, the `load_config` pair word for word as `tests/test_f104.py` and
+  `tests/test_f110.py` have it. No assertion, fixture behaviour or test name changes; 9 passed
+  before and after. Seams 571 → 575, violations 2 → 0.
+- **The census names a module by a literal** (`306e896`). A reader through
+  `importlib.import_module("…")`, `sys.modules["…"]` or `getattr(module, "…")` went unnamed: the
+  census failed open where the resolver could answer. `_source_of` asks the resolver now. On the
+  real tree nothing changes (24 readers, every seam verdict). Battery 155 rows, 151 RED, 4
+  survivors by design; gate 6 failed, 1882 passed.
+- **The history checks have a killer** (`d9c8ca3`). AC-7's history check and its closed-ledger
+  half read the real tree only, and nothing planted their mistake: each could be switched off
+  with the suite green. `test_the_history_checks_name_the_record` holds both against a scratch
+  tree (a corpus file, a review record and a ledger, committed once as the base): a record edited
+  and a record deleted are each named by its exact path. Battery 165 rows, 161 RED; gate 6
+  failed, 1883 passed.
+- **The history checks give a verdict, never a crash, by exact name** (`8a45630`, tree c59b6967). Two
+  causes: the check read the base for every path of the union of the live glob matches and the
+  base's, so a new file under `corpus/` or a new `CODE-REVIEW-*.md` raised `CalledProcessError`
+  (`git show <base>:<path>` exits 128); and "missing" was decided by a path lookup, which a
+  case-insensitive disk (macOS) answers for a name that differs only in case — a record's, or a
+  whole folder's. Membership is decided from the base's own listing first; names come off the
+  disk's own listing (`os.scandir`, `fnmatchcase`), each folder of a glob in its parent's
+  listing; a ledger that is gone is named. Rule, in the docstring: byte-identical is a property
+  of what the base holds; a file that came after the base is not judged; a replaced base record
+  is named as missing. The verdicts were shown the same on Ubuntu 24.04 (case-sensitive disk).
+  Evidence: on the tree before the folder fix, the whole battery (171 rows, 167 RED, 4 survivors by
+  design, 0 BROKEN) and the gate (6 failed, 1885 passed); on the committed tree, the reviewer's
+  re-run — the 17 history rows (K, J, N) all RED with the self-tests, and the full gate (6 failed,
+  1885 passed, 2 skipped). The three path-lookup mutants (N5–N7) can only die on macOS.
+  The reviewer's folder finding, probed on both guards (the reviewer asked for this table):
+
+  | a folder of the base's path, re-cased | guard before the fix (`306d5a1f`) | with the fix |
+  |---|---|---|
+  | `corpus/attack` → `Attack` (below the glob's own folder) | missing | missing |
+  | `corpus` → `Corpus` (the glob's own first folder) | nothing — the hole | missing |
+  | `.factory` → `.Factory` (the ledger) | nothing — the hole | the ledger is missing |
+
+  A folder below the glob's own was already found through its parent's listing; the glob's own
+  first folder was looked up by path. Each folder of a glob is now found in its parent's listing
+  by exact name.
+  - **Residual, reported 2026-12-10:** a base that cannot be read at all — an unknown
+    `BASE_COMMIT`, or a base without a ledger — still raises from git inside `base_source`; the
+    whole module assumes a readable base.
+  - **Residual, reported 2026-12-10:** the history listing follows no symlinked directory; a
+    symlink standing where a base record was is read by its target's bytes. Not a shape on the
+    tree.
+- **Residual, by design (reviewer's ruling 2026-12-10):** the seam guard's resolver stays
+  strict. A seam written in `sys.modules["…"]` or `getattr(module, "…")` fails closed; only the
+  source census reads those shapes, and no test uses them. A module carried in a parameter and
+  any name held in a variable are named by no check.
+
+#### The base moved — ca4350c to 9f09a68 (the owner's amendment of 2026-12-10, #236)
+
+The F-55 base is the `main` commit the branch last merged. Each merge of main moves it, and the
+pin list and every recorded baseline are re-derived from that commit in the same merge. Main
+9f09a68 brought F-132 (#234), so everything below is re-derived from a clean clone of it.
+
+| record | at ca4350c | at 9f09a68 |
+|---|---|---|
+| `PINNED_LONG_FUNCTIONS` | 48 entries | 48 entries, six of them different: `bench_run` 344 → 467, `build_parser` 631 → 668, `run_seed` 151 → 166, `grade_case` 171 → 176; `_l2_review` added at 154; `run_l2_review` (200) dropped, at 90 lines now. F-132's growth, ratified rather than split inside a pure move; the list equals what the base holds. |
+| `tests/_support/f55_ids_base.txt` | 1847 ids | 1856 ids: none gone, 9 new, all `tests/test_f132.py`. A header names the commit and the method. |
+| `tests/_support/f55_skips_base.txt` | [darwin] 2, [linux] 4 | the same six ids. Darwin: a full run of the untouched tree, 1854 passed, 2 skipped. Ubuntu 24.04, Python 3.13: the six marked tests and the two halves, 4 passed, 4 skipped. |
+| `tests/_support/f55_golden/**` | 58 files | byte-identical to a recording on a clean 9f09a68 tree with this branch's `tests/` over it (the tripwire accepted it as the base's); none re-recorded. |
+| `moved()` / `moved_bindings()` | 16 / 21 | 16 / 21 — `factory/orchestrator.py` is the same at both commits. |
+
+F-132's tests are base tests from here: a test of `tests/test_f132.py` deleted on this branch is
+reported by name, and one skipped now reads as one a run at the base ran.
+
+Commits: the merge of main 9f09a68 is `594937d` (one line of BUILD-ORDER.md, no conflict). The
+guard commit: `042ff1f` (tree c92d1b26), accepted by the reviewer before the commit. Battery on its tree: 175 rows, 171 RED, 4 survivors by design, 0 BROKEN (101 base-comparing and history rows, all RED). Gate: ruff clean, pyright 0/0, 5 failed by design (test_ac_1/2/3/5/6), 1886 passed, 2 skipped. `test_ac_6_test_ids` is green from this commit on.
+
+Main moved on to `5f88a37` (#237, F-133's amendment after its design checkpoint: two lines of
+BUILD-ORDER.md and the F-133 entry of `.factory/tasks.json`) between the base and this merge. It
+is NOT in this branch: the base is 9f09a68 as the owner's amendment names it. The reviewer's
+ruling (2026-12-11): do not merge #237 alone — a second F-133 amendment (#238) was in CI; once it
+is merged, main is merged once and the base is re-derived in a commit of its own, with the diff of
+the derived outputs shown.
+#### The base moved again — 9f09a68 to 74d94e9 (2026-12-11)
+
+Main 74d94e9 brought the two F-133 amendments, #237 and #238: `.factory/tasks.json` and
+`BUILD-ORDER.md`, nothing under `factory/` or `tests/`. Merged as `da9e93d`; re-derived in
+`a0b6f14` (tree b7788d25), accepted by the reviewer before the commit.
+
+Every derived output was derived again from a clean clone of 74d94e9 and diffed against the
+9f09a68 derivation: pins identical (48), ids identical (1856, same order), the static skip census
+identical, Linux 4 passed / 4 skipped (the same four), darwin 1854 passed / 2 skipped (the same
+two), the goldens byte-identical (58 files). So only `BASE_COMMIT`, the comments beside it and
+the two records' headers changed (+12/−12).
+
+Rows: the 101 base-comparing rows, 101 RED, 0 survivors, 0 BROKEN. Gate, first run: ruff clean,
+pyright 0/0, 6 failed — the by-design five and `tests/test_f121.py::test_the_scan_in_a_partial_clone`,
+1885 passed, 2 skipped. That test is the known load-sensitive race (git grep exited 128: file but
+not in the object database), on a path this branch never touches. Its controls, 02:44–02:51, under
+another session's gate (load average 92–166): alone 5/10; twelve concurrent copies 8/12; the same
+twelve on a clean clone of the base 74d94e9 6/12 — all with the same words. Second run (02:52–03:25): the same six, 1885 passed, 2 skipped, in 1998.77s. Credential scans on `a0b6f14`: 20 passed on a quieter machine, the partial-clone test among them.
+T8: T8-f104, T8-f110 and T8-f132 — 3 RED, run 08:55:02–08:58 on 2026-12-11 on `a0b6f14`, in the window at the start and the end,
+on the minimal driver rebuilt after the 07:28 restart wiped `/tmp` (the 08:07 wake-up was lost with it); accepted by the reviewer at 09:03.
+
+#### The import check's green half, corrected — before the registry move (2026-12-11)
+
+Found by a killer that stayed green. Building the registry-and-store move, a test was planted
+importing the moved registry list from the orchestrator, and
+`test_moved_names_are_imported_from_their_new_home` passed it. The check (`import_violations`) had
+named the import; its green test kept moved functions only and matched the name the import BOUND.
+So since part 1 a moved constant imported from its old home, or a moved name imported under an
+alias, passed it — each shown on `a0b6f14` with a plant in `tests/test_f43.py`.
+
+Tests only (+79/−18: `tests/_support/f55.py`, `tests/test_f55.py`; staged tree `c04c8579`, on
+`a0b6f14`). The test judges every moved binding (`moved_bindings`) and matches on the name as
+defined; the check's line names that name first ("imports `N` as `_N` from …"), and an unrenamed
+import reads exactly as before. That line is what the test matches on, so it is pinned too, on a
+planted world — the check takes planted sources as its siblings do: a moved function imported
+under another name, a moved constant, and the function from its home, which is no violation.
+
+Proven on the tree without the move: the test green alone, red under four plants, and four mutants
+red at it — X3 (a moved function under an alias, on disk), X4 (a moved constant from its old home,
+on disk), X5 (the line naming the bound name again), X6 (a planted module not counting as a
+definer). The check's twenty by-design imports are the base's except the one aliased line, which
+now reads "imports `ProviderError` as `ModelsProviderError`"; the other fifteen guard components
+are the base's, item for item.
+
+Battery: 179 rows — the accepted 175 and X3–X6 — 175 RED, the four by-design survivors (S2, T1,
+T2, T3), 0 BROKEN, 0 off-expectation, in 3067s; self-tests as designed. Gate: ruff clean, pyright
+0/0, 5 failed (the by-design five) and 1886 passed, 2 skipped, in 2540s; credential scans 20
+passed. T8 rows: not run on this tree — outside the window.
+
+Committed as `012c603` (tree `c04c8579`), on the reviewer's go; attribution check 18 commits, 0
+violations.
+
+#### The same check: a name several modules define (2026-12-11) — second small commit
+
+The check judged a name that one module defines; `REASON_CAP`, defined by its own statement in
+three (`eval.py`, `pipeline/accounting.py`, `scoperequest.py`), was outside it. The reviewer's
+ruling: "import a name from a module that defines it" is decidable for a multi-definer name too —
+a violation when the module the import comes from is not one of those that define it. No new
+machinery: the set of definers where there was "the one definer"; the line names each of them.
+Probed before it was built: under the wider rule the check's list of the tree as it stands is the
+same twenty.
+
+Tests only (+28/−14, the same two files; staged tree `278983c3`, on `012c603`). The test plants an
+import of `REASON_CAP` from the orchestrator and pins the line; the same test is red under three
+plants — that import on disk, the rule narrowed back to one definer, a line naming one of several
+— and three mutants die at it: X7, X8, X9 (X6 re-aimed to the changed check).
+
+Battery for this commit: the import and re-export families, 12 rows, 12 RED, 0 off-expectation,
+self-tests as designed, in 129s — not the whole battery; the move's battery, run next on a tree
+that contains this commit, judges every row again. Gate (14:30–15:37): ruff clean, pyright 0/0, 5 failed
+(the by-design five) and 1886 passed, 2 skipped, in 3663s; credential scans 20 passed. T8 rows: not
+run on this tree.
+
+#### S2a continued — the registry-and-store move (2026-12-11)
+
+The second move of the split. `GateLayer`, `GATE_LAYERS`, `_validated_gate_layers` and
+`gate_layer_names` leave the orchestrator for `factory/pipeline/gatelayers.py` (105 lines); `_judged_tree`
+and `_store` for `factory/pipeline/report.py` (91 lines). The orchestrator goes from 9,453 to 9,330
+lines; the threading adds no line (`_phase_implement` sits at the 150 cap — a first layout grew it to
+152 and the component comparison caught it). `_unrun_layer_refusal` stays: it is the orchestrator's
+refusal for its own paths. No pipeline module imports the orchestrator, module-level or in a function.
+
+Not pure in three places, none changing a verdict, a message or a record:
+- The validator knew the built-in layers by the identity of their callables, a tuple of its own. The
+  callables stay in the orchestrator and nothing under the package imports it, so the validator takes
+  them as an argument: `builtin_runs`, required and keyword-only, on `_validated_gate_layers`,
+  `gate_layer_names` and `_store`. The orchestrator passes its one constant, `BUILTIN_LAYER_RUNS`, at
+  its 15 store sites and 10 reader sites. A name check was proposed and overruled: AC-5, no refusal
+  differs.
+- `_judged_tree` calls `factory.gates.git` itself.
+- `GateLayer.run` is typed `Callable[[Any, Any], Any]`: its types are the orchestrator's.
+
+**F-54's one seam became two, while two modules bind the list.** The orchestrator keeps binding
+`GATE_LAYERS` for its own reads — the gate loop and the unrun-layer refusal — and puts its three built-ins
+in through it, in place; the registry module's binding is the same list. A test that swaps the registry
+patches both, through the one F-54 helper `_swap_layers`; none patches one alone (the reviewer's option
+A — the alternative was one seam and a correction to the reach check, which AC-4(d) retires). When the
+last slice retires the reach check, `tests/test_f55.py::test_the_registry_is_one_list_under_both_bindings`
+stays as the lasting guard of that fact: through behaviour — an entry added to the registry's list is
+seen at once by the orchestrator's reader — because a test's `orchestrator.GATE_LAYERS` is itself a
+second-hand read AC-6 refuses.
+
+Every reference follows. `tests/test_f54.py` reads the registry where it lives and patches it through
+both bindings; its three calls of the reader and two of the store, and four in `tests/test_f118.py`,
+pass `orch.BUILTIN_LAYER_RUNS`. `VALIDATOR-SPEC.md` and `docs/run-loop.md` name the new homes. Three guards, each with a green test
+in `tests/test_f55.py`: the six bindings AC-5 names are moved bindings (`named_move_violations`, which
+takes planted homes, held by `test_the_named_registry_and_store_are_moved_bindings` as well as by
+`test_ac_5`); the built-ins are known by their callables
+(`test_the_built_in_layers_are_known_by_their_callables`: a foreign-named entry carrying a built-in
+callable under a reserved key is accepted, as at the base); and the two bindings are one list.
+
+On the staged tree (`24b513d7`, on `132825f`): the whole of `tests/test_f55.py` gives the by-design five
+and 35 passed — among them — the seam guard with its reach check among them: 580 seams, 0 dead, unresolvable or
+partial, the registry's two seams both live — and `test_ac_5` and `test_ac_6` fail on their by-design
+opening lines. Every guard component equals the base's beyond line numbers and the orchestrator's line
+count. The 58 golden files are untouched by the move.
+
+Battery (18:47–19:24, on `24b513d7`; driver a private build script, 210 mutants — the 203 rows, the three
+T8 rows and four self-tests; load 24 at the start, 12 at the end): 203 rows — the corrections' 179 and the 24
+new (X7–X9, Y1–Y21) — 199 RED, the four by-design survivors (S2, T1, T2, T3), 0 BROKEN, 0 off-expectation,
+in 2233s; self-tests as designed; every new row read by its first failure line. The two
+one-alone-helper mutants die at the reach check AND a registration test. Two earlier stagings of this move
+ran their batteries too and were replaced, not reported: `a58ce7c3` (197 rows, 193 RED, the same four, 0
+BROKEN — before the named-moves guard had its green test) and `beef62b2` (the same 203 rows, 199 RED —
+before that guard was registered in `SOURCE_READERS`). T8 rows: not run on this tree.
+
+The seam check on `24b513d7`: 580 seams, 0 dead, unresolvable or partial; the registry's two seams both
+live. The goldens on `24b513d7`: all six scenarios pass (`pass`, `fix_round`, `park`, `sweep`,
+`accept_pass`, `accept_fail`) with the three golden guards, and the 58 golden files are untouched.
+
+Gate, on the first staging (`a58ce7c3`, before the guard's green test was added; 16:35–17:15; load averages 230, 156 and 80 — one, five and fifteen minutes — at
+the start, 6, 26 and 73 at the end, two other sessions' suites sharing the machine): ruff clean, pyright
+0/0, 6 failed and 1887 passed, 2 skipped, in 2214s — the by-design five and
+`tests/test_f121.py::test_the_scan_in_a_partial_clone`, the known load-sensitive race; alone on the same
+tree afterwards, with the load down to 5, it passed three times of three. Credential scans 20 passed. The
+goldens are in that run (`test_golden_run`, every scenario) and the 58 golden files are untouched.
+
+Committed as `92b5dde` (tree `24b513d7`), on the reviewer's go at 20:00; attribution check 20 commits, 0
+violations. The reviewer accepted the one-list test's wording, the third guard and the account of the two
+replaced stagings.
+
+The second staging's gate (`beef62b2`, 18:06–18:43; load 7, 7 and 9 at the start, 13, 14 and 22 at the end):
+ruff clean, pyright 0/0, 6 failed and 1888 passed, 2 skipped, in 2035s — the by-design five and
+`test_a_source_reader_is_judged_on_what_it_names`: the new guard compares a home against the package's path
+and was not registered in `SOURCE_READERS`. Registered (`Reader()`: a path used as a prefix, like the
+module's own path constant), and the whole of `tests/test_f55.py` run before anything else this time.
+
+Gate on `24b513d7` (19:25–19:59; load averages 11, 11 and 12 at the start, 16, 23 and 33 at the end): ruff
+clean, pyright 0/0, 5 failed (the by-design five) and 1889 passed, 2 skipped, in 1829s; credential scans 20
+passed.
+
+**Order within the work order (no amendment; every AC unchanged — the slice list only says what lands
+where).** S2a's accept recovery moved after S2c, because it reaches 39 orchestrator helpers (1,643 lines)
+that S2b and S2c move; owner's reviewer ruling 2026-12-11. It lands as the last of the S2 moves, before
+S2d's caps are judged; there `_recover_accept_leased` (311 lines) splits under the 150 cap, and that split
+gets its golden scenario (`accept_pass`, `accept_fail`) and killers like any move.
+
+**That order is superseded on 2026-12-18 (the reviewer's ruling R9): its reason has gone.** Measured by
+reference on the committed tree `fa9724f`, accept recovery's four functions reach 12 names outside them —
+not 39 helpers — because S2b and S2c have moved what it used to reach. It goes FIRST of the moves after
+S2c-4, and creates the leaf module it needs; `_recover_accept_leased` still splits under the 150 cap, with
+its golden scenario and killers as above. (The measurement: a private record.)
+
+#### S2a, move A — the attempt's record and its reason (2026-12-11)
+
+The third move of the split. `attempt_record` (108 lines), `_attempt_reason` (75), `_decider_layer` (16) and
+`KEEP_WORK_REPLACED` leave the orchestrator for `factory/pipeline/accounting.py` (597 → 845 lines);
+`_numbered_findings` (71) for `factory/pipeline/report.py` (91 → 175). The orchestrator goes from 9,330 to
+9,049 lines; no function changes length (34 call sites threaded; one reflowed to the same three lines).
+
+Not pure in two places, neither changing a verdict, a message or a record: the decider and the numbered
+findings read the registry's validated layer names, so each moved function takes `builtin_runs` as a
+required keyword-only argument (explicit on `attempt_record`, ahead of `**extra` — whatever `extra`
+carries lands on the attempt's record); and the record's context and run state stand unannotated in the
+package. Six names the orchestrator imported for this code alone — `REASON_CAP`, `_reason_flat`, `_tokens`,
+`_attempt_usage`, `_attempt_provider_usage`, `_attempt_cost_estimated` — lost their last reader and are
+gone.
+
+Every reference follows: `tests/test_f118.py` (two imports, eight calls), `tests/test_f117.py` (the
+constant), and two seams the reach check named — `tests/test_f43.py::test_review9` (the scrub, now read
+through the report module too) and `tests/test_f64.py::test_ac_2` (the clock, now read through the
+accounting module). No source-reader registry entry names these functions.
+
+**Found untested by the move, now pinned: the decider's order.** Read forwards, `_decider_layer` passed the
+whole of `tests/test_f54.py` (exit 0), where only the registered layer fails.
+`tests/test_f55.py::test_the_decider_is_the_deepest_failing_layer` pins it — a registered layer failing
+beside a failing L2 is the decider, and the reason is its finding, `"[X3 X-1] the dummy layer rejects this
+(+1 more in the progress log)"`. Shown on the unmoved code too: its base form (nine lines differ, all naming
+a moved function) passes at `92b5dde` and fails there under the same plant (`'L2' == 'X3'`). A second
+suspect — dropped findings in the fix list — was no gap: `tests/test_f23.py::
+test_review11_dropped_findings_stay_out_of_the_fix_block` fails under that plant; the killer had been
+declared wrong (the reviewer's condition 2: declared, no duplicate test).
+
+Battery (20:57–21:39, on `7d96e5bb`; driver a private build script, 223 mutants — the 216 rows, the three
+T8 rows and four self-tests; load 19 at the start, 9 at the end): 216 rows — the registry move's 203 and the 13
+new (Z1–Z13) — 212 RED, the four by-design survivors (S2, T1, T2, T3), 0 BROKEN, 0 off-expectation, in 2460s;
+self-tests as designed; every new row read by its first failure line. Six rows re-aimed to the text the move
+carried elsewhere (A3-record-field, A3-record-value, A3-fix-list-order, X1, X1b, X1c), each red where it now
+anchors. One staging only: the move was dry-run in a clone first, where the whole of `tests/test_f55.py`
+named the two seams before the worktree was touched.
+
+The seam check on `7d96e5bb`: 582 seams, 0 dead, unresolvable or partial — the two new ones among them. The
+goldens: all six scenarios pass with the three golden guards; the 58 golden files are untouched.
+
+Gate (21:40–22:22, on `7d96e5bb`; load averages 16, 12 and 12 at the start, 11, 11 and 24 at the end): ruff
+clean, pyright 0/0, 5 failed (the by-design five) and 1890 passed, 2 skipped, in 2329s; credential scans 20
+passed. T8 rows: not run on this tree.
+
+A seam held by the reach check alone: the clock seam `tests/test_f64.py::test_ac_2` now has on the accounting
+module (the record reads `now_iso` there) is caught by the reach check — under the plant that drops it,
+`test_ac_4` fails — but `test_ac_2` itself passes without it. The reviewer's ruling (2026-12-11): accepted
+for now; at S4, before the reach check retires, the seam either gets a behaviour killer — a `test_f64`
+assertion that actually depends on the accounting clock — or is removed as dead weight. It does not go
+silently.
+
+Committed as `971c0a5` (tree `7d96e5bb`), on the reviewer's go at 22:23; attribution check 21 commits, 0
+violations.
+
+#### Checklist before the push (opened 2026-12-11, on the reviewer's notes)
+
+- **T8 rows on the moved anchor.** S2b move 1 moves `sandboxed_runner`; the three bench-seam rows (T8-f104,
+  T8-f110, T8-f132) are anchored on it through `bench.py`. They may be committed before the next window; they are
+  re-established on the moved anchor — run, and reported — before any push. The window is weekdays 08–12
+  Stockholm, by the bench's own rule: `factory/config.py:114–116` (`DEFAULT_PEAK_WINDOW = PeakWindow(
+  "Europe/Stockholm", ("mon", "tue", "wed", "thu", "fri"), "08:00", "12:00")`) and `:343–345` (a day not
+  listed is never in it). Outside it the rows come back survivors that say nothing. The next one is Monday
+  2026-12-14, strictly before 12:00. They last ran on `a0b6f14` at 08:55 on 2026-12-11.
+- The F-121 flake's two control pairs, 12 copies a side, all launched in one minute (a private record,
+  a private record): pair 1 (2026-12-12 08:24, move 2's tree `b22f26fc` against its base `e55f4a7`) — 8 of 12
+  failed on the move's tree, 3 of 12 on the base; pair 2 (15:14, the tree at the end of S2b `30af307` against the tree
+  before S2b `971c0a5`) — 3 of 12 on the S2b tree, 4 of 12 on the base. The first pair's gap did not reproduce: the second
+  runs the other way, and both trees fail inside each other's range. The words are the same on every side — `git grep
+  exited 128: file but not in the object database`, over `could not fetch … from promisor remote — the range was not
+  scanned to its end`: a lazy fetch of the partial clone that does not complete under load. The flake is the base's.
+- S4, with the reach check: the guard's two clock rules (S2c-2 — by the context, and by a `clock`
+  parameter) retire with it, and the S4 report
+  states that the late binding is then held by its behaviour test alone — the test that patches
+  `orchestrator.time` mid-run and shows the moved code sees it.
+- S4, the clock rule's residual (named at the go of 2026-12-15): `_constructed_class` skips a construction it
+  cannot resolve (a dotted call through a local alias; a bare name imported from a non-home re-export) and does
+  NOT count it as "built some other way" — fail-open. The import-from-defining-module guard covers the re-export
+  case for factory code today. It retires with the reach check; if anything of it outlives S4, it must fail closed.
+- S4, before the reach check retires: the two seams held by it alone — the accounting clock seam (move A,
+  `test_f64::test_ac_2` passes without it) and the lint-repair prompt's scrub seam (`test_f43::test_review9`
+  passes without it). Each gets a behaviour killer or goes (the reviewer, 2026-12-12).
+- The rule from S2b move 3 on: a battery starts only after a private build script prints
+  CLEAN — the index is the tree, the worktree is the index, ruff and pyright accept it. Its first gate
+  failed on a pin's import order that lint would have caught before the battery.
+- **F-54's `test_ac_2` follows the names.** It asserts five names are public callables ON the orchestrator
+  (`review_prompt`, `is_quota`, `verifier_parallel`, `outside_diff`, `gate_settings`) and that `eval.py` reaches
+  no private name there. It holds while the orchestrator still reads those names itself. When S2c or S2d moves
+  the orchestrator's own readers, the test follows the names to their new home, under AC-6 and with a mutant. It
+  can never pass because the orchestrator kept a binding for its sake (AC-5: no re-export for callers). Owner:
+  the S2d commit.
+- **The accounting clock seam.** `tests/test_f64.py::test_ac_2`'s seam on `factory.pipeline.accounting.now_iso`
+  is held by the reach check only. At S4, before the reach check retires: a behaviour killer or removed.
+- **For whoever builds F-132** (approved, unbuilt): F-55's moves edit `factory/eval.py` and `factory/bench.py`
+  in import lines and call sites only. The exact lines are named in each move's report and collected here:
+  S2a's moves changed neither file.
+
+#### S2b, move 1 — the gate sandbox and clone operations (2026-12-11)
+
+The first move of S2b (the cut planned by measuring each group's transitive reads first: nothing in S2b
+reaches into S2c; S2c reads eight names S2b moves). `gate_settings` (32 lines), `sandboxed_runner` (69),
+`reclaim_runs` (54), `_ready_clone` (51), `_create_gate_venv` (64), `_set_clone_identity` (12),
+`verifier_parallel` (9), `_RUN_ID` and the two identity names (`_IDENTITY_NAME`, `_IDENTITY_EMAIL`) leave
+the orchestrator for `factory/pipeline/gatesandbox.py` (353 lines). The orchestrator goes from 9,049 to 8,730
+lines. Not pure in one line, changing no verdict: `_ready_clone` calls `factory.gates.git` itself for its dirt
+check. Twelve imports lost their last reader and are gone; `reclaim_runs` and `sandboxed_runner` leave the
+orchestrator's `__all__` (AC-5) — nothing reads that list, and no star import of the orchestrator exists.
+AC-1's own list of what still sits in the orchestrator loses two entries (`_create_gate_venv`,
+`reclaim_runs`): eleven by-design items become nine.
+
+Every reference follows: `bench.py` (one import line), `verify.py` (one), `eval.py` (two import lines, two call
+sites of `verifier_parallel`, one function-local import that lost its only reader, one comment and one docstring
+naming the home — the F-132 overlap lines, each named in the report), a comment in `l0.py`; thirteen test files
+(twelve import lines, eight reads through the orchestrator, F-54's parity spy for `verifier_parallel` on the new
+module beside the orchestrator's own binding). Three seams stay where they are — `bench.sandboxed_runner`
+(test_f104), `orch.sandboxed_runner` (test_f47), `orchestrator._ready_clone` (test_f73) — because the
+orchestrator and the bench still read those names through their own bindings.
+
+The current docs name the home (AC-7): VALIDATOR-SPEC.md:161 and :198; BUILD-ORDER.md:600 — F-55's own AC-1 —
+gains a parenthetical and keeps its sentence (the reviewer: not an amendment). The contract's text is
+unchanged: F-55's contract_hash, 9fabe314…, recomputes equal on the move's tree.
+
+**Found untested by the move, now pinned: the gate runner's refusal.** `sandboxed_runner` refuses a repo other
+than its clone before anything runs; with the refusal removed, no test failed — none quotes it, and no caller
+passes another repo. `tests/test_f55.py::test_the_gate_runner_refuses_a_repo_other_than_its_clone` pins the
+refusal by its words, and that nothing ran. Shown on the unmoved code too: its base form (three lines differ,
+all naming a moved function) passes at `971c0a5` and fails there under the same plant.
+
+Battery (00:21–01:00 on `ec4ce457`; driver a private build script, 237 mutants — the 230 rows, the three
+T8 rows and four self-tests; load 13 at the start, 6 at the end): 230 rows — move A's 216 and the 14 new
+(U1–U14) — 226 RED, the four by-design survivors (S2, T1, T2, T3), 0 BROKEN, 0 off-expectation, in 2344s;
+self-tests as designed; every new row read by its first failure line. Two existing rows re-aimed: S2, the
+control, whose anchor spans the F-54 parity block the move widened; and H15, whose plant named an `orchestrator`
+binding this move removed from an eval.py function — it now brings that import, as the mistake it stands for
+must. A first run of this battery (23:37–00:19, before the H15 re-aim) came back 230 rows, 225 RED, 5 SURVIVED
+with that one row off its expectation; it was replaced, not reported as clean. On H15 (the reviewer, 01:32):
+changing a plant after it survives is what they normally refuse; this one was accepted because the plant had
+stopped being the mistake it stands for — a read through a module the function no longer imports is not code
+anyone could write, it would NameError; restoring the import makes it the real mistake again, and the whole
+battery was re-run. Standing rule from here: if any later row survives, report it as a survivor first, before
+re-aiming it.
+
+The seam check on `ec4ce457`: 584 seams, 0 dead, unresolvable or partial. The goldens on `ec4ce457`: all six
+scenarios pass with the three golden guards; the 58 golden files are untouched.
+
+Gate (01:03–01:31, on `ec4ce457`; load averages 5, 6 and 6 at the start, 6, 15 and 31 at the end): ruff
+clean, pyright 0/0, 5 failed (the by-design five) and 1891 passed, 2 skipped, in 1568s; credential scans 20
+passed. T8 rows: not run on this tree.
+
+Committed as `e55f4a7` (tree `ec4ce457`), on the reviewer's go at 01:32; attribution check 22 commits, 0
+violations.
+
+**For the PR body (the commit's own message does not say it; the reviewer ruled on 2026-12-12 to leave
+`e55f4a7` as it is):** the move found one refusal nothing tested, now pinned —
+`tests/test_f55.py::test_the_gate_runner_refuses_a_repo_other_than_its_clone`. `sandboxed_runner` refuses a
+repo other than its clone before anything runs; with the refusal removed, no test failed. The test passes on
+the unmoved code and on the moved tree, and fails under the plant on both.
+
+#### S2b, move 2 — the diff window and its sections (2026-12-12)
+
+The second move of S2b. A pure move: fourteen functions and classes — `review_files` (43 lines),
+`_line_counter` (50), `_unshown_section` (50), `_cut_note` (25), `_changed_files_section` (23),
+`_review_too_large` (19), `_checklist_section` (16), `outside_diff` (15), `_changed_file_entries` (15),
+`_compact` (10), `_cut_out` (9), `review_diff` (8), `ReviewTooLarge` (6), `_missed_the_cut` (6) — and six
+constants (`REVIEW_DIFF_LIMIT`, `REVIEW_FILES_LIMIT`, `REVIEW_LIST_LIMIT`, `_REVIEW_DIFF_CAP`,
+`_REVIEW_TOO_LARGE_NOTE`, `_STATUS_WORDS`) leave the orchestrator for `factory/pipeline/diffwindow.py` (367
+lines), their lines unchanged. The orchestrator goes from 8,730 to 8,393 lines; it imports back the eleven
+names its own code still reads and drops the six imports that lost their last reader (one statement,
+`factory.siblings`, whole). One constant inside the block stays on purpose: `REVIEW_TOO_LARGE_ESCALATION` is
+the park's class, and the park did not move.
+
+Every reference follows. `checklist.py` imports `review_diff` from its new home; `eval.py` reads
+`review_files`, `ReviewTooLarge` and `outside_diff` there, as it reads `is_quota` — four lines (1470, 1481,
+1482, 1601), this move's F-132 overlap lines; two docstrings name the home (`checklist.py:294`, `l2.py:578`).
+Six test files follow, and F-54's parity spy for `outside_diff` sits on the new module beside the
+orchestrator's own binding. No current document names a moved function (AC-7): no document line changes.
+
+Two source pins grow with the move (AC-6). The source-reader registry lists
+`tests/test_f124.py::test_every_review_site_hands_over_the_files` and `tests/test_f127.py::test_ac_2` as
+pinning `_missed_the_cut`, whose one parse of a seat's verdict moved with it. Both now scan the new home too
+— there a forgotten `files=` would otherwise pass unseen — and each carries a recorded mutant there
+(`MUTANTS` in `tests/_support/f55.py`: `f124-missed-the-cut-without-files`,
+`f127-missed-the-cut-accepts-a-checklist`). `test_f127`'s pin gained one assertion: the probe stays the one
+parse that accepts nothing — the files, and no checklist. Its base form is green on the unmoved code and red
+there under the plant.
+
+**Found untested by the move, now pinned (four).** Each moved name got a plant. These four killed no test in
+any file run under them — the 42 test files that name what they touch and the 23 more that run a review only
+through a helper: 65 files, 1,073 tests passing under each plant, the by-design five the only failures.
+- the review diff forced colourless: with `--no-color` dropped, no test failed — no fixture colours a
+  repository's diffs (the hardened git call adds nothing about colour, so the flag is the only guard);
+- a last line without a newline counted by the line counter;
+- the diff cap at 200,000 characters: F-124 pins its three bounds by their numbers, the cap was read only
+  through its constant;
+- the outside-diff rule standing down when git cannot answer: every test hands the review a working
+  repository or its own rule.
+Each is pinned in `tests/test_f55.py` — `test_the_review_diff_is_forced_colourless`,
+`test_the_line_counter_counts_a_last_line_without_a_newline`, `test_the_diff_cap_is_the_declared_one`,
+`test_the_outside_diff_rule_stands_down_when_git_cannot_answer`; each passes on the unmoved code (`e55f4a7`,
+base form) and on the moved tree, and fails under its plant on both. A fifth plant, the report compactor's
+cut removed, killed nothing in its first files and is killed by
+`test_f10::test_huge_output_still_fits_a_pr_body` once the helper-driven files run: no pin for it.
+
+The battery ran twice. Its first run (06:10–06:54) had one row off its expectation: the record row
+`R2-f124-missed-the-cut-without-files` survived — the driver's row listed another row's killers (a bookkeeping
+error of the killer-filling script, no code, test or plant). Reported to the reviewer before anything was
+touched; ruled a bookkeeping correction, not a re-aim. On the reviewer's conditions: every row's killer list
+was compared with the runs (252 rows with every listed killer failing under its own plant; three older rows
+named one that never failed — `Y9` and `Z12` corrected, `T2-f125-live-half` left as a window row); the driver
+now refuses to run on a shared killer list that is not declared (32 legitimate shared lists, 197 rows,
+declared) or a RED row without a killer.
+
+Battery (07:08–07:51 on `b22f26fc`; driver a private build script, sha c8ebcc7c…, 265 mutants — the
+258 rows, the three T8 rows and four self-tests; load 4 at the start and at the end): 258 rows — move 1's 230
+and the 28 new (V1–V26, R2, R3) — 254 RED, the four by-design survivors (S2, T1, T2, T3), 0 BROKEN, 0
+off-expectation, in 2566s; self-tests as designed; U 14/14, V 26/26, R 9/9, X 12/12, Y 21/21, Z 13/13. Every
+new row read by its first failure line. Two existing rows re-aimed, their mutations untouched: S2, the control
+(its anchor spans the parity block the move widened), and T7 (eval reads the outside-diff rule through the
+package now). Against this run every listed killer of 253 rows failed under its own plant; the one other is the
+window row `T2-f125-live-half`.
+
+The gate ran twice. Its first run (07:52–08:22 on `b22f26fc`; load averages 4, 5, 4 at the start and 7, 9, 19 at
+the end) came back ruff clean, pyright 0/0, 6 failed and 1894 passed, 2 skipped in 1649s, credential scans 20
+passed — the by-design five and one more, `tests/test_f121.py::test_the_scan_in_a_partial_clone`: the known
+flake of the full parallel gate (seen 2026-12-07 and 2026-12-09), here proven rather than assumed
+(a private record): its path is untouched (staged against HEAD, and HEAD against the base
+the branch last merged, both empty); alone it passed 10 of 10; twelve copies at once on the staged tree, 4
+passed and 8 failed with `GateError: cannot scan the commits for credentials: git grep exited 128: file but not
+in the object database` (`factory/sentinels.py:1265`); the same twelve on `e55f4a7`, without this move, in the
+clone: 9 passed, 3 failed, the same words. Residual, the owner's (not this work order's; the files are
+protected): the credential scan's partial-clone test, or `factory.sentinels` under it, needs the
+missing-object case handled — as it stood after F-121's fix #214.
+
+The gate's second run, on the unchanged tree (08:28–08:53; load averages 33, 19 and 20 at the start, other
+sessions busy, and 6, 17 and 29 at the end): ruff clean, pyright 0/0, 5 failed (the by-design five) and 1895
+passed, 2 skipped, in 1384s; credential scans 20 passed; the same tree after. T8 rows: not run on this tree.
+
+Committed as `53920d5` (tree `b22f26fc`), on the reviewer's go at 08:55; attribution check 23 commits, 0
+violations.
+
+#### S2b, move 3 — the seat-prompt builders (2026-12-12)
+
+The third move of S2b, and a pure one: seven functions — `_implementer_prompt` (145 lines), `review_prompt`
+(93), `_verifier_finding_prompts` (89), `_lint_repair_prompt` (79), `_arbiter_prompt` (64),
+`_repair_reviewer_prompt` (39), `_repair_verifier_prompt` (33) — and the three constants only they read
+(`_REVIEW_OUTPUT_TAIL`, `LINT_REPAIR_OUTPUT_TAIL`, `LINT_REPAIR_MARKER`) leave the orchestrator for
+`factory/pipeline/seatprompts.py` (597 lines), their lines unchanged and each name defined once. The
+orchestrator goes from 8,393 to 7,831 lines; it imports back the seven and drops five imports of the diff
+window's names that lost their last reader. The new module reads the diff window's sections and bounds and
+the commit identity from the two pipeline modules that hold them, and otherwise only from the modules below.
+With this, AC-1's list of what still sits in the orchestrator goes from nine items to two: `now_iso`, which
+moves to `runs.py`, and the importer's private import.
+
+Every reference follows. `eval.py` reads `review_prompt` through the new module, as it reads `is_quota` — two
+lines (1470 the import, 1486 the read), this move's F-132 overlap lines; its local import of the orchestrator
+stays, because the same function still calls `run_verifier_fanout` and `verifier_sessions_for`, which did not
+move. A docstring in `contractreview.py` names the home. Seven test files import a builder from its home;
+`test_f99` bound the orchestrator locally for two reads alone, and that binding follows them; F-54's parity
+spy for `review_prompt` sits on the new module beside the orchestrator's own binding. No source-reader
+registry entry names any of the seven, and no current document does.
+
+One seam followed a reader. The seam guard (AC-4a) named it: `test_f43`'s counting seam on the scrub reached
+the lint-repair prompt through the orchestrator at the base, and no longer did once the prompt moved. The seam
+now sits on the new module too, by that test's own pattern for a moved reader (accounting and report before
+it). The seam is held by the seam guard alone: `test_f43`'s own test does not change under its removal, its
+scenario running no lint repair — the class accepted for move A's clock seam and recorded for S4. The reviewer
+(2026-12-12): this seam joins the clock seam on the S4 list — there each gets a behaviour killer or goes.
+
+**Found untested by the move, now pinned (two).** Each moved name got a plant. Four killed nothing in their
+own area's files and were each run on the WHOLE suite (103 files; 97 name a prompt, a seat, a repair or a
+run). One of the four is tested there — the implementer's prompt without its task title fails
+`test_f72::test_ac_5` and two golden runs (`fix_round`, `park`), so no pin (one was written on a false claim
+and removed). Three killed nothing in 1,900 tests each, the by-design five the only failures (and, in one
+run, the known F-121 flake):
+- the lint-repair prompt cuts a failing command's output to its last 4,000 characters (F-86);
+- a review prompt keeps each report's command outputs to their last 6,000.
+Two pins in `tests/test_f55.py` — `test_the_lint_repair_prompt_cuts_a_failing_output_to_its_tail` (it fails
+under both lint-repair plants) and `test_a_review_prompt_keeps_each_report_to_its_tail`; each passes on the
+unmoved code (`53920d5`, base form) and on the moved tree, and fails under its plant on both.
+
+The battery ran twice, on two trees one line apart. The first staging (`d6154628`) failed the gate on one
+lint finding — a pin's three local imports not in the linter's order; lint had been run after the move and
+the follow and never again after the pins were added. Corrected; the tree is `261ffe81`. First run (11:56–12:54,
+on `d6154628`; driver a private build script, sha 25890b65…, 283 mutants — the
+276 rows, the three T8 rows and four self-tests; load 5 at the start and at the end): 276 rows — move 2's
+258 and the 18 new (M1–M18) — 272 RED, the four by-design survivors (S2, T1, T2, T3), 0 BROKEN, 0
+off-expectation, in 3467s; the first run clean. M 18/18, U 14/14, V 26/26, R 9/9, X 12/12, Y 21/21, Z
+13/13; self-tests as designed; every new row read by its first failure line. No existing row was re-aimed:
+the move disturbed no anchor. Against this run every listed killer of 271 rows failed under its own plant;
+the one other is the window row `T2-f125-live-half`. Second run (13:34–14:31 on `261ffe81`, the same driver; load 8 at the start and 5 at the end): 276 rows,
+272 RED, the four by-design survivors, 0 BROKEN, 0 off-expectation, in 3391s — no verdict differs from the
+first run. Against it every listed killer of 271 rows failed under its own plant; 59 discovery-equal, one
+declared subset, none a mismatch.
+
+The gate ran twice, on the same two trees. On the first staging it failed on that one lint finding (the suite
+itself: 5 failed, the by-design five, and 1897 passed). On `261ffe81` (14:32–15:08; load averages 5, 5, 5 at
+the start and 4, 5, 9 at the end): ruff clean, pyright 0/0, 5 failed (the by-design five) and 1897 passed, 2
+skipped, in 2035s; credential scans 20 passed; the same tree after. T8 rows: not run on this tree.
+
+Committed as `30af307` (tree `261ffe81`), on the reviewer's go at 15:09; attribution check 24 commits, 0
+violations.
+
+#### S2c — the plan and its rulings (2026-12-12)
+
+Measured on `30af307` before any code (a private plan): the L2 review and verifier execution proper is 18
+functions, 1,272 lines; seven of them (530 lines) call the run-outcome transitions `finish`, `_result`,
+`_quota_exhausted` and `_keep_work`, which AC-5 keeps in the orchestrator; under a trial move 35 seams stopped
+reaching the review code, 20 of them the clock (`orchestrator.time`, all set directly in tests); S2c reaches
+none of the accept recovery, which reads six of its functions (277 lines); F-53's list holds five functions, of
+which one is S2c's (`run_verifier_fanout`, 204); five of the eighteen run in no golden scenario.
+
+The reviewer's rulings: the cut is three commits — split the fan-out in place, move the eleven functions with no
+transition call-back, move the seven with — and only `run_verifier_fanout` is split in S2c (`_recover_accept_leased`
+goes with B; `_sweep_stale_prs`, `revalidate_pr_base` and `run_once` with S2d). The clock: a monotonic clock on
+the run context, **late-bound through the orchestrator's own `time` binding** so a seam on `orchestrator.time`
+patched at any point still drives every read — no twin seams; proven by a test that patches after the context is
+built, a mutant that captures the clock eagerly, and the twenty seams staying live. The transitions: one frozen
+`RunTransitions` in the pipeline, one instance in the orchestrator with late-binding wrapper fields, passed as a
+required keyword-only argument — no default, no global, no orchestrator import in the pipeline — with a behaviour
+test per field and a mutant per field that binds eagerly. Before the too-large park and the two usable-check
+functions move, what their tests assert is checked and what is missing is pinned.
+
+#### S2c-1 — the verifier fan-out split in place (2026-12-12)
+
+The first commit of S2c, before anything moves. `run_verifier_fanout` — 204 lines, the one over-cap function
+S2c owns — becomes three, each under 150: the public function (112) keeps its name, signature and docstring and
+holds the plan, the two calls and the scratch sweep; `_run_verifier_pool` (86) holds the admission closures, the
+pool's own clock and its two windows, and the wall it hands back; `_collect_fanout_votes` (44) holds what the
+pool produced — the quota stop, the starved session, a repair turn the caller must run, or every finding's vote
+combined. No behaviour change: every original code line stands in exactly one of the three, unchanged except for
+four spaces where it left the `try`, and the `finally` sweep still wraps both calls. The six golden scenarios
+are byte-identical, three of which run the fan-out; the whole suite is the by-design five and 1,897 passed.
+`run_verifier_fanout` leaves F-53's ratchet (`tests/test_f53.py::_CEILINGS`): four names remain on it, none of
+them S2c's.
+
+**Found pinned by nothing when the fan-out was split, now pinned (three).** Each property the split carries
+across its new seams got a plant — fourteen. Eleven killed tests on their first files. Three killed nothing
+there and were run on the 31 other files that run the fan-out (by a trace of the whole suite: 152 tests in 41
+files; the first pass had covered 77 of them); there too they killed nothing real — the five failures under
+each were the by-design five, and the sixth under one the F-121 flake. In `tests/test_f55.py`:
+`test_the_fanout_hands_its_own_wall_back_to_the_caller` — the pool books the wall it spent on the caller's
+budget through `add_elapsed`; `test_a_session_that_did_not_complete_casts_no_vote` — a finding's vote is parsed
+from its session's text only when the session completed; `test_the_fanout_sweeps_its_kept_scratch`. Each passes
+on the unsplit code (`30af307`, its plants four spaces deeper where they stood inside the `try`) and on the
+split tree, and fails under its plant on both.
+
+**For S2c-3 (the reviewer's condition before the thin oracles move).** By a trace of the whole suite
+(103 files, 1,904 tests) the three functions run in exactly three test files. Twenty probes, one per property,
+were run on those files: **11 properties are pinned by nothing.** The too-large park (`_park_review_too_large`,
+one test, `test_f124::test_ac_5`): its test asserts the three effects the reviewer named — the work kept as one
+draft PR, the attempt landed as escalated with its class and its note, the park result returned — and five
+plants die there; **six kill nothing**: the PR url left off the park result or off the attempt, the trace event
+dropped, the sentinel results dropped, the report not stored, the attempt landing without its finding line.
+`_repair_verdict_usable` (three tests): **three properties kill nothing** — a dropped finding accepted on its
+own (the one test that exercises it also flips the declared verdict, so it passes either way), a re-rated
+finding accepted, a text that stated no verdict constraining. `_repair_vote_usable` (five tests): **two** — a
+drop that became a keep accepted, a vote that carried nothing being refused. They are pinned before S2c-3.
+
+**S2c-2, stopped before any code (2026-12-12 21:20) — the clock's third proof.** A trial in the clone moved
+S2c-2's fifteen functions with the late-bound clock exactly as ruled; the seam guard reported 31 violations, 21
+of them every `orchestrator.time` seam: "partial: no longer reaches … `_collect_vote` — it read `time` through
+factory.orchestrator at the base". The guard's rule follows a module global the reader looks up at call time; a
+reader of `ctx.monotonic()` reads no module's `time`. Put to the reviewer; **ruled: the guard is taught the
+context's clock**, in its own commit before S2c-2 — it follows exactly `ctx.monotonic()` on a function's first
+parameter `ctx`, and only when the context's field is bound, verifiably, to a lambda (or nested function)
+reading `time.monotonic` through its own module's global `time`; anything else is not followed and the guard
+stays red. Its own green test on planted sources and four killers; the behaviour proofs (a mid-run patch seen;
+an eager capture red in the suite) come with S2c-2; the rule joins the S4 list, to retire with the reach check
+(a private plan §11).
+
+
+Battery (19:06–20:10 on `a4e6f343`; driver a private build script, sha 07832639…, 297 mutants — the 290 rows,
+the three T8 rows and four self-tests; load 5 at the start and 5 at the end, after an hour near 200): 290 rows —
+move 3's 276 and the 14 new (O1–O14) — 286 RED, the four by-design survivors (S2, T1, T2, T3), 0 BROKEN, 0
+off-expectation, in 3797s; the first run clean. O 14/14, M 18/18, U 14/14, V 26/26, R 9/9, X 12/12, Y 21/21, Z
+13/13; self-tests as designed; every new row read by its first failure line. No existing row was re-aimed: no
+row anchored inside the fan-out. Against this run every listed killer of 285 rows failed under its own plant;
+73 discovery-equal, one declared subset, none a mismatch.
+
+Gate (20:11–20:40 on `a4e6f343`; load averages 6, 5 and 5 at the start and 5, 18 and 43 at the end): ruff clean,
+pyright 0/0, 5 failed (the by-design five) and 1900 passed, 2 skipped, in 1631s; credential scans 20 passed; the
+same tree after. T8 rows: not run on this tree.
+
+Committed as `08a56f6` (tree `a4e6f343`), on the reviewer's go at 20:42; attribution check 25 commits, 0
+violations.
+
+**The fan-out's docstring** — a commit of its own after S2c-1, as the reviewer ruled (the paragraph was wrong
+before the split too, so it does not wait for S4): `run_verifier_fanout`'s docstring still described the
+round-4 pool — each session's timeout read once at pool start — while the code since F-96 round 5 reads each
+session's window at its own admission (`test_f96::test_session_timeout_is_read_at_admission`). Docstring text
+only: with every docstring removed the module is identical to the commit before.
+
+#### S2c-2, the guard follows the context's clock and the clock handed on (2026-12-13)
+
+Commit `394020c` on `0168ff9` (tree `5a4f408d992da9051f27d0c302b60d7b46867ca4`), 2026-12-13, on the
+reviewer's go: the staged tree they verified is the tree that was committed; CI's attribution check over the
+branch's 27 local commits since `74d94e9`: 0 violations. None pushed.
+
+Before the clock moves, the reach check learns to follow it. The check judges a seam by one rule — a patch
+reaches a read only through the module global the reader looks up at call time — and a function that reads the
+clock as `ctx.monotonic()` reads no module's `time`. A trial of the move with the late-bound clock as ruled made
+every `orchestrator.time` seam partial (21, in 8 files). Two rulings: the check follows the callable the run
+context carries, and nothing else on the context; and — after a dry run of the move left all 21 seams partial,
+each naming `run_verifier_fanout`, which is handed the clock as a keyword — it follows the clock's next hop.
+
+The builder, for both rules: every factory class with a `monotonic` field is built late-bound at every
+construction — the field bound to a lambda (or a function the module defines where the construction can see it)
+whose whole body is `time.monotonic()`, read through that module's own global `time`. One eager construction
+unfits both rules. A builder in another module is that module's seam, not this one's.
+
+By the context: a function whose first parameter is `ctx` and which calls `ctx.monotonic()` — that attribute,
+with no argument — reads the builder's `time`; it reads no module's `time` itself.
+
+By a parameter named exactly `clock`: a function is reached when EVERY call of it in `factory/` hands it a
+verified clock and at least one calls it. Verified: `ctx.monotonic` (the caller's first parameter); a lambda or
+nested function whose whole body is `time.monotonic()` through a module that builds the context — its own
+global or another module's import of it; the caller's own `clock` parameter, the caller verified the same way.
+Resolved to a fixed point (16 passes at most). No credit for: a name two modules share; a call the guard cannot
+follow (`**kwargs`, `getattr`, a name no import binds, a dotted call on what it cannot place); a chain that
+never grounds; a bare function; a lambda over a module that builds no context; a lambda that does anything but
+read the clock. A pass-through is credited through the function it hands the clock to (the fan-out never calls
+`clock()` itself; without this the seams stay partial); what it hands the clock to must itself be credited, and
+two planted cases hold that. The rule reads `factory/` only: test call sites are not in the quantifier.
+
+The cost, bounded: the rule as first written computed its world at every seam and took the seam test from 31 s
+to 398 s; the world is computed once per world now (0.2 s warm) and the test takes 34–35 s.
+
+No context carries a clock yet, so the check's verdict on this tree is what it was. Two planted tests:
+`test_the_seam_guard_follows_the_run_context_clock` (the first rule) and
+`test_the_seam_guard_follows_the_clock_a_function_is_handed` (the hop: the three shapes; the pool's clock by
+position; a second pass-through; the fixed point's second pass; a hiding parameter; and every "not followed"
+above, each with its verdict). Thirty-four plants in the guard, twelve for the first rule and twenty-two for
+the hop, discovered by running the whole guard file under each on this exact content: every one died (20 at the
+hop test alone, 9 at the context test alone, 5 at both). On the S4 list: both rules retire with the reach check,
+and the S4 report states that the late binding is then held by its behaviour test alone (which comes with the
+clock's move).
+
+Recorded for S2c-2, not this commit's: `factory/bench.py` builds its own run context and will bind the clock
+there — an F-132 overlap line (`monotonic=lambda: orchestrator.time.monotonic(),`).
+
+Battery (a private record, run `20261213T021400`, on `5a4f408d`, driver `2e948bc5…`): 324 rows judged, 320 RED
+as expected, 4 SURVIVED as expected (the control and three by-design dead twins), 0 off expectation; the 34
+clock rows all RED at their listed killers; a private build script: 319 rows with every killer failing under its
+plant, 1 the known window row (`T2-f125-live-half`). Gate (a private record, on `5a4f408d`): ruff clean, pyright 0/0, `pytest -q -n auto` 5 failed (the by-design
+five, exactly) / 1902 passed / 2 skipped in 1,586 s, the credential scans 20 passed; load 4.3 / 35.2 / 78.7
+at the start and 5.4 / 26.8 / 73.2 at the end. T8 rows: not run on this tree.
+
+#### S2c-2, the clock rules' correction (2026-12-13)
+
+A defect in `394020c`'s guard, found by the next move's dry run. The builder loop registered each context class as
+its scan reached it, module by module in sorted order, so a construction in a module that sorts before its class's
+home was never judged (a private build script: built eagerly after the home → `['']`; before it
+→ `[]`). The planted tests had never met it: their class's module sorted first. On the moved tree 28 of the 51
+top-level modules sort before the orchestrator, the bench among them.
+
+Commit: `43217d380f95d77d231b16aeb0e07b1d0f6648d0` (2026-12-15, on the reviewer's go; 28 local commits since `74d94e9`, none pushed; CI's attribution check over them: 0 violations) (staged tree `ce86248a48d3d577b10242758deb1d91ad9925dc` on `394020c`; 2 files,
++233/−52, both under `tests/`). A first tree, `e5f23409`, was reported at 09:30 and withdrawn at 09:58: its
+seventh case pinned the list of the tree's builders, which changes once the orchestrator carries a clock — found
+by the whole suite in the clone on the moved tree (10 failed), and replaced by what does not move.
+
+**Residual, named at the go (2026-12-15) — on the S4 retirement list; this tree was not changed for it.**
+`_constructed_class` SKIPS a construction it cannot resolve: a dotted call through a local alias, or a bare name
+imported from a non-home re-export (for example `from factory.orchestrator import X`, where X's home is a
+pipeline module). It does not count those as "built some other way", so such a construction can leave the class
+credited as late-bound — fail-open. Today the import-from-defining-module guard covers the re-export case for
+factory code. The rule retires with the reach check in S4; if it outlives S4, it must fail closed.
+
+The rule now: every context class is registered over every module first, then every construction is judged where it
+stands; a construction is late-bound only through the class's HOME module's `time` — the constructing module's own
+global when it is the home, else its import of the home (the bench's shape); a call constructs a registered class
+only by resolution (bare name: the calling module's own class when it is a home, or an import of a home; dotted:
+reached on a home) — a class that merely shares the name is no construction of it. The scan order lives in one
+function, `_scan_order`.
+
+Tests: `test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in` (ten planted worlds × the scan
+reversed and two fixed shuffles); the context clock's test gains seven builder cases and loses the pair that held
+a construction elsewhere to be followed through its own `time`. On this content in the clone: the whole of
+`tests/test_f55.py` is the by-design five with 49 passed; lint clean; pyright 0/0; one clock world 0.65 s, once.
+
+Plants: 41 in the guard (F1, F9, F10 re-aimed; G1–G7 new). Discovery on the first content left one survivor, F4
+(a reader credited with every module's `time`; its old killer was the removed pair) — reported first, then the
+case added. On this content: 41 rows in 2,925 s, every log with a summary and a time, every plant restored, none
+survived (13 at both rule tests, 10 at the context test alone, 16 at the hop test alone, one at all three, one at
+the context and order tests); the lists equal the withdrawn tree's, row for row. In the clone on this content:
+the whole of `tests/test_f55.py` is the by-design five with 49 passed; the three clock tests pass on the moved
+tree too; lint clean; pyright 0/0; one clock world 0.65 s, once.
+
+Battery (a private record, run `20261213T105313`, on `ce86248a`, driver `e4d44d60…`): 331 rows judged,
+327 RED as expected, 4 SURVIVED as expected (the control and three by-design dead twins), 0 off expectation; the
+41 clock rows all RED at their listed killers; a private build script: 326 rows with every killer failing under its
+plant, 1 the known window row (`T2-f125-live-half`), 114 discovery-equal. Gate (a private record, on `ce86248a`): ruff clean, pyright 0/0, `pytest -q -n auto` 5 failed (the
+by-design five, exactly) / 1903 passed / 2 skipped in 1,589 s, the credential scans 20 passed; load 2.6 / 3.6 /
+4.9 at the start and 4.9 / 20.2 / 46.2 at the end. T8 rows: not run on this tree.
+
+#### S2c-2 — the review and verifier execution moves into factory/pipeline (2026-12-13)
+
+Commit: **`c4490a7901ecc80525f95622269045f0bac744b8`** (2026-12-16 00:00:47 +0100; tree `3d9dcb02c679a809058658cdf7f238b2dc674e16` on the correction's
+commit `43217d3`; 22 files, +1,312/−926: the move's `fe0e5a7d…` plus the clock worlds fix in `tests/test_f55.py`,
++103/−9).
+
+Fifteen functions, the fan-out's record (`VerifierFanout`) and its two caps (`VERIFIER_TURN_CAP`,
+`REPAIR_TURN_CAP` with its F-85 comment) move whole out of `factory/orchestrator.py` into
+`factory/pipeline/reviewrun.py` (945 lines): `run_verifier_fanout`, `_run_verifier_pool`,
+`_collect_fanout_votes`, `_repair_verdict_usable`, `_repair_vote_usable`, `_final_review_field`,
+`_run_stored_reports`, `_tree_label`, `_attach_checklist_records`, `_log_vents`, `_settle_round_l2`,
+`_settle_final_l2`, `_repair_review_seat`, `_rerun_review_seat`, `_collect_vote`. The orchestrator imports back
+the fourteen names its own callers read, drops the eight imports they orphaned, and goes from 7,872 lines to
+7,015. "Moved whole" is checked independently of the move script (a private build script): each of the sixteen
+definitions is the base's text after only the documented substitutions; the module holds nothing else.
+
+The one thing that changes is the clock. The run context carries it (`_Ctx.monotonic`), bound in `run_once` as
+`lambda: time.monotonic()` — on the line of the other clock, so `run_once` stays at 331 lines (`_replay_one`
+175, `_l2_review` 154). The three functions that take the context read `ctx.monotonic()`; the fan-out takes the
+same clock as a required keyword-only parameter and hands it to the pool; the orchestrator's two callers, eval and
+the bench hand it on as a lambda over the binding each freezes. With the correction's guard all three of the
+guard's lists are empty on the moved tree; the builder set is the orchestrator alone.
+
+Behaviour proofs in `tests/test_f55.py` (two): the context from a real round, the orchestrator's clock replaced
+once the context exists, the moved fan-out booking the replacement's wall (killed by CL1, CL2, CL7, O4, O10); and
+a seam put on the binding WHILE the pool runs, which the pool's next read sees (CL4, CL7, O4, O10).
+
+Every reference followed: twin seams for `settle_review_verdict` (test_f48 ×2), `is_quota` (test_f122),
+`outside_diff` (test_f54), `run_sessions_parallel` (test_f94); `flush_vents`'s seam moved with its only reader
+(test_f27); the two caps and `_attach_checklist_records` from their new home (ten lines); the three direct test
+calls hand the fan-out a lambda over the binding (test_f96 ×2, the pins' helper).
+
+Rulings (B) and (C) of 2026-12-13, as ruled: F-43's egress tripwire lists every module of `factory/pipeline/` by
+glob, with the names each needs (`_PIPELINE_ALLOW`: diffwindow.py one, reviewrun.py five); a lasting guard in
+`tests/test_f55.py` (`test_f43_s_egress_tripwire_watches_the_split`) holds that every module holding the
+orchestrator's code is on the list, that no flow in the package is unguarded, and that no allowed name is
+unneeded — it reads F-43's list and tripwire in a child interpreter (no test module imports another, F-51); the
+census's registry carries the two pins and the new reader with five recorded mutants. `test_f43::test_ac_6` (3)
+follows `flush_vents` into its home; the l2 retry pin reads the `reviewer_retry` event in its home — its two call
+sites did not move (they are S2c-3's), so the pin asserts the event is defined once and the policy in neither
+file.
+
+F-132 overlap lines (7): `factory/bench.py` — the context's clock on the `gate_timeout_sec` line;
+`factory/eval.py` — `verifier_sessions_for,` in the `factory.l2` import block; the function-local pipeline
+import gaining `reviewrun`; `verifier_sessions_for(union.findings))`; `fanout = reviewrun.run_verifier_fanout(`;
+the call's `clock=lambda: orchestrator.time.monotonic(),`; `factory/contractreview.py` —
+`from factory.pipeline.reviewrun import REPAIR_TURN_CAP`.
+
+In the clone on the moved tree: ruff clean, pyright 0/0; the whole suite is the by-design five and nothing else
+(run 3, before the second proof: 1905 passed, 2 skipped, 2,161 s; run 4, the final content: the by-design five
+and the known F-121 flake, 1905 passed, 2 skipped, 1,678 s).
+
+Plants: 28 rows discovered by running whole files under each in a clone of its own — fourteen re-homed into the
+new module (O1–O14, lists cleared and found again) and fourteen new (CL1–CL8 the clock; RC1–RC6 the rulings'
+mutants). 27 red rows, 140 listed killers over 54 distinct tests in 14 files. One EXPECTED SURVIVOR, CL3: the
+two sites in test_f96 given a bare function are equivalent by construction (each installs its fake before the
+call and never changes it) — nothing failed but the by-design tests in two whole-file runs; the row names the two
+tests that pass under it.
+
+**2026-12-15 — the control, and nine rows more.** The control `S2-old-spy-hides-the-private-copy` expected SURVIVED and read
+RED on this tree: before S2c-2 eval called `orchestrator.run_verifier_fanout`, whose `is_quota` reads fired the spy on
+`orch.is_quota`; S2c-2 makes eval call `reviewrun.run_verifier_fanout`, so nothing on its path reads the orchestrator's
+binding — the F-54 parity test now sees eval holding a private copy of the classifier (probed by hand in an export of the
+tree, E0–E3: as staged PASSED; eval's read alone replaced by `False` FAILED; the row as held FAILED; the spy on the
+orchestrator alone FAILED). Re-aimed to RED on the reviewer's ruling; E1 was a row already (`T7b`), outside_diff's is `T7`.
+A census of the whole tests tree found one test that spies on a moved object — test_f54's, four objects, all for eval; the
+private-copy shape was then planted against every module with a test reaching an object through its own binding (eleven
+plants, eleven RED). Nine rows joined the battery, their lists from discovery in clones of the staged tree over **25 whole
+test files — the 24 and `tests/test_f47.py`, the file that holds CS4's killer; a killer list can only come from files that
+were actually run — beside an un-planted run of the same files, which failed the by-design five and nothing else**:
+`T7c`/`T7d` (eval's private copies of review_prompt and verifier_parallel) and `CS1`–`CS7` (the orchestrator and the moved
+review code × is_quota; the orchestrator's two callers × run_verifier_fanout; the orchestrator and the bench ×
+sandboxed_runner; eval and the moved review code × run_sessions_parallel). Each is the private binding and its reads moved
+onto it; each names the test that reaches the object through the module's binding, the seam guard's test, and — for CS1–CS5 —
+the package guard, which sees the public binding become a re-export. The final driver a private build script (sha256
+`af29847b…`, installed): 357 battery rows; its diff against `a926531e` is 115 lines in 7 hunks (the nine rows; the control's
+comment, expectation and reason; the F-54 list's count recomputed from the row log, 6; two shared-list declarations; nine
+roll-call ids); selfcheck ×2 and the anchor preflight on the worktree are clean.
+
+Battery (a private record, run `20261215T160040`, on `fe0e5a7d`, driver `a926531e…` unchanged; 16:00:40–19:56:23,
+14,125 s, the machine above a load average of 150 for most of it): 345 rows judged, **340 RED as expected, 4 SURVIVED as
+expected, 1 RED where SURVIVED was expected (the control), 0 BROKEN**; run 2's 209 rows read the same. a private build script:
+335 rows with every killer failing under its plant, 5 with a listed killer that did not — the window row
+`T2-f125-live-half`, and four clock-rule rows that lost one of two killers on this tree (G1, G2, G5, G7: each still RED at
+the other; on `ce86248a` both failed; confirmed by the whole of test_f55.py under each plant in a clone; reported to the
+reviewer, not re-aimed), 126 discovery-equal. Alone-run on `af29847b…` (a private record, run `20261215T200129`):
+S2, T7b, T7c, T7d, CS1–CS7 — 11 RED as expected, each at every listed killer; a private build script on the final driver: 345
+rows with every killer failing, 135 discovery-equal. Gate (a private record, on `fe0e5a7d…`, 20:07–20:43): ruff clean, pyright 0/0 (and 0/0 once more with the worktree's
+venv named — the gate's own form resolves the main checkout's), `pytest -q -n auto` **5 failed (the by-design five,
+exactly) / 1906 passed / 2 skipped in 1,966 s**, the F-121 flake not occurring; the credential scans 20 passed; after:
+the same staged tree, nothing unstaged. T8 rows: not run on this tree.
+
+**2026-12-15, evening — the clock worlds fix (`tests/test_f55.py` only; the staged tree is now `3d9dcb02c679a809058658cdf7f238b2dc674e16`
+= `fe0e5a7d…` + this).** The killer check of the battery above showed four clock-rule rows — G1, G2, G5, G7 — each with a listed
+killer that no longer failed; all four were RED at the other killer. Traced to the line: `_context_clock` builds its registry
+over every module the world scans, the real tree's included, and the tests' planted context class is named `_Ctx` like the
+real orchestrator's. On `ce86248a` the real class had no clock field and was built without a clock; the real rule ignored
+those constructions, the plants G2, G5 and G7 judged them and so emptied the registry, and the hop test's first assertion
+failed under plants it has no case for; under G1 the planted module sorted before the class's only home, so the plant's skip
+dropped the planted construction. S2c-2 gave the real class the field and a clock, and made the real orchestrator a home of
+the name that sorts before every planted module — both kills went with it. **The fix, as ruled:** `_planted_clock`, which
+empties the support module's cache of the real factory modules for the call — a seam the seam guard resolves (a first form
+patched a local and the guard refused it: "unresolvable target: `world` is a local variable") — behind the three clock helpers
+and the context test's one call of its own; every hop world carries, beside the library, a class that only shares the
+context's name and is built without a clock, so G2, G5 and G7 die at the hop test on a case of its own; and
+`test_a_planted_clock_world_holds_no_real_module`, which holds each helper — and every world the three clock tests judge,
+run once more under its eye with their own verdicts left to their rows — to a world with no real module (the real list read
+outside the patch and required non-empty; its failure: "a planted clock world holds real modules: … is judged with the real
+tree, among them […]"). Three rows kill the decoupling's own removal — `CL9` (the line deleted), `CL10` (the hop helper
+coupled again), `CL11` (the context test's own call coupled again) — all at that test; their lists are the whole of
+`tests/test_f55.py` under each plant, in clones of `ce86248a` and of the S2c-2 tree alike (the by-design five and that
+test). In clones on both trees: un-planted, the file is the by-design five; under G1 the context test and the order test
+fail, under G2, G5, G7 the context test and the hop test — both killers again, the lists unchanged; the new test passes under
+all four. On `3d9dcb02…` in the worktree: pre-battery CLEAN; the seven rows alone 7 RED, twice (a private record and a private record);
+**the battery 357 judged — 353 RED as expected, 4 SURVIVED as expected, 0 off expectation, 0 BROKEN** (a private record,
+run `20261215T214914`, 21:49–23:17, 5,290 s); Gate (a private record, on `3d9dcb02…`, 23:19–23:48): ruff clean, pyright 0/0 (and 0/0 once more with the
+worktree's venv named), `pytest -q -n auto` **5 failed (the by-design five, exactly) / 1907 passed / 2 skipped in
+1,582 s** — the new test among the passed; the F-121 flake not occurring; the credential scans 20 passed; after: the same
+staged tree, nothing unstaged. The driver is a private build script (sha256 `0d2163b9…`,
+364 rows): a private build script (`af29847b…`) + CL9, CL10, CL11. (The battery and the gate ran with `4e255cf6…`, which differs in one
+declaration's count only; the seven rows were run again under the corrected driver.)
+
+**What the decoupling showed, and its ruling.** Against the battery on `fe0e5a7d…` row for row: 338 of its 345
+rows read the same; G1, G2, G5, G7 have their second killer back; and **four other rows lost killers** — `CL1` (the hop test
+and the context test; it fails now at the seam guard and the behaviour proof), `CL2` (the same two; at test_f53::test_ac_1,
+the seam guard and the behaviour proof), `CL5` (the same two; at the seam guard alone), `H8` (the order test and the context
+test; at the hop test alone). Each lost kill went through the real tree: CL1, CL2 and CL5 are real-tree plants, and a
+construction built "some other way" anywhere emptied the PLANTED worlds' registry too (traced: `_bound_through(factory.
+orchestrator :1674, clock='time.monotonic') -> None`, and for CL5 the bench's); under H8 the rules crashed with `KeyError:
+'settle'` on a real function of that name with a `clock` parameter (`factory/ci.py:273`), which is how the order test and
+the context test "failed". Every one of the four is RED at its designed killers; two of them, CL5 and H8, at one.
+**Ruled (the reviewer, 2026-12-15 23:57): take this tree's lists** — the driver only, not the tree; the battery was not
+re-run (rows and tree unchanged). a private build script (sha256 `4c6b2be1…`, 364 rows = a private build script,
+`0d2163b9…`, with four lists): CL1 [test_ac_4, the behaviour proof]; CL2 [test_f53::test_ac_1, test_ac_4, the behaviour
+proof]; CL5 [test_ac_4]; H8 [the hop test]. Selfcheck ×2 idempotent; the build chain (a private build script → selfcheck ×2)
+re-run to a stand-in and byte-identical; 393 anchors as declared; every counted reason true (38 checked — H8 joined a list
+of sixteen, whose reason now says seventeen). **Killer check against the battery on `3d9dcb02…` with the new lists
+(a private record): 352 rows with every listed killer failing under its own plant; 1 with a listed killer that did
+not — the window row `T2-f125-live-half`; the three T8 rows in no run log; 4 expected SURVIVED; 134 lists equal to their
+discovery sets.** The cause, per row: **CL1** and **CL2** are real-tree plants — a context clock taken when the context is
+built emptied the registry of the planted worlds too, so the two clock tests failed there; what judges the real tree, the
+seam guard and the behaviour proof (CL2 also test_f53::test_ac_1), still fails. **CL5** is the same through the bench's
+construction; the seam guard alone is left. **H8**: under the plant the clock rules CRASHED — `KeyError: 'settle'` at
+`sites[name]`, on a real function of that name with a `clock` parameter (`factory/ci.py:273`) — and the crash is how the
+order test and the context test "failed"; the hop test, its designed case, is left. **GUARD-ROBUSTNESS RESIDUAL (for the next
+slice): a rule that raises instead of reporting is a false kill** — the lookup must report, or the plant's shape be proved
+unreachable. **Owed in the next slice, not in the S2c-2 tree:** a second designed killer for CL5 (a behaviour proof like
+CL1's, or a planted-world case failing at its own message) and for H8 (a planted case in the context or the order test),
+each red-first.
+**Closed in S2c-2c below (2026-12-16):** the lookups report; both second killers stand, red-first.
+
+**Couplings left, recorded (the reviewer, 2026-12-15):**
+- (a) `test_ac_4`'s forty planted seam scenarios are still judged with the real tree — through `_World.reading_modules` (a
+  function's name → the modules defining it and reading the name, over real and planted modules), `read_through()` and the
+  base history: this failure's shape, silently. **The next slice, its own commit after S2c-2 and before S2c-3**: judge them
+  over planted modules only, with a disjointness assertion of pinned text and rows that re-couple each path, red-first.
+  Pre-checked on `3d9dcb02…`, in a clone (a private folder): with the real tree out of every world,
+  all forty give the same answer — none needs a real module; eleven stand a planted module in the real orchestrator's place
+  by name. A decoupled form must look only at the planted test file's lines: these calls do not pass `probe_only`.
+  **The order, ruled (2026-12-15 23:57):** the S2c-2 commit; then this slice, its own commit — the forty scenarios with
+  `probe_only` forced and the eleven name-stand-ins documented, the CL5 and H8 killers, and the `settle` crash, red-first,
+  with its own battery, killer check and gate; then the thin pins re-applied on the new head and their driver rebuilt on
+  the current one (their own go); then S2c-3. The T8 rows run 2026-12-16, 08:00–12:00 Stockholm, on whatever is committed
+  by then, before any push.
+  **Done in S2c-2c below.**
+- (b) The import guard's planted calls are coupled to the real tree, loudly and by design — left: `f55.import_violations(
+  PLANTED_IMPORT_TESTS, PLANTED_IMPORT_WORLD)` (`tests/test_f55.py:3143` on `3d9dcb02…`) and the `REASON_CAP` call beside it
+  (`:3148`), in `test_moved_names_are_imported_from_their_new_home`; `_defining_modules` is built over the real and the
+  planted modules, so a real module defining `N` or `CAP` would change the pinned lines, and the `REASON_CAP` line pins the
+  real tree's definers as the tree stands.
+- (c) Not coupled in effect: the second-hand guard's planted worlds (it scans what it planted and takes the homes it is
+  given), the re-export guard's planted holder, `source_mentions`.
+
+#### S2c-2c — a planted world holds nothing of the real tree (2026-12-16)
+
+Commit: `eb66255615170a006bbe5c2b36f43a013ef89145` — "test: a planted test world holds nothing of the real tree (F-55 S2c-2c)", on S2c-2's commit
+`c4490a79`, 2026-12-16 02:54:18 +0100, on the reviewer's go (02:53); author and committer the owner identity, no
+trailer; 30 local commits since the base, none pushed. Tree `b52e3761a942a9f012abf5a313cc7b6889b236e4`; two files:
+`tests/test_f55.py` +246/−19, `tests/_support/f55.py` +24/−2). Tests only. Ruled by the reviewer 2026-12-15 23:57 and
+2026-12-16 00:07 (two changes: all three real inputs killable; the `.get` shown honest before it is written); the go for
+the worktree at 00:43, after the red-first results in clones of `c4490a79`.
+
+**What it holds.**
+- `_planted` — the one place a planted world of `tests/test_f55.py` is built — puts three real inputs out of every world
+  for the call and says so itself, each against its real value read outside the patches and required non-empty, each with
+  its own failure text: the real factory modules (`f55._FACTORY_FILES` = {} — "a planted seam world holds real modules:
+  …"), the real read-through map (`f55._file_read_through` → {} — "… holds the real tree's read-through map: …"), the
+  real base history (`f55.base_module_paths` → {} — "… holds the real tree's base history: …"). Only the probe file's
+  lines are returned (`probe_only` stays in the signature). `_planted_clock`'s own line went with it: it calls `_planted`.
+- The sweep `test_a_planted_seam_world_holds_nothing_of_the_real_tree`: an eye on `f55.seam_report` while
+  `_planted(PLANTED_SEAM)` and `test_ac_4` itself run once more (their verdict left to their row); all three inputs
+  checked against their real values.
+- **The eleven name-stand-ins**, documented above their first scenario in `test_ac_4`: the scenarios from the first
+  `PLANTED_SEAM_ON_ORCH` call to `PLANTED_THREE_HOMES` stand a planted module in the real orchestrator's place, by name —
+  `factory.orchestrator` replaced whole in the world, `factory.pipeline_planted` beside it. The name is all they take
+  from the real tree. All forty scenarios answer the same with the real tree out (pre-check in a clone,
+  a private folder).
+- **CL5's second killer**, `test_the_bench_s_run_context_carries_the_late_bound_clock`: the context the bench builds (one
+  item, f104's scripted seats, `bench.sandboxed_runner` replaced by a plain runner — no network, nothing paid), then
+  CL1's last act on it. Red under CL5 at `[0.00066…]`: the bench's context books the real clock's wall.
+  **Corrected the next morning (the section after this one):** as first written, the proof stood no seam for the bench's
+  peak window and failed every gate that ran inside it.
+- **H8's second killer**, a case in the context test: a reader that at the base read the builder's `time`, now
+  `def lone(task, *, clock): return clock()` in a reader module and never called — nothing credits what nobody calls. Red
+  under H8 at "a reader handed the clock that nothing calls".
+- **H8's crash closed.** The two lookups after the skip in `_context_clock` are `sites.get(name, ())`, with a comment.
+  Shown honest first: `sites` is built in one pass above the carriers loop — for every `ast.Call` whose callee `_callee`
+  can name and that names a candidate, one entry under that name — so a candidate is absent exactly when no call the guard
+  can name calls it, which is the fact the skip itself reads. A carrier credited with no call site is REPORTED, not
+  raised: recorded on the world (`_clock_uncalled`) and returned by `_partial_seam` as the seam's reason ("the clock
+  rules credited a function no call site names: settle"). **Not dead code:** in the real rule the `name not in sites`
+  branch is unreachable by construction — with an empty `.get` the modules set stays empty, so no carrier is made; only
+  a plant that credits modules from elsewhere reaches it, and H8 is the row that kills it. Under H8 after this slice no
+  `KeyError` anywhere: test_ac_4 fails on the reported line, the context test at its case, the hop test at its own.
+- The lasting guard `test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls`: the support module's
+  source with H8's first edit, built as a module of its own and asked for the real tree's report. The edit must find its
+  one anchor; the un-edited copy must report what the module reports (the control that says the copy is live); the
+  planted copy must report what the module reports, not raise.
+
+**Rows (driver a private build script, `3886f752…`, 368 rows; built by a private build script
+from a private build script, selfcheck ×2, the chain re-run byte for byte):** `CL9-a-planted-world-holds-the-real-modules`,
+`SW2-a-planted-world-keeps-the-real-read-through-map`, `SW3-a-planted-world-keeps-the-real-base-history` — each patch line
+deleted; six killers each (test_ac_4, the sweep, the context test, the hop test, the clock killer test, the order test),
+each at its own message. `SW4-a-seam-scenario-goes-round-the-helper` — a scenario calling the guard direct, at the sweep.
+`CL10` and `CL11` re-aimed: calls that go round the helpers, each at the clock killer test (their former plants are
+equivalent with one decoupling point). `CG1-the-clock-rules-lookups-raise-again` — the index put back, at the crash test
+with `KeyError: 'settle'`. H8's list gains the context test and test_ac_4; CL5's gains the bench proof; H12's third edit
+re-anchored (the fix puts a line between its two anchored lines — the same plant). The crash test also fails under H8,
+by its anchor count; not listed. Whole-file discovery in clones of `c4490a79` carrying the fix, red-first each
+(a private folder, a private folder); every row run alone through the driver (a private folder).
+
+Evidence on `b52e3761…`: the staged tree is the trial tree's own id (built from `c4490a79` and the two trial files);
+pre-battery CLEAN ×2; the ten rows alone 10/10 RED (a private record). **Battery**
+(a private record, the battery's private run folder, detached, 00:49:40–02:07:17, 4,647 s; 368 rows less the four
+self-tests and the three T8 rows): 361 judged — 357 RED as expected, 4 SURVIVED as expected (T1, T2, T3, CL3), 0
+off-expectation, 0 BROKEN; the stdout log and the row log agree row for row; the worktree restored (the staged tree,
+nothing unstaged). **Killer check** (a private record, against that battery and sixteen discovery logs):
+356 rows with every listed killer failing under its own plant; 1 with a listed killer that did not — the window row
+`T2-f125-live-half`; 138 lists equal to their discovery sets; 6 declared subsets (CL1, CL2, CL5, H8, O10, U9); 213
+older rows with no discovery record; no mismatch; 4 expected SURVIVED; the three T8 rows in no run log. **Discovery
+of 2026-12-16** (a private record): the un-planted baseline failing exactly the by-design five, and eleven
+rows over `tests/test_f55.py` whole in a shared clone each — every lane clean after its row. **Gate** (a private record, 02:21:33–02:50:14, on `b52e3761…`): ruff clean; pyright 0/0 — again with
+`--pythonpath .venv/bin/python --warnings`: 0/0; `pytest -q -n auto`: 5 failed, the by-design five; 1910 passed, 2
+skipped in 1,592.9 s (three tests more than the S2c-2 tree's gate: the sweep, the crash test, the bench proof); the
+credential scans 20 passed; the staged tree unchanged after. Counted reasons: 39 checked, 0 stale.
+
+**Residual (ruled for the ledger):** `_World.reading_modules` and the base registries still read the real tree for
+callers outside `_planted` and `_planted_clock` — the import guard's two planted calls (coupling (b) above), and any
+planted call built without the helper. The helper is where a planted world of `tests/test_f55.py` is to be built from
+here on; a call that goes round it is what row SW4 stands for.
+
+#### S2c-2c, the bench proof stands the bench tests' peak-window seam (2026-12-16)
+
+Commit: `a3f4d0bc5a833893e8d1e92d52da109a19d77254` — "fix: the bench proof stands the bench tests' peak-window seam (F-55)", on slice (b)'s commit
+`eb662556`, 2026-12-16 12:02:29 +0100, on the reviewer's go (11:59); author and committer the owner identity, no
+trailer; 31 local commits since the base, none pushed; attribution check 31 checked, 0 violations. Tree
+`0ed77723e3bf761636fa8e979bae84d9020d28b1`; one file, `tests/test_f55.py`, +13/−1. Ruled by the reviewer at 10:10 — order (A): the fix first, in its own commit; then the pins on
+the fixed head.
+
+**The defect, found by the thin pins' gate.** `test_the_bench_s_run_context_carries_the_late_bound_clock` (slice (b),
+`eb662556`) replays one bench item. Inside the owner's default peak window (weekday mornings, Stockholm) `bench_run` refuses
+every replay (`factory/bench.py`: `in_peak_window(…)` → `BenchError`, "bench run refused: inside the peak window no replay
+starts"). The proof stood no seam for it; the bench's own tests do (`tests/test_f104.py`, `f110`, `f132`: the autouse
+`_no_peak_window`). So the proof was of the clock: it passed every gate that ran outside the window (a private record,
+02:21–02:50) and failed the one that ran inside it (a private record, 09:24–09:55: 6 failed — the by-design five and the
+proof). Any gate or CI run on `eb662556` between 08:00 and 12:00 on a weekday was red by that one test.
+
+**It reached the mutation evidence too.** In the 08:04 battery (inside the window) the proof failed under CL5 with the
+window's refusal, not the plant's (the battery's private run folder), and the killer check read a kill: it compared names, never
+reasons. The designed kill stood on the night battery (the battery's private run folder: `AssertionError: [0.000323…]`).
+
+**The fix.** The proof stands the seam where it is used — `monkeypatch.setattr(bench, "load_config", …
+dataclasses.replace(_real(path), peak_window=None))`, the call-time global `bench_run` reads — with the reason in its
+docstring and beside the seam. Tried in clones first, inside the window: unfixed alone FAILED (`BenchError`); fixed alone 1
+passed; fixed under CL5 FAILED `AssertionError: [0.000367…]`; the whole of `tests/test_f55.py` fixed — the by-design five, 56
+passed; with the pins as well, 67 passed (a private record).
+
+**The seam's own row** (every patch line gets a row): `T8-f55-bench-seam-dead` — the seam replaced by a bare pass; its
+killer the proof alone; in-window only, as the T8 family (outside the window it survives by construction). Discovery inside
+the window, the whole of `tests/test_f55.py`, in a clone: 6 failed — the by-design five and the proof — with and without the
+pins (a private record, a private record).
+
+**The killer check's blind spot, closed** (the reviewer's ruling; a private build script): a failure whose
+recorded line says "bench run refused" is not a kill for a row outside the T8 family; a row whose only failure is that
+refusal reads NOT a kill. Its planted cases — a refusal-only row, the same under a T8 id, a mixed row, an assertion row — and
+the two real lines of the day read as they must (a private build script, exit 0). Re-read with the rule, the 08:04
+battery shows CL5's proof as the window's refusal, not a kill (a private record).
+
+**Two rows tightened** (the reviewer's ruling): `T8-f110-bench-seam-dead` → `tests/test_f110.py::test_ac_1`,
+`tests/test_f110.py::test_ac_2`; `T8-f132-bench-seam-dead` → `tests/test_f132.py::test_ac_4` — from whole files, which the
+check, comparing test ids, read as neither equal nor subset. They take effect at the next T8 window.
+
+**Driver a private build script (`f86a4715…`, 369 rows)** = a private build script (`3886f752…`) + the seam row + the two
+tightened lists (built by a private build script). Selfcheck before, on a copy of `3886f752`: 44 lists, 260 of 364,
+44 reasons, the copy unchanged and equal to the original; after, twice: 44 lists, 260 of 365, idempotent. 39 counted reasons,
+0 stale, before and after. Anchor preflight on `0ed77723`: 399 found as declared, 1 not (the self-test's own).
+
+Evidence on `0ed77723`: the pins un-staged first (back to the committed tree `b52e3761`, nothing tracked changed); the fix
+changed nothing but itself (+13/−1 in one test, identical to the copy that was linted); pre-battery CLEAN. **In-window,
+10:12:40–10:13:12** (a private record, the battery's private run folder): `CL5-the-bench-s-context-clock-is-captured-eagerly` RED
+— `test_ac_4` at "dead or unresolvable test seams" and the proof at `AssertionError: [0.0004346670029917732]`, the assertion
+and not the refusal; `T8-f55-bench-seam-dead` RED — the proof at "bench run refused: inside the peak window no replay starts".
+Two judged, two RED, nothing off-expectation or BROKEN. **Gate, IN-WINDOW** (a private record, 10:13:32–10:42:27
+CET, on `0ed77723…`; the window is 08:00–12:00): ruff clean; pyright 0/0 — again with `--pythonpath .venv/bin/python
+--warnings`: 0/0; `pytest -q -n auto`: **5 failed — the by-design five exactly — 1910 passed, 2 skipped**, in 1,590.6 s; the proof
+not among them; the credential scans 20 passed; the staged tree unchanged after. **Battery** (a private record,
+the battery's private run folder, detached, 10:43:25–11:57:07, 4,412 s; 369 rows less the four self-tests and the four T8 rows): **361 judged —
+357 RED as expected, 4 SURVIVED as expected (T1, T2, T3, CL3), 0 off-expectation, 0 BROKEN**; both logs agree row for row; the worktree
+restored (the staged tree, nothing unstaged). CL5 in it kills the proof by `AssertionError: [0.000320…]`; no row of this battery records
+a "bench run refused". **Killer check, with the window rule** (a private record; the 10:12 rows alone, this battery and T8's
+08:00 run, latest first; sixteen discovery logs): 359 rows with every listed killer failing under its own plant; 1 with a listed killer that
+did not — the window row `T2-f125-live-half`; 1 `other` — `T8-f110-bench-seam-dead`, whose 08:00 run was of the whole file under its
+former list (seven tests failed) and whose list is now two: it reads at the next T8 window; no row read as the window's refusal; 4
+expected SURVIVED; 138 lists equal to their discovery sets; 6 declared subsets (CL1, CL2, CL5, H8, O10, U9); 217 older rows without a
+discovery record; no mismatch. Counted reasons: 39 checked, 0 stale.
+
+#### S2c-2b — the review's eleven thin oracles are pinned (2026-12-13)
+
+Commit: `294bae8729c87c87e50fd50df12f2f9b51ba139d` — "test: pin the review's eleven thin oracles (F-55 S2c-2b)", on the fix's
+commit `a3f4d0bc`, 2026-12-16 12:36:29 +0100, on the reviewer's go (12:35); author and committer the owner identity,
+no trailer; 32 local commits since the base, none pushed; attribution check 32 checked, 0 violations. Tree
+`a5945e26089f4ea8db5e13241f3a779600b24ebd`; 1 file, `tests/test_f55.py`, +218. It follows S2c-2's: the two repair helpers it
+pins are read from their new home.
+**Re-applied (2026-12-16).** The pins were built on the move's first tree and driver (`6185f969…` on `fe0e5a7d…`,
+a private build script). Two commits changed `tests/test_f55.py` under them — the clock worlds fix (`c4490a79`) and slice (b)
+(`eb662556`) — so the block is inserted again on `eb662556` — tree `4a5cfb7f…`, the first re-application (a private build script; the
+block byte for byte what it was) and
+the driver is rebuilt on the current one: a private build script (`bdd25f26…`, 379 rows) = a private build script
+(`3886f752…`) + the eleven rows and their roll-call lines (+89/−0), the eleven equal to the old pins driver's, plants and
+lists; no row re-aimed. The diff of `6185f969…` against `4a5cfb7f…`: two files, 15 hunks (+364/−21), all from those two
+commits, none in the block (a private record). The old tree object had been pruned;
+rebuilt from `fe0e5a7d` and the pins' file, it came out with the ledger's id. **The old pins driver, a private build script:**
+its selfcheck holds (two runs on a copy, its home an export of `6185f969…`: the copy unchanged and equal to the original);
+**one of its counted reasons is stale — the F-54 list's reason says 5 rows and the list has 6** — the staleness that appeared
+in the S2c-2 line on 2026-12-15, after that driver was built. It is fixed in the rebuilt driver (39 counted reasons, 0 stale);
+the old file is left as it was.
+
+**Re-applied again on the fixed head (the reviewer's step 6, 2026-12-16 12:02–12:33).** The first re-application's gate showed the
+bench proof of slice (b) failing inside the owner's peak window — the defect fixed in the section above this one. After that
+commit (`a3f4d0bc`) the pins are inserted on it: staged tree `a5945e26089f4ea8db5e13241f3a779600b24ebd` — the fix's tree +218, and the
+unfixed pins' tree `4a5cfb7f…` +13/−1 — the block unchanged (a private build script; the reference clone a private record, its file equal to
+the worktree's byte for byte). Driver a private build script (`1013a79a…`, 380 rows) = a private build script + the eleven rows
+(a private build script; selfcheck twice idempotent, 44 lists, 260 of 376; 39 counted reasons, 0 stale; anchors on that tree 410 found as
+declared, 1 not — the self-test's own; the build chain reproduces it byte for byte). **Nothing is carried from `4a5cfb7f`** (ruled): on
+`a5945e26…` — pre-battery CLEAN; **the eleven rows alone** (a private record, the battery's private run folder, 80 s): 11 judged, 11 RED, 0
+off-expectation, 0 BROKEN, both logs agreeing, and each row's failing killers identical to its reading on `4a5cfb7f`
+(the battery's private run folder), row for row; **the gate** (a private record, 12:06:14–12:33:09 CET, outside the window): ruff clean; pyright
+0/0 — again with `--pythonpath .venv/bin/python --warnings`: 0/0; `pytest -q -n auto`: **5 failed — the by-design five exactly — 1921
+passed, 2 skipped**, in 1,493.4 s (the unfixed tree's gate: 6 failed, 1920 passed — the difference is the fix); the credential scans 20
+passed; the staged tree unchanged after. No whole battery for the pins on this tree, as ruled: the fix-head battery
+(the battery's private run folder) covers everything outside the pins block, and the eleven rows cover the block. The battery and the killer check
+recorded further down were run on `4a5cfb7f…`, before the fix, and stand as that tree's reading.
+
+Why: on 2026-12-12 twenty properties of the review's functions were probed, each broken by a change with the tests
+that run its function run under it; eleven broke nothing. The ruling: pin them before S2c-3 moves the functions.
+
+- The too-large park (F-124 AC-5), six, each through a real round (`_parked_round`, on the shared support
+  package): the kept work's url on the result and on the attempt record; the `review_too_large` trace event with
+  its note; the L0 sentinel results on the attempt — the stored report's own; the stored report the attempt
+  links; the note landed as the attempt's one finding in the progress log.
+- The two repair helpers (F-85 AC-2), five, on objects of their own classes: a repaired verdict that drops or
+  re-rates a finding is a shrink; a text that stated no verdict constrains only its findings; a drop that became
+  a keep is not used; a vote that carried no votes constrains nothing.
+
+Evidence: green on the tree (the whole of `tests/test_f55.py`: the by-design five with 63 passed; the whole
+suite on the move's tree with the pins: 5 failed, the by-design five exactly, 1917 passed, 2 skipped, in
+2,302 s); red under its plant, by hand (all eleven); and the widening — each plant alone under the whole suite in
+a clone of its own, 11 rows in 18,164 s, no survivor, every row's own pin red, 20 listed killers over 12
+distinct tests, eight rows killed by their pin alone; one watcher outside the pins
+(`tests/test_f126.py::test_every_stored_report_hands_the_records_over`, under the plant that stores no report).
+
+On `4a5cfb7f…`, in clones first (2026-12-16): the eleven rows alone through the rebuilt driver, each in a clone with the
+pins — 20 of 20 listed killers failing; un-planted `tests/test_f55.py` whole — the by-design five, 67 passed (61 + 11).
+
+**Battery** (a private record, the battery's private run folder, detached, 08:04:35–09:23:39, 4,736 s; 379
+rows less the four self-tests and the three T8 rows): 372 judged — 368 RED as expected, 4 SURVIVED as expected (T1, T2, T3,
+CL3), 0 off-expectation, 0 BROKEN; the stdout log and the row log agree row for row. Before it, in the ruled order
+(a private build script, its log a private record): T8's four conditions read and held; the pins applied
+(the file equal to the reference clone's); the staged tree equal to `4a5cfb7f…`; pre-battery CLEAN; the driver installed (its
+counted reasons 0 stale); the eleven rows alone — 11 judged, 11 RED (the battery's private run folder). **Killer check**
+(a private record, against that battery and T8's run, and sixteen discovery logs): 368 rows with every listed
+killer failing under its own plant; 1 with a listed killer that did not — the window row `T2-f125-live-half`; 2 `other` —
+`T8-f110-bench-seam-dead` and `T8-f132-bench-seam-dead`, whose lists name whole files (`tests/test_f110.py`,
+`tests/test_f132.py`): RED at the tests of those files (`test_ac_1`, `test_ac_2`; `test_ac_4`), which the check, comparing
+test ids, reads as neither equal nor subset; 4 expected SURVIVED; 149 lists equal to their discovery sets; 6 declared
+subsets (CL1, CL2, CL5, H8, O10, U9); 216 older rows without a discovery record; no mismatch. A ruling is owed on whether
+those two rows keep their file-level lists. **Gate** (a private record, 09:24:41–09:55:52 CET, on `4a5cfb7f…`):
+ruff clean; pyright 0/0 — again with `--pythonpath .venv/bin/python --warnings`: 0/0; `pytest -q -n auto`: **6 failed,
+1920 passed, 2 skipped**, in 1,727.2 s; the credential scans 20 passed; the staged tree unchanged after. The eleven pins
+pass. **Five of the six are the by-design five; the sixth is a defect of slice (b)'s own proof,
+`test_the_bench_s_run_context_carries_the_late_bound_clock`, and of the clock, not of the pins:** the gate ran inside the
+owner's default peak window (weekday mornings, Stockholm), where `bench_run` refuses every replay
+(`factory/bench.py`: `in_peak_window(…)` → `BenchError`, "bench run refused: inside the peak window no replay starts"); the
+proof replays a bench item and stood no seam for it, as the bench's own tests do (`tests/test_f104.py`, `f110`, `f132`:
+the autouse `_no_peak_window`). The gates that ran outside the window passed it (a private record, 02:21–02:50). In the
+08:04 battery, inside the window, the proof failed under CL5 for the window's reason, not the plant's
+(the battery's private run folder: `factory.bench.BenchError: bench run refused…`); the designed kill stands on the night battery
+(the battery's private run folder: `AssertionError: [0.000323…]`) and the clone runs before 08:00. Reported to the reviewer
+before anything was changed (2026-12-16, 10:0x).
+
+**T8 rows** (2026-12-16, 08:00:30–08:01:54 CET, in the worktree, on the committed tree `eb662556…` before the pins;
+a private record, the battery's private run folder): 3 judged, 3 RED, 0 off-expectation, 0 BROKEN, 69 s; both logs
+agree. `T8-f104-bench-seam-dead` at `tests/test_f104.py::test_ac_2`; `T8-f110-bench-seam-dead` at `tests/test_f110.py::test_ac_1`
+and `test_ac_2`; `T8-f132-bench-seam-dead` at `tests/test_f132.py::test_ac_4` — each "bench run refused: inside the peak window
+no replay starts". The tree the pins are staged on changes tests only, so it is the same code.
+
+#### S2c-3 — the reviews that call the run-outcome transitions move into the pipeline (2026-12-16–17)
+
+Commit: `fa9724f783d913c0b99cb708ae28849cda15d521` — "refactor: the reviews that call the run-outcome transitions move into
+the pipeline (F-55 S2c-3)", on `294bae87`, 2026-12-17, on the reviewer's go (17:47, after an AST function-level read of the
+diff); author and committer the owner identity, no trailer; 33 local commits since the base, none pushed;
+the attribution check 33 checked, 0 violations. Tree
+`5fa68d2611115588dcf8cdc4279f5b4aae1099e0`; 12 files, +1,650 −647; built by the exact-string scripts of
+a private folder, applied in the worktree on the go of 13:45 with the write-tree equal to the trial tree's. Ruled
+through the day:
+the plan at 12:50; RENAMED_READERS as form (A) at 13:15; the second module at 13:35; the registry's follow and the
+parse-site pin at 14:46; the seam guard's transitions rule as form (A) at 15:13, its 84 lines accepted at 15:44; the sixth failure of the
+un-planted baseline and the caches at 23:04–23:26.
+
+**What moves.** Seven functions of the orchestrator — `_review_round` (129 lines), `_review_final` (105),
+`_collect_verdicts` (55), `_verifier_fanout` (90), `_review_round_stops` (60), `_review_final_stops` (66) and
+`_park_review_too_large` (26) — with three leaves (`_abort_requeue_status` 21, `_is_ancestor` 10, `_match_checklist` 4) and
+`REVIEW_TOO_LARGE_ESCALATION`. The contract caps a module of `factory/pipeline/` at 1,600 lines and the whole of it
+would have put `reviewrun.py` at 1,606, so it is two homes: `factory/pipeline/reviewrun.py` (the two entries, named
+`review_round` and `review_final`, the verdict collection, the fan-out, the park, two leaves, the constant; 1,437 lines,
+163 under its cap) and the NEW `factory/pipeline/reviewstops.py` (the two window stops and `_abort_requeue_status`;
+209 lines, 1,391 under). `orchestrator.py` goes from 7,015 to 6,450 lines. Line counts are from `wc` on the trial
+tree, measured after the move — signatures, keyword threading, the class and imports included; the plan had said
+"about 1,535" from the function bodies alone.
+
+**What stays and is handed in.** The run-outcome transitions `finish`, `_result`, `_quota_exhausted` and `_keep_work`
+(152 lines) stay in the orchestrator behind `RunTransitions`, a frozen dataclass in `reviewstops.py`; one instance
+(`RUN_TRANSITIONS`) beside `BUILTIN_LAYER_RUNS`, each field a wrapper reading the orchestrator's binding at call time
+(ruling D2). The built-in layers' callables come in as the required keyword-only `builtin_runs=`. The four clock reads of
+the two reviews are `ctx.monotonic()` (ruling D1); the two stops read `ctx.now()`. The orchestrator keeps an entry shim
+under each entry's old name, in its own call shape `(ctx, st)` — f128's spy takes that shape — and `_layer_l2` calls the
+module-global names.
+
+**Import direction, a chain.** `reviewstops` imports neither `reviewrun` nor the orchestrator; `reviewrun` imports the
+orchestrator in no form. The orchestrator imports two leaves back from `reviewrun`, the class and the third leaf from
+`reviewstops`. Four names the orchestrator no longer reads left its import block: `_collect_vote`, `_rerun_review_seat`,
+`_settle_final_l2`, `_settle_round_l2`.
+
+**The standing tests that follow the move.** The seam guard: `RENAMED_READERS` (base name → the name its move gave it;
+the reach check looks each base reader up under both), held to the tree by
+`test_the_renamed_readers_table_names_real_shims` and followed to the context's clock by a planted control; and the
+transitions rule `_transition_world` — three conditions read off the tree and nothing followed unless all hold (one
+`RunTransitions(...)` built by a module's own top-level assignment, each field a lambda calling a name of that module;
+every `transitions.<field>` read inside a function with a `transitions` parameter; every `transitions=` hand-off passing
+the binding or the caller's own parameter) — because the four behaviour tests the rulings asked for are seams on
+`orchestrator.finish`, `_result`, `_keep_work` and `_quota_exhausted`, and without the rule each read partial. The
+source readers' registry reads the same table through `reader_moved()` and reports an entry it does not follow. The
+guard's own fan-out count sits on both bindings. F-43's egress tripwire: `result` and `run_verifier_fanout` join
+`reviewrun`'s allow set, `result` is `reviewstops`' whole set — the names the moved flows need. test_f54's parity spies
+gain `reviewrun`'s home for `review_prompt` and `verifier_parallel`. test_f100 scans the package and holds the fan-out
+count per home; test_f124, test_f126 and test_f127 read the new homes and hold the counts they find there; the
+retry-wiring reader holds the parse count per home. The registry's five names unrecorded since S2c-2
+(`f43-vent-flush-without-secrets`, `f43-egress-glob-narrowed`, `f43-egress-flow-unguarded`,
+`f43-egress-name-unneeded`, `l2-retry-event-renamed`) are recorded with the plants the battery has run since (RC1–RC6);
+the gap ran from S2c-2 to this slice, unseen because the check that reads the registry, `test_ac_6`, is red by design on
+its first assert — a check that is red by design hides new failures behind it, and from here each report lists the
+by-design tests' violation lines before and after a slice.
+
+**A thin oracle, found by its own mutant surviving its reader:** the reviews' shared parse,
+`parse_reviews_with_retry`, judged a seat's verdict without the matched items and nothing failed — test_f127's pin
+asserted the checklist for `review_prompt` and for `parse_verdict` only. All three sites pass it today (the accept
+round, eval, the reviews' parse); the pin now requires the keyword there and refuses a literal `[]`.
+
+**Thirteen new tests** in `tests/test_f55.py`: the four transitions' behaviour proofs (the round is the too-large park,
+or a reviewer seat that dies on the provider's quota; nothing patched but the orchestrator's own binding, each call
+noted with the modules above it); the two entry shims (the golden stage's `pass` and `fix_round` scenarios); the
+wall-clock stops, three golden-stage rounds with the run's clock injected through `f55.Stage.run` (no stop off the
+peak, the round review's stop once the implementer has answered inside the window, the final review's stop once the
+second round's review has); the import chain; the renamed-readers pin; the through-the-table control; the registry's
+follow; the transitions rule (a planted move in little, and each condition broken); and the caches
+`test_a_cached_read_follows_what_a_test_plants` (a planted `PIPELINE_DIR`, and a package of one module planted
+as `REPO` and `BASE_COMMIT`).
+
+**The sixth failure, and the caches.** The first un-planted run of the whole file on the moved tree (the eighteen
+files, 2026-12-16 19:29) failed a sixth test, `test_a_source_reader_is_judged_on_what_it_names`: the registry's new
+lookup `reader_moved()` was cached with no key between the registry and the name `moved`, which that test plants — the
+reviewer found it in the lane's log before I had read the lane. No single-test lane could see it (the test is in no
+row's list), and no whole-file run had followed the change that broke it. Fixed in the support module: `reader_moved()`
+is not cached and reads `moved()` at call time; `_renamed_homes(table, split)`, `_moved_of(repo, base, split)` and
+`_moved_bindings_of(repo, base, split)` are cached on exactly what they read; the package's file list is held per repo
+(`_FACTORY_FILES_OF`; `_FACTORY_FILES` itself stays — `_planted` sets it whole — and the module-copy test's list of
+shared tables names the new one). Rows RR8–RR13: RR11, RR12 and RR13 killed warm and cold by the caches test; RR9 and
+RR10 by the registry test; RR8 by the source-reader test and the registry test (its third, the caches test, is no killer of
+RR8 — see the killer check below). From here, before any tree goes to tier 2,
+the whole of `tests/test_f55.py` plus the seventeen files runs un-planted on that exact tree id — by-design five only,
+read by reason. Audit: a private record of the cache audit.
+
+**Rows.** The driver a private build script (sha256 `8431c66e4b0deb45…`) = a private build script (1013a79a…) + 55 new rows:
+the four transitions bound eagerly (RT1–RT4); the shims gone round (SH1, SH2), handing no transitions object (SH3) or
+no registry (SH4); every registry hand-down and read in the moved code (BR1–BR6); the four clock reads back to a
+module's `time` (CR1–CR4); the two wall-clock reads (NW1, NW2); the context's clock captured at construction (CK1);
+the three leaves not imported back (LF1–LF3); the import direction (BI1–BI5); RENAMED_READERS (RR1–RR5) and the
+registry's read of it (RR6, RR7) and the caches behind it (RR8–RR13); the transitions rule (TR2–TR5; TR1 is RT1–RT4);
+moved caller's private copy of the fan-out (CS8 — its first plant was broken, an `ImportError` in five seconds,
+found by its tier-2 lane and re-aimed); and seven recorded mutants that are rows of their own (the parse
+without files and with an empty checklist, the old pattern left in the orchestrator, the park's store without the
+records, the round review's seat call without the registry config, an unguarded flow in `reviewstops`). Re-anchored:
+the six park rows (their text in `reviewrun`); CS1 (four calls and one stop left in the orchestrator), CS2 (six and one
+in `reviewrun`), CS3 (one caller left), CS7 (four reads), CL6 (five and five), RC6 (`reviewrun`'s allow set has a new
+last line). Lists — every one from a lane's log on this tree (a private plan): BR1 2, BR2 11, BR3 1, BR4 2, BR5 13, BR6 3,
+CS8 6, CS1 4, CS2 4, CS3 3, CS7 2, CL6 5, RC6 2 and the two f127 rows 5 each, read over the eighteen files plus the
+ten the S2c-2 discovery read (where all six read 0 failing); CK1 2, NW1 3, NW2 1, LF1 27, LF2 11, LF3 35, RT1–RT4 2
+each and TR4 5, read over the whole suite; every other row as tier 1 read it. Re-derived, old → new: CS1 3 → 4, CS2
+3 → 4, CS3 6 → 3, CS7 2 → 2, CL6 2 → 5, RC6 1 → 2. CS3 is shorter because its plant switches one call now, the accept
+revalidation's: the round review's and the final review's fan-out calls are in `reviewrun` — so the `fix_round` and
+`park` goldens pass, and `tests/test_f43.py::test_ac_6` (why that one no longer dies is an inference from the call
+sites, not a read: S2c-2r's lanes kept no pytest output).
+
+**Evidence on `5fa68d26…`.** Un-planted, the whole suite: 5 failed, 1934 passed, 2 skipped (the live halves) — the
+by-design five only — outside the peak window (03:53–04:29) and inside it (the control, 09:42–10:20). Tier 1, one lane
+(12:28–12:42): 62 of 62 rows red at a designed test, none not red, broken or not run. Tier 2, one lane at a time: the
+eighteen-file lanes, the ten-file lanes, twelve whole-suite lanes and the control — no row without a killer; every
+failure read by its reason; no lane carries a timeout, a hang, a worker crash or `bench_run`'s refusal (the four
+failures whose names carry "peak" or "refuse" died at their plants' own errors). ruff clean and pyright 0/0 on the
+clone; the driver's selfcheck twice idempotent, 50 counted reasons and none stale, 487 anchors as declared, the build
+chain byte for byte. Detail: a private plan, a private plan, a private record.
+
+**By-design lines, before and after** (trees `a5945e26` → `5fa68d26…`): test_ac_1 2 → 2; test_ac_2 1 → 1;
+test_ac_3 34 → 34 (seven orchestrator lines with new line numbers); test_ac_5 6 → 6 ("the orchestrator is 6,450
+lines", was 7,015); test_ac_6 20 → 20, identical; test_ac_6_test_ids passes on both. Nothing added.
+
+**The egress tripwire's allow sets, verbatim** (a private record): reviewrun gains `result` and
+`run_verifier_fanout`; `reviewstops` is `{"result"}` — for its four `transitions.result(...)` calls
+(`_review_round_stops`'s "peak_window" and "needs_human", `_review_final_stops`'s two). Positive controls that stay red:
+an unguarded flow planted in `reviewrun` (RC5) and in `reviewstops`
+(`f43-egress-flow-unguarded-in-the-stops`, a seat's result text through `print`).
+
+**Residuals.** `moved()` itself finds a move by name — the docs check reads it line by line and
+`test_moved_names_are_read_through_their_new_home` holds it equal to `moved_bindings()`, so the two renamed entries are
+followed in the source readers' registry (`reader_moved()`) and in the seam guard (RENAMED_READERS), not in those two.
+Retires with S4: RENAMED_READERS, `reader_moved()`'s table read and `_transition_world` retire with the reach check (S4).
+
+**A residual of the egress tripwire (the reviewer's B-level note of 2026-12-17 17:47; not blocking).** The f43 allow set holds `result` for `reviewrun` and `reviewstops` by BARE NAME — the breadth `_result` had in the orchestrator. Today it matches exactly the six `transitions.result(...)` calls; a later `<something>.result(...)` on session text in those modules would pass silently. If cheap, pin the entry to the `transitions.result` attribute shape (a candidate for S2c-4, a private plan, item 6); otherwise it stays listed here.
+
+**Open, routed to S2c-4 "cache keys" (the reviewer's ruling of 2026-12-16 23:26; run after this slice's commit and before S2d).** Three caches of the support module that predate this slice hold no key and can go stale under a plant of `REPO` / `BASE_COMMIT` (`_in_the_clone`, the history tests): `_THROUGH` (the read-through map, from the repo), `_BASE_MODULE_PATHS` (from the base and the repo), and `_BASE_TREES` / `_BASE_READ_MAPS` (keyed by a module's relative path, which does not say which base). None is this slice's change and no test is shown hurt today — the clone stands at the worktree's own tree — so they are not fixed here and no by-design-red test marks them (a test red by design switches off every check below it). S2c-4 keys each by what it reads or proves it unreachable under every seam, a row per patch line, the module-copy test's list updated with a row. Added 2026-12-17 17:12 (the RR8 ruling): the caches test warms the lookup itself before it plants, so that it dies under RR8 on its own; RR8 gets its third killer back on that tree. The list: a private plan. Audit: a private record of the cache audit.
+
+**Six rows share one refusal (the reviewer's note of 2026-12-17 03:56, for whoever changes that refusal).** BR1–BR6 — the registry's stores and hand-downs in the moved code — are all killed through the same path: a run errors with `'L2' collides with a built-in report key — one layer's report write would silently overwrite another's` (`outcome='error'`, `escalation='orchestrator_error'`; `tests/test_f38.py::test_ac_5`, `tests/test_f96.py::test_ac_4`, `tests/test_f41.py::test_ac_4`, `tests/test_f124.py::test_ac_5`). BR3 has no other killer at all. A change to that refusal, or to what the stores hand the report keys, can re-mask all six at once: re-run their six lanes on the new tree before trusting any of them. Audit: a private plan.
+
+**In the worktree, on the reviewer's go (2026-12-17 13:45; nothing committed before the commit's own go).** Identity
+read first: author and committer the owner identity, no `GIT_AUTHOR_*` / `GIT_COMMITTER_*` in the
+environment. The eight scripts applied in order, each exit 0; `git add factory tests` (never `-A`: the four untracked
+paths stay); the write-tree EQUAL to the trial tree, `5fa68d26…`; 12 files, +1,650 −647. Pre-battery check CLEAN
+(a private build script, 13:46). **The whole suite un-planted in the worktree** (one lane, 4 workers, 13:47:27–14:31:56,
+44:28; node v22.23.2; `ANTHROPIC_*`, `API_TIMEOUT_MS`, `MallocNanoZone` unset): 5 failed, 1934 passed, 2 skipped — the
+by-design five, each at its own first line; no INTERNALERROR, node-down or worker-crash line
+(a private record).
+
+**The 55 new rows alone** (in the worktree, one lane, 14:32:58–15:08:52, 2,144 s; median 12 s a row, max 596 s): 55
+judged, 55 RED as expected, 0 off-expectation, 0 BROKEN (a private record, run `20261217T143258`).
+
+**The whole battery** (detached, 15:10:22–17:07:45, 7,034 s; `all-but:` the four T8 rows, which run at the window on the
+committed tree; driver `e9a6fc23ea3364b5…`, the same file as `8431c66e4b0deb45…` but for RR8's list line — see the killer
+check): 427 judged — **423 RED as expected, 4 SURVIVED as expected** (`T1-conftest-deleted-line-dead`,
+`T2-f125-deleted-line-dead`, `T3-deleted-line-counts-nothing`, the dead-seam twins of the "Dead seams on main" table
+above; and `CL3-a-test-call-site-hands-the-fanout-a-bare-function`, equivalent by construction — S2c-2's one expected
+survivor), **0 off-expectation, 0 BROKEN**; the stdout log and the row log agree row for row; the worktree restored, the
+hold directory empty (a private record, run `20261217T151022`, reading a private record).
+
+**The killer check** (a private record, on that run and RR8's own; this slice's 33 lane records collected where
+the tool reads discovery, a private record — without them it judged the six re-listed rows
+against the OLD trees' records and read four false mismatches): 431 rows compared — **422 with every listed killer red
+under the row's plant**; 168 lists equal the failing tests; 8 declared subsets; 0 mismatch; 4 expected SURVIVED; the four
+T8 rows in no run log. **One row with a listed killer not red: `T2-f125-live-half`, the known window row.** The six
+re-listed older rows are among the 422: CS1 4, CS2 4, CS3 3, CS7 2, CL6 5, RC6 2.
+
+**This slice's own finding, and its ruling (17:12).** The first killer check read two rows, not one: `RR8`. The driver
+declared three killers for it; in both battery runs only two failed — `test_a_source_reader_is_judged_on_what_it_names`
+and `test_the_reader_registry_follows_a_renamed_reader_through_the_one_table`. The third,
+`test_a_cached_read_follows_what_a_test_plants`, PASSED under the plant. It dies under RR8 only on a warm cache: in its
+whole-file lane an earlier test in the same xdist worker had filled the lookup's cache; run with the row's list alone,
+on a cold one, it passes. The battery read the row RED and on expectation — only the killer check saw the third declared
+killer pass. **A killer whose result depends on xdist order is no killer:** RR8's list is the two, each of which warms what
+it reads before it plants. The driver changed in that one line only (`8431c66e4b0deb45…`; selfcheck twice before the edit —
+idempotent at `e9a6fc23…` — and twice after; the diff is RR8's list line; 50 counted reasons, 0 stale; the build chain
+byte for byte). RR8 alone with the two: RED at both, 14 s (a private record, run `20261217T174213`). Ruled with it:
+the test warms the lookup itself in S2c-4, where RR8 gets its third killer back (a private plan, item 5). I
+had told the reviewer "RR8's 3", and the first version of this slice's report called the caches test deterministic warm
+and cold — true for RR11–RR13, not for RR8; both corrected.
+
+**The eighth declared subset — RR8**, the caches test dropped for the reason above. **The seventh — CS3, 6 → 3:** dropped
+`tests/test_f43.py::test_ac_6`, `tests/test_f55.py::test_golden_run[fix_round]`,
+`tests/test_f55.py::test_golden_run[park]`, which fail in the OLD tree's discovery record and not in this tree's lane.
+Why: the plant switches ONE call now, the accept revalidation's (`factory/orchestrator.py:826`), because the round
+review's and the final review's fan-out calls moved to `reviewrun` in this slice; the two goldens run the round review,
+whose fan-out call is untouched. That `test_f43::test_ac_6` no longer dies because the accept's call carries no session
+text is an INFERENCE from the call sites, not a read — S2c-2r's lanes kept no pytest output. The other six subsets are
+as before (CL1, CL2, CL5, H8, O10, U9).
+
+**The gate** (a private record, the staged tree, 17:10:51–17:41:13; node v22.23.2 first; 0 ambient `ANTHROPIC_*`,
+`API_TIMEOUT_MS` unset): ruff "All checks passed!"; pyright `--warnings` 0 errors, 0 warnings — and 0/0 again with
+`--pythonpath .venv/bin/python`; `pytest -q -n auto -p no:cacheprovider` **5 failed, 1934 passed, 2 skipped in 28:08 —
+the by-design five** (test_ac_1, test_ac_2, test_ac_3, test_ac_5, test_ac_6, each at its own first line); the two
+credential scans 20 passed; the staged tree the same after. Every lane ran outside the peak window.
+
+**T8:** not run on this tree — the four T8 rows run inside the window (tomorrow, 08:00–12:00) on the COMMITTED tree,
+a private build script, after the commit's go.
+
+T8, the in-window half of the commit's condition, ran detached on the committed tree at 2026-12-18 08:00:30 and was
+clean by 08:01:13: 4 judged, 4 RED at the peak-window refusal, 0 off-expectation (HEAD still `fa9724f`, staged tree
+`5fa68d26`, 0 unstaged; a private record, the battery's private run folder); the reviewer accepted it at 08:03.
+
+#### S2c-4 — cache keys: every cache between a guard and a planted name is keyed on its inputs; a world holds parsed data only (2026-12-17–19)
+
+Commit: `a658385bd8a03ee60056e11722b2cbdaf255adaf` — "refactor: guard caches are keyed on what a test plants; a world holds parsed data only (F-55 S2c-4)", on `fa9724f`, 2026-12-19 at 04:57:13 CET, on the reviewer's go of 04:55 (after its read of the logs and the worktree); author and committer the owner identity, no trailer; 34 local commits since the base, none pushed; the attribution check 34 checked, 0 violations. `.factory/BOOTSTRAP.md` stayed out, as in S2c-3's commit. Tree
+`d1581d869e5327dbb2ee62bb897b65fb0742c6aa` on `fa9724f`; two files, +868 −126 (`tests/_support/f55.py` 4,173 → 4,251
+lines; `tests/test_f55.py` 4,632 → 5,296); nothing under `factory/`. Built by the exact-string scripts of
+a private folder (a private build script, a private build script, a private build script, a private build script, a private build script), applied in
+the worktree from the tree's own objects, byte for byte, staged by name, with the write-tree equal to the trial tree's.
+
+**What changes.** Three parts, the tests' side only. (1) The caches behind the base readers take the repo and the base as
+their key and drop four process-wide globals (`_THROUGH`, `_BASE_MODULE_PATHS`, `_BASE_TREES`, `_BASE_READ_MAPS`):
+`_world_of(repo, base)`, `_through_of(repo, base)` and the four `_of(repo, base, …)` caches; every public name keeps its
+signature. (2) A cached body reads only its arguments — every helper it calls takes the repo and the base (`None` means
+the globals at call time, never a default bound at import); the world remembers the repo and base it was built for and
+reads them in the methods that touched the globals; `_file_read_through()` never caches a planted package layout.
+(3) **A world holds parsed data only and is never written after its constructor.** The clock rules' registry and the
+transitions rule's table leave the world: `_context_clock` and `_transition_world` are caches of the module that owns
+the rule, keyed on the world; `read_through` computes on each call and `base_definers` fills its table in place. A copy
+of the module built from other source is lent the package layout alone — a test's plant, which the module never
+computes — and builds its own world with its own code; the mechanical rule keeps LENT and NOT_LENT with a reason per
+name, read from the code, and checks every lending loop one by one. `_planted` loses its stub of `_file_read_through`,
+which the second part had made dead code. Three moves: the first tree (7f871014…) and the second (77a7d80e…) were read
+in full before the whole battery in the worktree read a survivor on the second.
+
+**Why.** A cache between a guard and a name a test plants answered from the first reading the process saw, so whether a
+killer died depended on xdist order. S2c-3 had keyed the shared world and three of the caches; its audit — a grep for
+`lru_cache` — could not see memo globals, tables keyed by a relative path, methods, or a cached body that read the
+globals behind its own key. The sweep that replaced it (a private record of the cache audit) reads all four: 26 cached bodies and world
+methods on the final tree, 26 OK, 0 not. And the slice's own mechanical rule opened the hole the whole battery found: a
+test that builds a copy of the support module lent it the module's cached world, a world is an instance of the module's
+own `_World`, and it kept the clock rules' registry once per world — so a copy whose carriers loop was planted read the
+table the real module's un-planted rules had filled first (CG1 survived with its one killer).
+
+**The tests** (`tests/test_f55.py`, eight): `test_the_base_caches_follow_what_a_test_plants` (a package of two commits
+the test builds itself; it asserts the real world's base before its first read and watches every git call of the test),
+`test_the_module_copy_lends_every_cache_by_name` (the mechanical rule), `test_the_renamed_homes_follow_the_repo_a_test_plants`,
+`test_the_read_through_map_follows_the_repo_and_not_the_base` (the pin), `test_the_keyed_caches_read_the_arguments_they_are_keyed_on`,
+and of the third move `test_a_copy_s_world_is_the_copy_s_own` (and its two rule caches are its own),
+`test_no_rule_fills_an_attribute_of_a_world` (an allow-list of the world's 13 fields with what parses each; no attribute
+bound after the constructor; no rule writing into a world's tables) and `test_the_clock_rules_say_when_they_credit_a_function_nobody_calls`
+(a report that had had no killer since S2c-2). Red-first: on the unchanged module the five killers fail at their lines,
+and the own-world test and the guard fail too; with the first part alone the fifth killer fails at "a base module's tree,
+keyed on a base that is not the global one".
+
+**The rows and the driver.** a private build script, sha256
+`5037793541c06b042091af486af42cb46cd4a954bbba35ce1dcba498306b189a`: 472 Mutant entries — 4 self-tests and 468 rows,
+38 of them this slice's. The rows plant each stale form — the world keyed on the repo only, built for the globals, or
+reading the globals; the read-through map, the base's module paths, a base module's tree and read map cached with no key
+(an unbounded cache on the wrapper's raw arguments); the base dropped from the key; the helpers reading the globals; a
+planted package layout cached; and, of the third move, a copy lent the module's world (two loops), the clock table and
+the transitions table kept on the world again, a field set on a built world after the clock has run, the rule that
+drops the uncalled carriers, the transitions cache with no key, and the shape the second tree had, whole. RR8 is
+re-listed to its three killers; RR9, RR10, RR13, CL9, SW3 and H12 are re-anchored. **SW2 is retired**: "line removed in
+S2c-4" — its line was dead code once the wrapper answered a planted layout uncached; read by running on both trees, the
+note cites the tree. Every row's killer comes from one map (a private record, 45 rows) through one lookup; a row in
+no entry stops the run with its id named. Selfcheck before the edit: a private build script `8431c66e…` unchanged by two
+passes. After: 60 lists, 326 of 468 rows, idempotent; 55 counted reasons, 0 stale; the anchor preflight finds 535 as
+declared and misses the self-test's one; the build chain reproduces the file byte for byte.
+
+**What was read on the final tree** (the trial clone's own venv; the report a private record; every lane's
+output under a private folder):
+- **The gate:** ruff clean; pyright 0 errors 0 warnings; the whole suite under `-n auto` — 5 failed, 1,942 passed,
+  2 skipped: the by-design five; the credential scans 20 passed.
+- **The un-planted eighteen files:** 5 failed, 330 passed — the by-design five; their lines identical before and after.
+- **The matrix:** 38 of 38 rows with their own killer red cold alone, warm, under xdist-2 and under xdist-4 (160 lanes;
+  every killer from the map); the seam guard's `test_ac_4` an incidental kill under four rows, through the real tree.
+- **The variants:** rows 2–5 as one- and two-slot caches on the wrappers' raw arguments — the killer red in 32 of 32.
+- **Discovery:** row 11 over the whole suite — 6 failed, 1,941 passed, 2 skipped; 39 lanes over the eighteen files,
+  0 broken, the row's own killer red in each; in 24 lanes nothing else died but the by-design five.
+- **The cause and the fix, by lanes:** CG1 alone with its killer — 1 passed on the second tree, 1 failed on the
+  committed tree; the kill returns when the copy is not lent the world. The whole of `tests/test_f55.py` under each of
+  the 53 rows that plant the clock rules: no row red alone and green in a file.
+- **The timing:** CG1's killer takes 26 s on the final tree (12 s on the second, where it passes); a copy now parses
+  the package itself.
+- **The whole battery in the worktree, the four T8 rows excluded** (2026-12-19 01:44:01 → 03:55:37, on the staged
+  tree; the driver's sha256 `50377935…` before and after): 464 judged — the driver's 472 entries less its 4 self-tests
+  and the 4 T8 rows; **460 RED and 4 SURVIVED, as the driver expected them; 0 off-expectation, 0 BROKEN**. The four
+  survivors are the four controls. This slice's 38 rows all RED; CG1 RED at its killer. The killer check: 459 rows RED
+  with every listed killer failing, and the one line S2c-3's check also held (`T2-f125-live-half`, an earlier work
+  order's row).
+- **The gate in the worktree on the staged tree:** ruff clean; pyright 0 errors 0 warnings; the whole
+  suite under `-n auto` — 6 failed, 1,941 passed, 2 skipped: the by-design five and the F-121 partial-clone
+  flake (`test_the_scan_in_a_partial_clone`), read by its four controls right after the gate — alone 10 of 10
+  passed; twelve copies at once failed 3 of 12 on the staged tree and 4 of 12 on the committed tree, every one
+  with the same words, a race in a partial clone that exists without this diff; the credential scans 20 passed.
+  The worktree gate's own message for that failure was truncated in its log; the clone gate on the identical tree
+  read the five only. From this commit on, every gate keeps the full pytest output in its log.
+**A residual for its owner, not this slice's:** that flake fails one gate in three or four under the full
+`-n auto` run — "factory.gates.GateError: cannot scan the commits for credentials: git grep exited 128: file but not
+in the object database" (`factory/sentinels.py:1265`) — a race that exists without this diff: alone 10 of 10
+passed; twelve copies at once failed 2 of 12 on the second move's staged tree and 3 of 12 on the committed tree
+(2026-12-18 09:28–09:33), and 3 of 12 and 4 of 12 the morning after (2026-12-19 04:45–04:51). The test or
+`factory.sentinels._in_base` needs the missing-object case handled as fetch-and-retry.
+
+**Ruled through the slice.** The go with the isolation rules (2026-12-17 19:04); the clone's venv as real copies; the
+re-aims of rows 4 and 5 and of rows 2 and 3, each after a matrix read the one-slot forms surviving; the blocking
+finding and its 18 rows (22:14); the killer map (a row with no killer mapped stops the run, 00:47); the second move —
+the dead stub removed, SW2 retired, rows 1 and 7 given a line of their own (01:25); the lent world (14:16–16:18): the
+world holds parsed data only, the copy builds its own, `lru_cache(maxsize=None)` keyed on the world by identity, a
+killer written where none existed, the guard strengthened to refuse any attribute bound after the constructor.
+
+**Open, and where it goes.** (1) Owed to S2d's first commit, a test-only commit with its own battery: the killer's
+`getattr(…, "_base", …)` fallback, with the row "the world forgets its base"; the guard's blindness to
+`setattr(world, …)`; a function nested inside a `_World` method; a comment on `base_definers`. (2) T8 on this tree:
+Monday 2026-12-21 08:00:30, before any push. (3) Item 6 of a private plan, a proposal: the egress
+tripwire's bare `result` allow entry pinned to the `transitions.result` shape. (4) The git spy in the killer reads the
+last argument of a git command as the revision — a stated limit.
+
+#### The guard commit — the base-caches killer reads a world's base directly; the world guard sees a write by call (2026-12-19)
+
+Commit: `f920b692531a3f8230b8c59fdc7d500e708dce7b` — "test: the base-caches killer reads a world's base directly; the world guard sees a
+write by call (F-55)", on `a658385b` (S2c-4), at 08:38 CET, on the reviewer's word after their read of its tree `e26976f2` (accepted 08:36):
+two files, +25 −4 — `tests/test_f55.py` (+22 −3) and `tests/_support/f55.py` (+3 −1); nothing under `factory/`. Author and committer the
+owner, no trailer. The commit's patch hashes to `b404a6473d3b5cb7` (`git diff a658385b f920b692 | shasum -a 256`). Nothing is pushed.
+
+**What changes.** (1) The killer of the base-caches rows read a world's base through a `getattr` whose fallback was the global
+`BASE_COMMIT`, in two places: a world that had lost its `_base` answered with the global, and both of its assertions passed. It reads
+`world._base` directly now; the row that plants the loss dies at that line. (2) The world guard saw a field of a world bound again only by
+assignment. It reads a write through `setattr`, `delattr`, `object.__setattr__` and `object.__delattr__` as well — one helper,
+`writes_by_call`, twelve lines with its definition and docstring, and one check. (3) The docstring of `base_definers` carries a note: an
+empty table is read again on each call — time only, never a wrong answer.
+
+**Why.** A review of S2c-4's battery listed four items, each owed a row and a killer. Three are this commit. The fourth was not a defect,
+and saying so was the first thing of its report: the guard already read a nested function's store of `self` — a method's own walk covers
+the nested body — and the row that plants one was red on the committed tree at the guard. That row stays in the driver as a pin of a
+behaviour that was already there.
+
+**The rows of this commit.** Three, in `tests/test_f55.py`: `S2C4G-1-the-world-forgets-its-base`; `S2C4G-2-a-rule-sets-a-field-by-setattr`;
+`S2C4G-3-a-nested-function-binds-a-field`, the pin. Red-first on S2c-4's tree (`d1581d86`): the first died nine lines PAST its
+assertions, on an `AttributeError` — the defect, the fallback letting both assertions pass; the second SURVIVED — the defect; the third
+died at the guard. On this commit's tree each dies at its own killer: `test_the_base_caches_follow_what_a_test_plants` for the first,
+`test_no_rule_fills_an_attribute_of_a_world` for the other two.
+
+**The readings on the tree** (a private folder, its report a private record of 08:45):
+- The battery in the worktree on the staged tree, the four T8 rows left out (a private record): 467 judged — RED 463, SURVIVED 4,
+  0 off-expectation, 0 broken; 05:19:09 to 07:24:08. Recounted from its 467 verdict lines. The four survivors are the four that survive
+  by design: T1-conftest-deleted-line-dead, T2-f125-deleted-line-dead, T3-deleted-line-counts-nothing,
+  CL3-a-test-call-site-hands-the-fanout-a-bare-function. The driver's four self-tests read as they must: P0-survivor SURVIVED; P0-syntax,
+  P0-missing and P0-anchor BROKEN.
+- Discovery for the three rows, each plant alone over eighteen files in a clone of the tree (a private record, the three a private record):
+  25 failed and 310 passed in 8:46; 6 failed and 329 passed in 9:14; 6 failed and 329 passed in 9:13 — and no failing test outside
+  `tests/test_f55.py` under any of the three. Read by id: under the second and the third row, its own killer and the by-design five; under
+  the first, six by-design (`test_ac_1` to `test_ac_6` on that run), its own killer and eighteen more — every other test that builds a
+  real world, which dies when the world has no `_base`.
+- The gate in the worktree on the staged tree (a private record, its junit): ruff clean; pyright 0 errors, 0 warnings, 0 informations;
+  5 failed, 1,942 passed, 2 skipped in 36:55 — 1,949 testcases by id, the five the by-design five (`test_ac_1`, `test_ac_2`, `test_ac_3`,
+  `test_ac_5`, `test_ac_6`), the two skips the live-session halves of `tests/test_f06.py`; the credential scans 20 passed in 2:39; the
+  staged tree the same after, 0 unstaged. 07:51:38 to 08:31:21. junit sha256 `936cb54d3e697e0e`.
+- The killer check (a private record): 462 rows red with every listed killer failing under the plant; one red with a listed killer that
+  did not — `T2-f125-live-half`, the old line S2c-4's battery had shown too.
+The reviewer read the tree and accepted it at 08:36; the commit followed at 08:38.
+
+**For the owner's eye.** Tests only; no file under `factory/` changes. The nested-function item was a wrong report of the builder's,
+corrected before anything was changed for it.
+
+**Open, and where it goes.** (1) A residual the reviewer named at 08:36, for the ledger and not a reopening of the guard: three more
+writes pass it — `del world._trees`, `world.__setattr__("_z", 1)` and `vars(world).update(_z=1)`. Read again on 2026-12-23: the helper
+still names four callees alone, so the residual stands. (2) pyright reads `factory` only: nothing type-checks the two test files; ruff
+and the lanes do. (3) The four T8 rows of this driver were not in this battery: they belong to T8's own window (Monday 2026-12-21,
+08:00:30), on the tree committed then; this section does not say they ran.
+
+#### Slice B — the accept round leaves the orchestrator for `factory/pipeline/acceptrecovery.py`, in five steps on one record (2026-12-20)
+
+Commit: `dc6e06a3fb82975f7bb1155e22bcdedc18784349` — "refactor: the accept round leaves the orchestrator and splits over five helpers on
+one record (F-55 S2d)", on `f920b692` (the guard commit), 2026-12-20 at 07:30 CET, on the reviewer's word of about 07:35, after their review
+of its tree `5edc7a56`: 42 files, +1902 −812 — six under `factory/`, 36 under `tests/`; three paths are new, `factory/pipeline/acceptrecovery.py`,
+`factory/pipeline/gitio.py` and `factory/pipeline/runsupport.py`. Author and committer the owner identity, no trailer. The commit's patch hashes
+to `8fbe1cde8138499f` (`git diff f920b692 dc6e06a3 | shasum -a 256`). Nothing is pushed.
+
+**What changes.** The accept round — its entry `recover_accept_round`, the round under the queue's idle lease, the verifier vote, the accept
+fan-out and their leaves — leaves `factory/orchestrator.py` for the new `factory/pipeline/acceptrecovery.py`. It was built in two compared
+steps, the move and then the split. In the split the round reads one record, `_AcceptRound`, through five helpers: the base of the accepted
+head (`_accept_fetch_base`), the gates (`_accept_gates`), the review (`_accept_review`), the release (`_accept_release`) and the failure
+helper (`_accept_fail`); the entry `_recover_accept_leased` keeps its signature. A failing gate or a refused review stores the round's report
+and leaves no clone behind; the release runs only once the clean clone is gone. The built-in layer runs are handed in by the caller:
+`factory/approve.py` imports the round from its new home and passes `BUILTIN_LAYER_RUNS`, which has no default. Two git helpers go to
+`gitio.py`, the sweep's trace sink to `runsupport.py` and the unrun-layer refusal to `gatelayers.py`; the orchestrator imports those names
+back and goes from 6,450 to 5,766 lines. Read again on the commit by AST: `factory/orchestrator.py` 6,450 → 5,766 lines (106 → 90 functions);
+`factory/pipeline/acceptrecovery.py` 834 lines, 20 functions, the longest 146 (`_accept_review`).
+
+**The tests follow.** A seam whose reader moved gets its twin on the new home; where a test puts the real object back partway, the twin has
+its restore. F-54's public-name check reads the five names where `eval` reads them; the egress tripwire allows the plumbing names the round
+needs; F-53's ceilings lose the entry that went with the move. The golden Stage is built inside a `MonkeyPatch` context and a check test
+reads every name back — before, its hand-made patch was never undone. The tests' registry of plants goes from 16 entries to 23: seven added,
+two homes changed with their killers kept, no killer changed (a private record). The commit message says too
+that the source readers' registry gains four entries; that number is not recounted here.
+
+**New tests, eleven in `tests/test_f55.py`.** `test_the_golden_stage_s_patch_is_undone_with_its_test` (the leak), and the split's ten, each
+driving the round through the owner's own entry point: `test_a_failing_l0_stops_the_accept_round_and_leaves_no_clone`,
+`test_a_failing_l1_keeps_what_l0_stamped_and_leaves_no_clone`, `test_a_gate_that_raises_ends_the_accept_round_and_leaves_no_clone`,
+`test_a_refused_review_stops_the_accept_round_and_pushes_nothing`, `test_the_accept_round_releases_only_after_the_clean_clone_is_gone`,
+`test_a_moved_head_stops_the_release_and_stores_the_rounds_report`, `test_the_review_reads_the_task_the_queue_holds_at_the_gates`,
+`test_a_quota_record_from_a_seat_s_repair_ends_the_round_with_no_re_run`, `test_a_quota_record_from_a_seat_s_re_run_stops_the_fan_out` and
+`test_a_repaired_verifier_vote_is_taken_on_the_accept_path`. The suite goes from 1,949 test ids to 1,960.
+
+**The readings, each on its tree** (a private folder; every run after the first before-run in the trial clone, on its own venv; the
+hold report of 04:12 is a private record; every number recounted from the records on 2026-12-23):
+- The move, tree `2a7c2fea5fd8b93b20374102a6e4cc376e3bfbc4`; accepted by the reviewer about 17:53 on 2026-12-19. The plain sides by test id
+  are the same: 1,950 ids, 5 failed, 1,943 passed, 2 skipped on each. The recorder's reach goes 225 → 229 entries, LOST 0, NEW 4 — two in
+  `test_f76.py::test_ac_1` and `test_ac_3` on the `run_secrets` twin, two under `test_f96.py::test_ac_4` on the clock
+  (a private record).
+- The split, compared tree `d5a5bfd2` — a tree of the trial clone and not of this history, so `git` cannot show it here; accepted by the
+  reviewer at 20:30. The plain sides: 1,950 ids in both, 0 differ, 7 only after — the split's first seven tests, all passed. The reach goes
+  229 → 247 entries; LOST 2, closed like with like (`test_f96.py::test_ac_4` run alone: 4 entries each side failing and 6 each passing;
+  LOST 0, NEW 0); NEW 20, the seven tests' seams (a private record).
+- The final tree `5edc7a56` differs from the compared tree under `tests/` only: +108 −3 in `tests/test_f55.py`, the three quota tests. The
+  reviewer wrote that down as tests only, so no recorder ran on it. Its clone gate (a private record, 2026-12-19 20:54:22 to 21:40:27):
+  ruff clean; pyright 0 errors, 0 warnings, 0 informations; the suite 1,960 testcases by id — 5 failed (the by-design five: `test_ac_1`,
+  `test_ac_2`, `test_ac_3`, `test_ac_5`, `test_ac_6`), 1,953 passed, 2 skipped (the live-session halves of `tests/test_f06.py`) in
+  43:16; against the compared tree's gate, 1,957 in both, 0 differ, 3 only after, all passed; the credential scans 20 passed in 2:41.
+- The battery on the final tree (a private record, 21:57:35 to 00:22:02; the driver a private build script, sha256
+  `2715350cebc88fe1`): 523 judged — 519 RED, 4 SURVIVED, each of the four expected to (T1-conftest-deleted-line-dead,
+  T2-f125-deleted-line-dead, T3-deleted-line-counts-nothing, CL3-a-test-call-site-hands-the-fanout-a-bare-function); 0 off-expectation, 0
+  broken; the driver's four self-tests as they must (P0-survivor SURVIVED; P0-syntax, P0-missing and P0-anchor BROKEN). Another session
+  pulled container images from about 00:12 to 00:38 while it ran; the free space never read under 23.6 GiB and the watch never fired.
+- The lanes on the final tree: the split's 23 rows — 28 listed killers, all 28 failing (`lanes-final-split`, 21:41 to 21:46); the 14 rows
+  re-anchored by the move — 31 listed killers, all 31 failing (`lanes-final-reanchored`, 21:57).
+- Discovery for the new rows (a private record): 24 rows — the split's 23, eighteen whole files under each, and the structural
+  row `SB1-acceptrecovery-private-is-quota-copy` under twenty; every listed killer failing in every row. Of the 269 other failing tests:
+  KILLER 30, BY-DESIGN 120, ARTEFACT 24 (the keyed-caches test, red on any staged move), OTHER 95 — each with a hand-written trace in
+  a private record; a private record is empty.
+- The reviewer's own attack before accepting: 23 plants of theirs in the accept round — 20 RED, 3 survive. Three plants in the accept
+  round's approval and contract checks survived the whole suite, on this tree and on the guard commit's; they were gaps that predate the
+  slice. S2d-1a, the next section, adds their killers: each of the three rows is RED there at its own test
+  (a private record).
+- The worktree's own gate on the commit (a private record, 2026-12-20 07:31:39 to 08:08:02): ruff clean; pyright 0 errors,
+  0 warnings, 0 informations; 1,960 testcases by id — 5 failed (the by-design five), 1,953 passed, 2 skipped in 34:03 — the same ids in
+  the same states as the clone gate on the final tree; the credential scans 20 passed in 2:12; the tree the same after.
+
+**For the owner's eye.** One call site changes besides the move: `factory/approve.py`'s accept path imports the round from its new home
+and must pass `builtin_runs`. Two rows of the battery hold that (`SB1-approve-imports-the-round-from-the-orchestrator`,
+`SB1-approve-hands-no-builtin-runs`), each RED at its two listed killers; a call without `builtin_runs` fails with a `TypeError`. The
+package gains three modules.
+
+**Open, and where it goes.** The reviewer's rulings of about 07:35 send each open item to a named place; none is fixed in this commit.
+(1) To S2d-1a, the next section, tests only: the three surviving plants of the reviewer's attack; the helper `_stamped` reading
+`would_refuse` straight off
+the report, so two rows die by a `KeyError` and not by an assertion; one row for each of the three reached twins in `tests/test_f76.py`
+(:282, :309, :1082), which had no row of their own. The two shim rows that die by a `TypeError` were ruled closed at about 08:25: their
+plants are valid calls and the error came from the tests. (2) With S2d-1a's driver: the 15 pairs of listed killers that no longer fail in
+four rows (LF1's twelve, whose use moved to the new home; Y12, G4, H16) and the older `T2-f125-live-half` — dropped from the lists, the
+rows and their traces kept. (3) After F-55, by the reviewer's ruling: the world guard's three passing writes; two races in
+`tests/test_f96.py` (`test_ac_4`'s clock between waves; `test_accept_window_is_one_total_window`); the frozen `gh` stub's unset-path
+defect; the hand-made `pytest.MonkeyPatch()` at `tests/test_f55.py:1112` of that tree, not undone in a `finally`; sixteen tests that start
+the real `gh` binary, and the weak pin at `tests/test_f45.py:421`. (4) For S4: the keyed-caches test, red on any staged move; the clock's
+fourth shape with the reach check. (5) Not verified at the commit: no recorder run on the final tree itself; no CI run and no Linux run,
+nothing being pushed; the suite not run under Python 3.11 — only a syntax check of the final tree's 215 `.py` files under 3.11.13, read
+the morning of the commit and kept in no file of its own; the four T8 rows not in this battery.
+
+#### S2d-1a — guards for the checks a review of slice B found untested, before the sweep moves (2026-12-20)
+
+Commit: `9cd87594f71f8c7c8a5e04fe2e268c2e49d9b822` — "test: guards for the checks a review of slice B found untested, before
+the sweep moves (F-55)", on `dc6e06a3`, 2026-12-20 at 15:50 CET, on the reviewer's go of 15:45 ("S2d-1a ACCEPTED: commit
+exactly T1d once your two f76 rows read SURVIVED"); tree `f871817e8e9dc99f3533e150dfcad1c0c73a217f`; one file,
+`tests/test_f55.py`, 5,753 → 6,074 lines (+326 −5); nothing under `factory/`. Author and committer the owner, no trailer
+(`scripts/check_commit_attribution.py dc6e06a3..HEAD`: 1 checked, 0 violations; the whole unpushed range: 37, 0). Built by
+two exact-string scripts of a private folder (a private build script, then a private build script) on the trial clone as
+the scratch commit C1d `804e584e…`, applied in the worktree from the tree's own objects, staged by name, the write-tree
+equal to the trial tree's.
+
+**What changes.** Tests only. (1) Three tests for checks a review of slice B planted faults into and nothing caught, each
+through the owner's own entry point: the accept round on a contract the owner never approved (it refuses, names the missing
+approval, records no waiver, makes no clone, starts no session, pushes and marks nothing); on a profile changed after its
+approval (the same); and a failed round's stored report naming the tree it judged. (2) Three tests for the parks that store
+a report for the owner — L0's escalation, an arbiter that could not settle the review, an arbiter that ruled the contract at
+fault — each for the tree its report names. (3) The sweep's trace sink: the stack's token (not shaped like a credential) in
+an escapee's event is absent from the written trace, and the event's other text is present. (4) `_stamped` asserts first
+that a stored report holds the would-refuse records; five tests assert first that the round stored a report.
+
+**Why.** The reviewer's 23 plants in slice B's accept round left three standing on the whole suite, on two trees. And six
+rows of the battery died by an exception of the test — a KeyError in `_stamped`, a TypeError on a report that was None —
+not at an assertion. On every fixture the suite had, the work clone's HEAD is the head a round judged, so a report reading
+`"HEAD"` names the same tree: the two arbiter tests stand a commit in the work clone before the park, to tell the judged
+head from the clone's HEAD apart (a real arbiter is a guard seat — `GUARD_SEATS` — and cannot write there).
+
+**The tests** (`tests/test_f55.py`, seven): `test_the_accept_round_refuses_a_contract_without_owner_approval`,
+`test_the_accept_round_refuses_a_profile_changed_after_its_approval`,
+`test_a_failed_accept_round_s_report_names_the_tree_it_judged`,
+`test_an_l0_escalation_s_report_names_the_tree_it_judged`,
+`test_an_arbiter_error_park_s_report_names_the_tree_it_judged`,
+`test_an_arbiter_contract_park_s_report_names_the_tree_it_judged`, and
+`test_r5_sweep_sink_scrubs_the_stack_s_token_from_an_escapee_event`. The stand-in `_accept_round` gains a hook,
+`before_entry(queue, env)`, and puts the fixture, the queue and the gh seams into its note. The seven ids are the only ones
+the suite gains (the AC-6 ids guard is green on the tree).
+
+**The rows and the driver.** a private build script, sha256 `5acc584537a7641e4e33b7c797fd5c29be836a6b62b7e08e9ccfdafb3013f03b`:
+552 entries — 4 self-tests and 548 rows, 21 of them this step's (a private build script): G1–G3; a
+plant on each of the six `has_contract` / `require_profile_approval` / `judged_tree=` sites in a function S2d-1..3 moves
+(eight rows: the two arbiter parks carry a "HEAD" row and a base's-tree row each; L0's escalation the base's-tree row —
+its "HEAD" plant is equivalent there by construction); the two LF1 rows (the reachability check off; replaced by a
+presence check); the two shim rows that store the report themselves; the three `run_secrets` twins of tests/test_f76.py
+and the two on `_sweep_trace_sink`. B3: fifteen stale listed killers dropped from five rows with their traces. The
+driver refuses at load any row that names no killer, whatever its verdict (a private build script; proved
+on planted empty rows by a private build script): two expected survivors entered with an empty list had run the whole
+suite serially and timed out in the first battery.
+
+**The readings on the tree.** The clone gate: ruff clean, pyright 0/0, 5 failed / 1960 passed / 2 skipped — the by-design
+five by id, their violation lines identical to the previous slice's. All 21 rows as declared in real clones at the tree's
+commit: 19 RED at their listed killers, each by the test's own assertion; the two twins passing their three ids. The whole
+battery, the four T8 rows excluded: 544 judged — 538 RED as expected (a private build script: every listed killer failing),
+4 SURVIVED as expected, and the two twins SURVIVED under the fixed driver in their own run. The reviewer read the same in
+a clone of their own.
+
+**Open, and where it goes.** (1) Discovery for the 21 new rows over their test files, and the two twins over the whole
+suite: owed, not run — the lanes were refused by the 20 GiB floor (a private build script); before
+the S2d-1 driver is built. (2) T8: Monday 2026-12-21 08:00:30 on the committed tree, before any push. (3) S2d-1: the
+before-run in the worktree on this tree, then the cut on the reviewer's go; the static half of its seam table is
+a private record. Report: a private record.
+
+#### S2d-1 — the stale-PR sweep and base re-validation leave the orchestrator for `pipeline/sweep.py`, to run over seven helpers on one record (2026-12-20–21)
+
+Commits: `feab59da1885e9c79d3dbdafac726cd304895ced` — "refactor: the stale-PR sweep and base re-validation leave the orchestrator for
+pipeline/sweep.py (F-55 S2d-1)", on `9cd87594f71f` (S2d-1a's guards), at 14:22:41 CET on 2026-12-21: 34 files, +1627 −1325, tree
+`82e8068ca705`; then `de2266be65625fe741141bd10ec8473c10906bf9` — "refactor: the sweep runs over seven helpers on one record (F-55 S2d-1)",
+at 14:23:06: one file, `factory/pipeline/sweep.py`, +344 −218, tree `652fb42a3de14`; then `67189440f3f3ea73d42392bdba74390c8f9bffb0` —
+"test: the window-stops killer gains a fourth round: a fix round with an off-peak clock must publish (F-55)", at 14:23:31: one file,
++8 −4, tree `3e9d0692cd03`. Author and committer the owner. The three patches' hashes in the plain form, `git diff <parent> <commit>
+| shasum -a 256`: `170d5297987868a4`, `ca3f64c43920fe35`, `d4901d9a789eb29f`. Nothing is pushed.
+
+**What changes.** (1) AC-5: the stale-PR sweep leaves `factory/orchestrator.py` for the new `factory/pipeline/sweep.py` —
+`_sweep_stale_prs` and what it reads: the recovery edges, the close pass, the ready-or-fix-round decision and the fix round, the
+re-validation of a PR merged onto a new default head (`revalidate_pr_base`, `revalidate_stale_pr`) and the sweep's one escalation, with
+the records `Revalidation` and `CIFixSeed` and two constants. The orchestrator keeps the entry that calls the sweep under the queue's
+idle lease, imports `_sweep_stale_prs` and `_close_merged_tasks` back, and goes from 5,766 to 4,514 lines. (2) Four helpers go to the
+modules below the sweep: `_fetch_sha` and `_ls_remote_heads` to `factory/pipeline/gitio.py`; `_ci_finding_lines`, `_ci_bad_names`,
+`_forget_wip` and `_slice_id_of`, with the one constant `_ci_bad_names` reads, to `factory/pipeline/runsupport.py`. `CIFixSeed` is read
+in annotations only, so that import stands behind `TYPE_CHECKING`, as `sweep.CIFixSeed`. (3) R3a: nothing in the moved code names the
+orchestrator — the registry of built-in gate layers arrives as the required keyword-only `builtin_runs` and the result class as
+`result_class`, and both travel the one chain to `_sweep_escalation`. `factory/approve.py` imports `revalidate_stale_pr` from its new
+home and reads the remote through gitio. (4) The split: `_sweep_stale_prs` keeps its signature and its head and runs on one record,
+`_Sweep`; its two loops become `_sweep_recovery` and `_sweep_pr_dispatch`, the second ending in the call of `_sweep_pr_clone`, where the
+clone's `create_run`, `try` and `finally` stay together; a loop-body helper returns `None` to go on to the next PR and a result to
+return up, so every return line keeps its text; the two helpers nested in the sweep become module functions with a two-line local shim
+beside the lines that call them; `revalidate_pr_base` splits into `_revalidate_merge` and `_revalidate_flaked`, both taking their options
+by keyword only. No function is longer than 150 lines; `sweep.py` goes from 1,221 to 1,347 lines. (5) The third commit: a guard of
+S2c-3 had a hole that depended on the hour — a final stop planted on the wall clock survived a battery run on a Monday morning and read
+red on a Friday night. The test gains a fourth round: a fix round whose run's clock stays outside the window through its final review
+must publish, with no window-stop note.
+
+**Why.** AC-5: the orchestrator under its ceiling, no function of the split over 150 lines. The measuring dry run of 2026-12-19 put the
+sweep at twelve functions and 1,035 lines and named three long functions that had no seam inside the stop rule — wide, not long: every
+stage reads ten to twenty of the same locals. The split is that report's option (a): one record for the function family, each helper
+reading the shared state off it at call time. With the sweep gone the landing is 4,514 lines.
+
+**The twins.** When the sweep left the orchestrator, every test seam on a name the sweep now reads gained its twin on the new home,
+beside the line it keeps — decided by the seam guard until its list was empty: pass 1, 67 dead lines at 764 seams and 32 twins; pass 2,
+five dead and one twin; passes 3 to 7, none. The tree holds 70 twins: 69 on sweep in 23 files, one on runsupport. Every twin was then
+dropped alone and its test function run: of 70, caught 64, each named first in the twin's own file; the six missed are three pairs, a
+name patched twice in one function, and every pair is named when dropped together. Two of the six are watched alone; four pass alone —
+`tests/test_f75.py:407` and `:493` (`run_secrets`), `tests/test_f76.py:1232` and `:1240` (`run_l0`): read, not run, in their scenarios.
+They stay as they are (the reviewer, 2026-12-21 00:00): the tests that would kill them do not exist, and writing them widens F-55.
+
+**The rows of this slice.** 86: the moves 24, the followed seams 10, the split and its helpers 30, R3a 6, `revalidate_pr_base`'s
+split 7, the guards 9. Read as their lanes read them: 72 red on killers a lane read failing — 247 test ids; 13 declared survivors; one
+killed by the lint gate, not by pytest (`S1m-orchestrator-import-loses-_slice_id_of`: ruff `F821` and pyright
+`reportUndefinedVariable`, both exit 1). A design a lane read passing is no killer: 47 ids in 38 rows. Nine of the survivors are
+pre-existing test gaps — the same plant at its base shape, on the tree before the split, survives there too, so the split lost no
+killer; three are guard scaffolding, declared for S4's retirement review. One row's three killers were first printed cut — a
+parametrized id cut at its first space — and the battery read that row broken on them; read again with whole ids, red, 18 failing.
+
+**The readings on the trees.** Both steps were gated in a clone first. The move, tree `82e8068c`, 21:46 to 22:21 on 2026-12-20:
+ruff clean; pyright 0/0; 5 failed / 1960 passed / 2 skipped in 31:50; the scans 20 passed. The split, tree `652fb42a`, 23:02 to 23:53:
+ruff clean; pyright 0/0; 5 failed / 1960 passed / 2 skipped in 47:01; the scans 20 passed — the same five by id on both trees and all
+1,967 ids with the same outcome. The five are the by-design five of that stage (`test_ac_1`, `test_ac_2`, `test_ac_3`, `test_ac_5`,
+`test_ac_6`); the two skips are the live-session pair. The worktree gate on the committed tree `67189440`, 14:24:55 to 14:52:26 on
+2026-12-21: ruff clean; pyright 0/0; 5 failed / 1960 passed / 2 skipped in 25:06; the scans 20 passed in 2:18; 1,967 tests recounted
+by id; the staged tree `3e9d0692` before and after.
+
+**The after-runs with the reach recorder.** The before-run on `9cd87594` measured the reach into the sweep on the unmoved tree: 327
+entries in 85 tests; 53 of them have a reader that moves, in 24 tests through eight names; they map to 40 patch sites, 36 of which
+keep their line and gain a twin and four of which move whole (those three from the report, not
+recounted). Its one difference from the plain gate was `tests/test_f45.py::test_ac_3`
+— slice B's named exception, which the backstop's `GIT_ALLOW_PROTOCOL=file` refuses before its push can time out. Comparison 1, the
+before against the tree after the move: every test id reads the same state; the recorder reads one entry lost —
+`tests/test_f76.py::test_ac_2`'s `_ls_remote_heads`, the before-run's own artifact (the test's restore line wraps the real function,
+and the sweep's uses come after it) — accepted as that by the reviewer (01:02: "Any LOST there that you judge an artifact comes to me
+as a stop … Do not judge it yourself"). Comparison 2, the move against the split through the seven-line map: nothing lost, nothing
+new, 369 entries in 326 distinct shapes over 85 tests on both sides (the split's files hold 370 in 327 before the map; two
+collapse into one through it); five map entries map nothing, since no after-entry is read in those helpers — a finding, not a loss.
+
+**The battery.** 632 rows on the split's tree, three hours and twenty-two minutes: 613 red and 19 survivors declared; read 611 red,
+20 survived, one broken — two off expectation. `NW2-the-final-stop-reads-the-wall-clock-of-the-module` survived: the hole that
+depended on the hour, closed by the third commit. `S1m-body-dropped-_no_deploy_target` broke on the three cut ids: the erratum, and
+red with whole ids.
+
+**For the owner's eye.** The orchestrator is 1,252 lines shorter and the sweep is one module with no function over 147 lines. Seventy
+test seams carry a twin on the sweep's home; they are what keeps a test's fake reaching the code that moved.
+
+**Open, and where it goes.** (1) The four twins nothing watches alone: a residual of this slice. (2) Nine pre-existing test gaps in
+the sweep's own paths, the first of them the clone's `finally` cleanup — a leaked scratch clone is a real resource issue; a follow-up
+outside F-55. (3) Three guard rows, declared for S4's retirement review. (4) S2d-2 follows: the publish's move.
+
+#### Tooling notes, for S4's report (2026-12-13)
+
+- **The discovery drivers restored a multi-edit row partly planted.** a private build script, a private build script and
+  a private build script re-recorded a file's original at every edit, so a row with several edits in one file was
+  restored with all but its last edit still in the file, and their `restored:` line compared the file with that
+  same wrong copy. Found on 2026-12-13 by a parallel discovery driver with the same line: three rows were
+  measured on a contaminated guard and one died on a stale anchor. All four record once per file now (the three
+  older ones keep a `.before-restore-fix` copy); the parallel one also compares its clone with the saved guard
+  after every row. **The battery driver was never affected** — it records once per file and asserts the restore.
+  **Trace of the older evidence:** nine rows of earlier families have several edits in one file (A4 ×3, A5 ×4,
+  G25, Y18). None of them has a discovery record in the sixteen logs, and no logged run puts a row after one of
+  them; the hunt was given a made-up case to flag, and did. A multi-edit row's own killers stand in any case:
+  all its edits are applied before the tests run. So no earlier discovery evidence was taken on a contaminated
+  file.
+- **Rows are named exactly, never by a prefix.** The driver's ids share their first letters across families; a
+  prefix (`F H`) once ran eight rows of other families. a private build script takes exact ids, or every row
+  of one block file, and refuses a prefix before any clone is made.
+- **A background task's exit code is its last command's.** A failed discovery reported exit 0 because a `tail`
+  followed it. A run is read from its own `exit=` line and its summary.
+- **The parallel discovery driver's lanes shared one environment.** Each lane wrote its own clone's `PYTHONPATH`
+  into one dictionary just before starting a child, so a child could be started with another lane's path and load
+  another clone's code. Found on 2026-12-13 in S2c-2's first discovery: the repo's own conftest guard refused a
+  child that had loaded another clone's conftest ("factory imported from …, not the repo under test"), its lane
+  died, and the ten rows behind it never ran. Every earlier discovery ran on the same driver. What a contaminated
+  child could produce there: a refusal with no summary — the one such row seen (F10's "0 failing, 0 s") was most
+  likely this; a killer list copied from another lane's plant; or a false survivor. Each of those is caught
+  downstream: a refusal is now raised, every listed killer is re-run under its own plant by the battery (the
+  worktree, one row at a time), and every survivor was re-run by hand before a pin was written. The driver now
+  gives each lane its own environment, and every child's log records where it imported the package from — refused
+  if anywhere but its own clone.
+- **A by-hand probe gave its child a PATH without Node**, and the one candidate that runs a real round was red
+  under every plant — including plants it could not touch. The tell: the same test under every row. A child gets
+  the gate's environment, and a red under a plant that cannot reach it is a probe fault until shown otherwise.
+- **A run that printed no summary is not a clean sheet.** One discovery row's pytest never started (0 s, load
+  near 200) and was recorded as "0 failing" — indistinguishable from a survivor's. a private build script
+  now refuses any run with no pytest summary or an abnormal exit, quoting pytest's tail. Every per-row log is read
+  for its summary and its time before a survivor is believed.
+- **Register before you scan.** A loop that builds its own registry while it scans in sorted order is blind to
+  whatever sorts first. Give the planted tests a case whose names sort adversely, and a test that runs the rule
+  with the order reversed and shuffled.
+- **Steps that can fail run one at a time.** Commands chained behind a failing step ran on in the wrong directory
+  and wrote a stale driver where the real one had been (caught by verifying the installed driver against the
+  logs; nothing was installed).
+- **Planted text is built without backslashes** (`chr(10)`, raw strings), never through a heredoc: two probes and
+  two scripts this day were wrong by one escape, and one of them produced a false alarm against a committed test.
+- **A filler that writes nothing must not report success.** a private build script did, twice (a row's id parsed
+  without its first letter; then a slice taken before an earlier row lengthened the text). It now asserts the
+  block's row count, fills from the last row back, and refuses when a row was neither filled nor refused.
+- **The guard's cost is part of the guard.** The clock rules computed their world at every seam and took the
+  seam test from 31 s to 398 s; computed once per world, 34 s. A plant that runs many times longer than its
+  neighbours is a cost finding, not a plant finding.
+
+- **The gate launchers carry S3-2's header in their five-argument branch (S3-6, 2026-12-24; the reviewer, 19:45: a tool-text note for S4, not a repository change).** a private build script, written from the stage before's launcher, takes five arguments only for a cut that ADDS a file. That branch's console header is S3-2's text — "expected: exactly the by-design ONE red (test_ac_3)" — while the gate's expectation comes from `GATE_EXPECT`, which from S3-6 on says no red. S3-6 adds no file and never takes that branch; every launcher since S3-3 has carried the same lines. Left as it stands. For S4's tool-text sweep: a launcher that can take its five-argument branch on a tree whose expectation is not S3-2's must name the expectation of the tree it is written for, or refuse the branch.
+
+#### S3-1 — `now_iso` moves to runs.py and the JSON writer takes its public name; AC-6's twenty imports (2026-12-23)
+
+Commit: `d2efa24dc3e321952bbd7c56f466d71920120e55` — "refactor: now_iso moves to runs.py and the JSON writer takes its public name
+(F-55 S3-1)", on `2c34ce94401d` (the merge of main through item 9b, fast-forwarded into the worktree on 2026-12-23 at 14:42), at
+18:07 CET, on the reviewer's word after the gate below; tree `aadc28a18ba4`; 32 files, +139 −77 — 13 under `factory/`, 19 under
+`tests/`. Author and committer the owner, no trailer (`scripts/check_commit_attribution.py 2c34ce94..HEAD`: 1 checked, 0
+violations; the whole range `main..HEAD`: 56, 0). The commit's patch is the patch the gate read: `git diff HEAD~1 HEAD` and the
+dry clone's diff against the same parent both hash to `c03c3ef3228fca4c`. Nothing is pushed.
+
+**What changes.** (1) AC-1: `now_iso` leaves `factory/state.py` for `factory/runs.py`, a leaf; `state.py` and the ten modules
+that stamp with it (`pipeline/accounting`, `pipeline/sweep`, `trace`, `approve`, `importer`, `approvals`, `contractreview`,
+`session`, `orchestrator`, `vent`) import it from there, nine in a statement they already had. (2) AC-1, the reviewer's Q1:
+`_atomic_write_json` takes its public name `atomic_write_json` where it stands; `importer.py`, `gateway.py` and `session.py`, their
+uses and two docstrings follow; no alias stays — the private name is bound nowhere under `factory/` or `tests/`. (3) AC-6: the
+twenty imports the guard named — a name bound from a module that does not define it — are re-pointed to the module that defines
+it: `PullRequest` from `factory.publish` (four `_support` modules, six test files), `GateError` and two helpers from
+`factory.gates`, `contract_test_refs` from `factory.gates`, `ProviderError` from `factory.provider`, `GIT_HARDENING` and `RunError`
+from `factory.runs`, `scrub_literal` from `factory.sentinels`. No behaviour changes.
+
+**Why.** AC-1's guard named two problems — `now_iso` defined in `state.py`, so every stamper imported the queue for a timestamp
+(CODE-REVIEW-2026-11-05's finding), and `importer.py`'s private import of the writer. AC-6's guard named twenty imports left
+behind when their code moved, in S2's moves and in main's.
+
+**The pins** (`tests/test_f55.py`, three, in the form that reads the same before and after the cut): `now_iso` is one function
+object through `state.py` and the ten modules, and its stamp is the queue's; the JSON writer is one function object through
+`state.py`, `importer.py`, `gateway.py` and `session.py`, the private name bound nowhere (`vars()`); the writer's behaviour — the
+document whole with one newline and its non-ASCII written literally, no temp file left, a destination that cannot be replaced
+refusing with `OSError` and leaving nothing behind. The AC-6 ids guard passes with the three new ids; `ADDED_TEST_IDS` is not
+widened.
+
+**The rows of this commit.** Five, each mutant planted and read red, single file, on the pin named for it: the dotted-string seam
+of `tests/test_f49.py` left at the private name — killed by the seam guard, the references guard AND the test itself; a second
+`now_iso` defined in `state.py`; the private writer bound again beside the public one; the writer leaving its temp file behind;
+the writer swallowing an unreplaceable destination. The forty changed lines under `factory/` have a row each in the draft; their
+killers are typed by S3's battery lane, not by hand.
+
+**The readings on the tree.** The cut was built first in a dry clone (`sfa-s31`, a venv of its own, four proofs): the four
+registry guards read 0; ruff clean; pyright 0/0; the length sweep — four functions change and only four (`state.py:now_iso` gone,
+`runs.py:now_iso` new, the writer under its two names), 21 pinned functions unchanged. Its gate, the cut without the pins:
+2,037 tests, the by-design two red (`test_ac_2`, `test_ac_3`), and the known F-121 partial-clone residual fired under a one-minute
+load of 120–134 — its path untouched, its frames the known three, then ten alone-reads at a load under 25, 10 of 10 passed.
+The worktree took the same tree (the equality proof: the whole patch, every file's bytes and nothing new on either side, equal).
+Its gate, on the committed tree with the pins and on the worktree's own venv: ruff clean; pyright 0/0; 2 failed / 2,036 passed /
+2 skipped in 27:32 — `test_ac_2` and `test_ac_3` by id, and only those; `test_ac_1`, `test_ac_4`, `test_ac_5`, `test_ac_6`,
+`test_ac_6_every_reference_follows_the_code` and the three pins green; the credential scans 20 passed; the tree's fingerprint the
+same before and after; junit sha256 `84bfb8245b203787`. The residual did not fire there. The reviewer read the diff and the junit
+themselves and accepted the gate and the commit (18:08).
+
+**For the owner's eye.** One function-local import in `tests/test_f125.py` is split in two — one line more in a test function
+that is not pinned. One dotted-string seam in `tests/test_f49.py` follows the rename. `factory.state.now_iso` is now an imported
+name in `state.py`, as it is in every module that stamps. The lines that place a moved name at its old home are dated history
+(six entries of this ledger and CODE-REVIEW-2026-11-05.md:180) — S4's sweep.
+
+**Open, and where it goes.** (1) F-A1 (AC-2's cut) is re-anchored on this commit next, with its own gate. (2) `test_ac_2` and
+`test_ac_3` stay red by design until F-A1 and AC-3's groups. (3) The forty rows' killers: S3's battery lane. (4) The sandbox
+denies reads under `$HOME` by design, so a checkout there with an editable install cannot import the package inside a sandboxed
+process; sessions need their interpreter and the SDK, not the package, and the suite passes — one line for the README's setup
+section is a follow-up for S4.
+
+#### F-A1 — the profile's loader moves to `factory/profile.py`; AC-2's cut (2026-12-23)
+
+Commit: `f59021da31514dfe62be382adff0612c2b0536b2` — "refactor: the profile's loader moves to profile.py and its checks take public
+names (F-55 F-A1)", on `d2efa24dc3e3` (S3-1), at 19:10 CET, on the reviewer's word after the gate below: 58 tracked files, +377 −433, and one
+new file, `factory/profile.py` (347 lines) — 59 files, +724 −433 in all; tree `4ccddd49f076`. Author and committer the owner, no trailer
+(`scripts/check_commit_attribution.py d2efa24d..HEAD`: 1 checked, 0 violations; the whole range `main..HEAD`: 57, 0). The commit is what
+the gate read: the cached patch of the 58 tracked files hashes to `837480f645083b24` — `git diff d2efa24d f59021da -- .
+':(exclude)factory/profile.py' | shasum -a 256` today — the worktree's patch against its head before the gate; by the plain form, `git diff
+d2efa24d f59021da | shasum -a 256`, the whole patch is `8b7c4227fb719c7f`; and the new file's sha256 begins `708badb9f463eb84` (blob
+`9f2cf8fa546b`). Nothing is pushed.
+
+**What changes.** (1) AC-2: the chain that loads a project profile leaves `factory/contract.py` for the new `factory/profile.py` —
+`load_profile`, `_check_profile_semantics`, `_check_profile_toolkit`, and `_profile_semantic_violations` under its public name
+`profile_semantic_violations`. `contract.py` no longer imports `factory.toolkit`: the cycle is broken. (2) Three more helpers take
+their public names where they stand in `contract.py`: `control_string_violations`, `provider_semantic_violations`,
+`allowlist_host_violations`. The functions that call them follow. (3) Sixty import statements are re-pointed — fifty-eight of
+`load_profile`, two of `profile_semantic_violations` — recounted by `ast` on the tree. In `approve.py` the module imports
+`load_profile` from `factory.profile`, and the two function-local imports of `_recover_revalidate_task` and
+`_vouch_revalidate_head` keep `contract_hash` alone (the reviewer's form (a), 09:24). (4) Four surfaces follow the move: the epoch
+fingerprint reads `contract.py` and `profile.py` through `_rule_module_paths`, its name pattern gains `provider_` and `allowlist_`,
+and a name bound in both modules raises `EpochError`; `paths.protected` gains `factory/profile.py`, which joins
+`MORE_JUDGE_MODULES`; the registry pin follows the moved function through `PIN_BASE_KEYS`; `ADDED_TEST_IDS` allows one new id by
+name. The wheel smoke in CI reads `profile_mod.load_profile`; VALIDATOR-SPEC names both modules and the two new prefixes.
+
+**Why.** AC-2's guard named the import cycle: `factory/contract.py` imported `factory.toolkit`, and the profile's loader sat in
+`contract.py` needing it. One edge of that cycle could go.
+
+**Three declared differences from a pure move**, named in the commit's body. (1) `schema_path` given as a string — outside the
+annotation `Path | None`, and passed by no caller in the repository: the base's loader called the private `_validate` and raised
+`AttributeError`; the loader now calls `validate_against_schema`, its public twin, which takes `Path(schema_path)`, and the profile
+loads (accepted as declared, 08:12). (2) `.factory/project.yaml`: `paths.protected` gains `factory/profile.py`; nothing is removed —
+protection is only added. (3) The register's fifteenth entry: epoch 5, `tightens` false, surfaces `[profile]`, migration none.
+
+**The tests** (`tests/test_f55.py`, five; `ADDED_TEST_IDS` is not widened for them): the fingerprint refuses a rule surface bound in
+two modules — the hold's test plants through `_rule_module_paths`, the seam that replaced the `__file__` seam both readers refused
+in the third form; a pin the base holds under another key is read through its mapping; the one test id allowed by name is one id
+and is collected; the fingerprint reads its rule modules from their own home; the fingerprint resolves its modules through a link.
+
+**The rows of this cut, planted and read on the re-anchored tree** (`sfa-fa1b`, fingerprint `32f7443082b9ed36`; each planted,
+read red on its killer alone, restored). Eight: the fingerprint drops the profile module and loses the renamed prefixes (both
+`tests/test_f66.py::test_ac_1`); the two-module hold removed (`test_the_fingerprint_refuses_a_rule_surface_bound_in_two_modules`);
+the profile module left out of `paths.protected`
+(`test_every_judge_module_is_protected[factory/profile.py]`); `doctor.py` loses `profile_semantic_violations`
+(`tests/test_f66.py::test_ac_2`); `contract.py` loses `control_string_violations` (`tests/test_f02.py::test_ac_1`); `profile.py`
+loses `provider_semantic_violations`, and loses `allowlist_host_violations` (`test_profile_still_validates`). Five of the path's
+own function, killed by a file each: the hold removed; `_RULE_MODULES` losing the profile module; the paths read from the
+package's parent; from the cwd; unresolved through a link. One the gate kills: `approve.py`'s module-level `load_profile` import
+removed — ruff `F821` three times and pyright `reportUndefinedVariable` three times; restored, both clean.
+
+**The readings on the tree.** The fifth form is the cut of record (accepted 15:51) after a third form stopped at its gate: the
+hold's test set `__file__` through `monkeypatch`, which both seam readers refuse, and the re-point moved a line-keyed entry. The
+fourth form took the `_rule_module_paths` seam and moved the entry, 1277 to 1278; the fifth added the two killers of the path's
+body. The fifth form's gate on `2c34ce94`: 3 failed / 2,038 passed / 2 skipped in 36:43 — the by-design three there (`test_ac_1`,
+`test_ac_3`, `test_ac_6`), `test_ac_2` and `test_ac_5` green; junit sha256 `87badd49e95e4f8c`. Re-anchored on S3-1's commit in a dry
+clone with a venv of its own (four proofs), it is the same cut: 58 files, the same numstat, the same 377 lines added and 433
+removed, the same new module — two anchors moved, the form-(a) hold's two lines in `approve.py` and the tail of
+`tests/test_f55.py`. The sweep of line-keyed entries under `tests/`: 56 entries in 38 places — CORPUS 23, COUNT 29, LIVE 2, TEXT 2;
+the two LIVE follow their line, none does not. The fifth form's gate: ruff clean; pyright 0/0; the scans 20 passed; the tree
+unchanged under it. The worktree took the same tree (the equality proof: the whole patch's sha on both sides, every changed file's
+bytes, the new file's bytes, the plants' fingerprint). Twenty guard tests in the worktree: 20 passed in 1:30. Its gate in the
+worktree, on the worktree's own venv, in the gate's second form (the new file's sha256 read before the gate and after the suite — a
+form proven on nine known cases before its lane ran): ruff clean; pyright 0/0; 1 failed / 2,043 passed / 2 skipped in 30:07 —
+`test_ac_3` by id, and only that; its 48 lines name no wall, no timeout and nothing of the cut; `test_ac_1`, `test_ac_2`, `test_ac_4`,
+`test_ac_5`, `test_ac_6`, `test_ac_6_every_reference_follows_the_code`, S3-1's three pins and the cut's five tests green; the two
+skips are the live-session pair; the credential scans 20 passed in 2:11; the tree's fingerprint and the new file's sha256 the same
+before and after; junit sha256 `f70c04b739abbcfc`, 2,046 tests recounted by id. The residual did not fire. The load was over 25 in 19 of
+the run's 32 minutes, at most 68.64 one-minute and 49.32 five-minute — the gate's own suite. The reviewer read the worktree's diff —
+every changed line of `project.yaml`, `ci.yml`, VALIDATOR-SPEC.md, `epochs.py` and `epochs.json` — and gave the word for the gate
+(18:26); they read the junit themselves and accepted the gate and the commit (19:11).
+
+**For the owner's eye.** The register's fingerprint stands on its last entry, now the fifteenth. Recounted from the base's file
+and the tree's: 35 functions before and after, the two schemas' hashes the same; 27 keys keep their hash; six read a new one —
+`_check_allowlist_hosts`, `_check_control_strings`, `_check_provider_semantics` and `_check_profile_semantics` (the bodies that
+call the renamed helpers), `_check_profile_toolkit` (its docstring states the deferred import's new reason: 49 lines to 51) and
+`load_profile` (its schema call is the public one); two keys stand under their public names, `provider_semantic_violations` and
+`allowlist_host_violations`, their hashes new with their `def` lines. `tests/test_f96.py` has three statements re-pointed. One
+line-keyed entry of `tests/_support/f55.py` follows its line. One record was overwritten and is said here: a private build script, run on
+the re-anchored clone at 18:13, wrote its sweep record over the fifth form's own of 09:33 (a private record). The record
+that stands is byte for byte the worktree run's (a private record): two functions change length and only two; 26
+pinned functions in a touched file, none changed.
+
+**Open, and where it goes.** (1) `test_ac_3` stays red by design until AC-3's groups. (2) F-A1's rows as driver rows in S3's
+battery. (3) The doc sweep for this cut is S4's. (4) For the owner, before F-129 or F-131 is approved (found by the reviewer's review of
+this commit's range, 2026-12-23 22:05): both draft contracts list `factory/contract.py` in `scope.paths` and both list
+`factory/data/schema/project.schema.json` — the profile-key-plus-check pattern — but those checks live in `factory/profile.py` since this
+commit, and neither contract names that file. Each contract's scope needs the owner's amendment; `.factory/tasks.json` is not hand-edited
+here. The pull request's body carries this, and a heading of its own for the protected paths this branch changes.
+
+#### S3-2 — the git primitive and the gate module go through `factory/gitcmd.py`; AC-3's first cut (2026-12-23–24)
+
+Commit: `dd824a99f7c3a31d6915b264d88337004ee498f5` — "refactor: the git primitive and the gate module go through
+factory/gitcmd.py (F-55 S3-2)", on `f59021da3151` (F-A1), at 01:05 CET on 2026-12-24, on the reviewer's word after the worktree
+gate below: 22 tracked files, +417 −60, and one new file, `factory/gitcmd.py` (98 lines) — 23 files, +515 −60 in all: 17 under
+`factory/` (+140 −43), 5 under `tests/` (+373 −17), one under `.factory/` (+2); tree `fc31ab1d84f6`. Author and committer the
+owner, no trailer (`scripts/check_commit_attribution.py f59021da..dd824a99`: 1 checked, 0 violations; the whole range
+`main..dd824a99`: 58, 0). The commit is what both gates read: the tracked patch of the 22 files hashes to `7c11bff04a302476` in
+the worktree and in the dry clone — the equality proof, with every changed file's bytes and the new file's — and the new file's
+sha256 begins `50503c5babecc12f` (blob `a86643e93b7e`) before and after each gate; by the plain form, `git diff f59021da
+dd824a99 | shasum -a 256`, the whole patch is `23c229f2127643fd`. Nothing is pushed.
+
+**What changes.** (1) AC-3: `factory/gitcmd.py` is the one home of the package's git calls — `argv`, `run`, `run_argv`,
+`popen_argv`, and `GIT_HARDENING`'s one definition, which stood in `factory/runs.py` with the comment on why a hardened call
+disables hooks and fsmonitor. A leaf: it imports no module of the package. Eighteen import statements that brought
+`GIT_HARDENING` from `factory.runs` are re-pointed to `factory.gitcmd`, a statement that brings other names keeping them.
+(2) Four sites go through it, each passing EXACTLY what it passed to `subprocess` — the words after `git`, and each option it used,
+by name; a site that ran plain git passes `hardened=False`, one that hardened its call `hardened=True`: `factory/gates.py` —
+`default_branch_files`' two calls, and `git`'s two forms and `git_rc`, through `gitcmd.run`; `factory/publish.py` — `remote_call`,
+through `gitcmd.run_argv`, its contract a whole argv, git and gh alike; `factory/sentinels.py` — `_spawn_git`, through
+`gitcmd.popen_argv`, with its stdin, stdout, stderr and `start_new_session`. (3) `tests/_support/f55.py` carries the rule of AC-3:
+the home is `factory/gitcmd.py` and the allowlist stays empty; an argv is a list or a tuple whose first element is git in one of
+three ruled forms; a call with `shell=True` whose string mentions git is refused; both functions take the root they read.
+
+**Why.** AC-3's guard: every git command the package starts outside the sandbox is to come from one place, so that hardening is
+one definition and a hook planted in a run can never execute with the orchestrator's credentials by a road nobody named. The
+first cut takes the gate module and the two wrappers whose contract is a whole command, and leaves the rest named: the guard's
+list reads thirty-four sites on the tree before the cut and thirty-three after it — the old list less `sandbox.py`'s tuple, every
+line carried by the cut's diff.
+
+**The tests** (`tests/test_f55.py`; `ADDED_TEST_IDS` is not widened). Six pins, each layer passes exactly what it passes:
+`test_gates_git_passes_exactly_what_it_passes`, `test_gates_git_verbatim_passes_exactly_what_it_passes`,
+`test_gates_git_rc_passes_exactly_what_it_passes`, `test_gates_default_branch_files_passes_exactly_what_it_passes`,
+`test_publish_remote_call_passes_exactly_what_it_passes`, `test_sentinels_spawn_git_passes_exactly_what_it_passes`. The rule's
+eight killers on planted packages: `test_the_git_rule_names_a_literal_first_element`,
+`test_the_git_rule_names_a_module_level_name_bound_to_git`, `test_the_git_rule_names_which_finds_git`,
+`test_the_git_rule_names_a_shell_call_that_mentions_git`, `test_the_git_rule_names_git_by_hand_in_the_old_home`,
+`test_the_git_rule_does_not_name_a_tuple_of_tool_names`, `test_the_git_rule_names_nothing_in_the_one_home`,
+`test_the_git_rule_refuses_a_package_without_the_home`. And the seventh pin,
+`test_gitcmd_is_protected_in_the_loaded_profile`: the loaded profile's `paths.protected` names `factory/gitcmd.py`, and the
+guard's matcher matches it.
+
+**A declared change.** `.factory/project.yaml`: `paths.protected` gains `factory/gitcmd.py`, beside `factory/gates.py`'s entry,
+with a comment line — the one home of the git hardening that `gates.py`, `publish.py`, `sandbox.py` and `session.py`, all
+protected, rely on. An unprotected definition under protected callers is a hole (the reviewer, 23:46). Nothing is removed:
+protection is only added.
+
+**The rows of this commit.** One row outside the line-keyed draft, planted and read on a scratch tree (the final tree with a venv
+of its own, four proofs clean; single file, in the gate's environment): "gitcmd.py dropped from paths.protected" — the entry line
+removed from `project.yaml`, nothing else. On the planted tree every test that reads the live protected list PASSED: 46 tests in
+seven reads — nothing killed the row. The seventh pin read RED on it (`factory/gitcmd.py is not in paths.protected`) and GREEN on
+the restored tree; in the real trees it read green with the six pins and the eight killers, 15 passed by id on each. The changed
+lines under `factory/` and `tests/_support/` have a row each in the draft (255 lines); their killers are typed by S3's battery
+lane, not by hand.
+
+**The readings on the trees.** The cut was built first in a dry clone (`sfa-s32`, a venv of its own, four proofs), its script
+proven on proof clones before it touched the clone of record. The build lane's sample: the eight test files' git calls recorded
+after the cut, in the gate's environment from an emptied root, against the same eight recorded before it (101 test ids, 14,427
+records on each side): every test's git calls the same — read by the comparison of record in its third form, on the real pair, as
+its proof's control case. The dry gate, the cut with the protection and the seventh pin, uncommitted on `f59021da`: ruff clean;
+pyright 0/0; 1 failed / 2,057 passed / 2 skipped in 29:32 — `test_ac_3` by id, and only that; 2,060 tests recounted by id; the two
+skips the live-session pair; the credential scans 20 passed in 2:15; the tree's fingerprint `d6715014554766b4` and the new file's
+sha256 the same before and after; junit sha256 `da40cc658e0ffcf5` (23:07:50 to 23:39:44 on 2026-12-23). The worktree took the
+same tree (the equality proof: the heads, the whole patch's sha on both sides, the numstat, every changed file's bytes, the new
+file's bytes, the plants' fingerprint `22a7065bab7f997c`; nothing staged). Its gate in the worktree, on the worktree's own venv:
+ruff clean; pyright 0/0; 1 failed / 2,058 passed / 2 skipped in 28:14 — `test_ac_3` by id
+(`factory/approve.py:default_approver: starts git by hand at line(s) [237] (not in the allowlist)`), and only that; 2,061 tests
+recounted by id; the scans 20 passed in 2:12; the fingerprint and the new file's sha256 the same before and after; junit sha256
+`096f8b35341fa11f` (00:30:28 to 01:01:01 on 2026-12-24). The residual did not fire in either gate. The reviewer read the diff and
+the junits themselves: the dry gate accepted (23:46), the worktree gate and the commit (01:06); their full code review of the
+commit found no important issue (01:20).
+
+**For the owner's eye.** `paths.protected` names one module more. `tests/_support/f55.py` names `factory/gitcmd.py` as the one
+home of the package's git calls. `test_ac_3` stays red by design until S3-6 converts the last of the thirty-three sites the guard
+names on this tree. A site that ran plain git still runs plain git: hardening the rest is not this work order's to decide.
+
+**Open, and where it goes.** (1) `test_ac_3` stays red by design until AC-3's last group. (2) The rows' killers: S3's battery
+lane. (3) S3-3 takes eleven of the thirty-three sites on this commit. (4) The doc sweep for this cut is S4's.
+
+#### S3-3 — eleven git sites go through `factory/gitcmd.py`: the sample's sites, each passing exactly what it passed (2026-12-23–24)
+
+Commit: `db6dd95c017960fd61027a97af64d77146e8650f` — "refactor: eleven git sites go through factory/gitcmd.py (F-55 S3-3)", on
+`dd824a99f7c3` (S3-2), at 04:37:50 CET on 2026-12-24, on the reviewer's word after the worktree gate below: 7 tracked files, +335 −48 —
+six under `factory/` (+45 −48: `approve.py` 3/2, `l1.py` 4/5, `pipeline/gitio.py` 11/13, `sentinels.py` 1/2, `status.py` 7/6,
+`verify.py` 19/20) and one under `tests/` (+290); no new file; tree `5b9bff173373`. Author and committer the owner, no trailer
+(`scripts/check_commit_attribution.py dd824a99..db6dd95c`: 1 checked, 0 violations; the whole range `main..db6dd95c`: 59, 0). The
+commit is what both gates read: its patch in the plain form, `git diff dd824a99 db6dd95c | shasum -a 256`, is `00a49881699cbbcd` —
+the worktree's diff before the commit, the dry clone's, the tree the dry gate and the worktree gate ran on. Nothing is pushed.
+
+**What changes.** (1) AC-3: eleven sites in six modules pass EXACTLY what they passed to `subprocess`, through `factory/gitcmd.py` —
+`factory/pipeline/gitio.py`: `_fetch_sha`, `_ls_remote_heads` and `_commit_work` (two calls); `factory/status.py`: `_git_out`,
+`git_commits`; `factory/approve.py`: `default_approver`; `factory/l1.py`: `_file_on_ref`; `factory/sentinels.py`: the credential scan's
+`_GitStream`; `factory/verify.py`: `_snapshot_git` (two), `_restore_tree` (three), `run_verify_check`. The words after `git`, and each
+option the site used, by name: `capture_output` as `capture`; `text`, `check` and `cwd` kept; hardening only where the site hardened its
+call. The two `remote_call` sites hand the same whole argv through `gitcmd.argv`. (2) The imports follow: gitio, l1 and verify no longer
+import `subprocess` — their converted calls were its only uses; gitio and l1 take gitcmd's module where they imported the hardening's
+constant; sentinels drops the constant's import; approve and status import the module; verify imports it beside gatemodes. (3)
+`tests/test_f55.py` gains ten pins, each layer passes exactly what it passes, written on S3-2's tree and green there before the cut. The
+pin of `run_verify_check` runs a real world — a temporary repository with one commit, the repository's own loaded profile with its
+repository path replaced, the real `create_run`, `gate_settings`, `run_verify`, ledger and `cleanup_run`, the runner handed in — with one
+seam: `subprocess.run`, recorded and passed through (the reviewer's ruling of 2026-12-24 01:28: no seam on a module of the package).
+
+**Why.** AC-3's second cut, after S3-2's primitive and gate module: the eight-file sample's sites, in the plan's order. The guard of AC-3
+names 33 sites on S3-2's tree and 22 on this one — the list is the old one carried, less the eleven.
+
+**The readings on the trees.** The cut was built first in a dry clone (`sfa-s33`, a venv of its own, four proofs), its script proven on a
+proof clone and its pins on a stand-in at the commit before either touched the clone of record.
+- **The recordings.** The sample's eight test files were recorded in the gate's environment from an emptied root. The build lane's run 3
+(02:04 to 02:11) stood through its recording — 126 passed, 14,427 git calls — and stopped at its comparison against the record of the
+evening before: 969 calls apart in "the environment's hash alone", and in nothing else (13,458 pairs equal; no argv and no keyword
+argument apart). The keys apart were named with the comparison's own pairing: ONE, the shell's nesting level, which differs by how many
+scripts stand between the shell and the recording — a variable of the launch chain, read nowhere in the tree. The reviewer approved it as
+the twelfth key by exact name (02:21): the list is TWELVE and closed, and the comparison of record in its fourth form, proven on three
+known pairs, stands from there. It read run 3's after equal to both befores, 8 of 8 files each (accepted, 02:39) — to the record of the
+evening before, and to S3-3's OWN before, recorded in the same clone at S3-2's commit in the same session (126 passed). The right pair,
+S3-2's tree against S3-3's: 101 test ids, 14,427 calls on each side, every test's git calls the same; every site not this cut's at the
+same line with the same count; this cut's thirteen sites each the same calls from a line one away — 1,720 calls. From S3-4 on, each stage
+records its before on its predecessor's tree, in the same session as its after (the reviewer, 02:16).
+- **Run 2** (01:43 to 01:50) stopped at its recording on the known F-121 residual. On the reviewer's order that one test then read
+alone, in the gate's environment: 10 of 10 on the tree with the cut, 10 of 10 on the clean base, at loads under 5.5.
+- **The short form** (the reviewer, 02:39): the lane re-applied the pins and the cut with no new recording (02:50 to 02:51) — the pins
+10 of 10 before and after; S3-2's six pins and the rule's eight killers 14 of 14; the fifteen guards 15 of 15; the guard's list carried
+with the eleven gone, 33 less 11 = 22; the sweep, the seam scan, ruff, pyright — and showed the re-applied tree IS run 3's: seventeen
+lines read from run 3's own records equal on both (the gate's fingerprint of the tracked changes, every changed file's sha256, the
+numstat).
+- **The dry gate**, on the clone holding the pins and the cut, 02:55:22 to 03:28:13: ruff clean; pyright 0/0; 1 failed / 2,068 passed /
+2 skipped in 30:31 — `test_ac_3` by id, and only that; 2,071 tests recounted by id; the credential scans 20 passed in 2:12; the tree's
+fingerprint `7ee258586845578f` the same before and after; junit sha256 `d0b37060bd41955a`. The reader's verdict: CLEAN.
+- **The worktree took the same tree**: the cut script in its worktree form, proven on two proof trees; the apply in the worktree at every
+step; the equality proof — the whole tracked patch's hash on both sides, the numstat, every changed file's bytes, no new file, the
+fingerprints, the tests file as the head's file plus the pins' block: EQUAL. The reviewer read every `factory/` hunk: all fifteen argv
+literals pass exactly their old options; no production behaviour change (03:57).
+- **The worktree gate**, on the worktree's own venv, 04:02:41 to 04:31:57: ruff clean; pyright 0/0; 1 failed / 2,068 passed / 2
+skipped in 26:58 — `test_ac_3` by id, and only that; 2,071 tests recounted by id, identical by id and state to the dry gate's; the scans
+20 passed in 2:10; the tree's fingerprint `f698403a325c46f3` the same before and after; junit sha256 `8400c5cf7f7650ff`. ACCEPTED BY
+THE REVIEWER OVER A READER DEFECT, NAMED AND TRACED (04:37): the gate reader carried from the dry gate read this log NOT CLEAN for one
+reason of its own — it held a new file named whenever the log's HEAD line carried the words "| the new file: ", which the worktree
+gate's HEAD line always does, naming none here; every test-level line of its reading was clean (the 39 required tests green). The
+reader's worktree form, that one rule changed and proven on nine known and planted cases, reads the same log CLEAN; the two readings
+stand beside each other. The residual fired in no gate. The reviewer's full code review of the commit (04:50): no important issue; the
+commit verified.
+
+**The rows of this commit.** The ten pins are what kills a changed option at each of the eleven sites; the changed lines under
+`factory/` and `tests/_support/` have a row each in the draft (93 lines); their killers are typed by S3's battery lane, not by hand.
+
+**For the owner's eye.** The guard of AC-3 names 22 sites after this commit; eleven are converted here, each by the option set it
+already used. Sites left unhardened by design in F-55 are listed for the hardening WO. The whole-suite comparison gained one more
+variable it leaves out — the shell's nesting level, which every call that copies the environment carries — and the list of those is
+closed at twelve.
+
+**Open, and where it goes.** (1) `test_ac_3` stays red by design until AC-3's last group. (2) S3-4 follows on this commit: the hard
+sites and the bench. (3) The whole-suite comparator stands on the eleven-key form; it takes the twelfth key and a new proof before the
+whole-suite recordings. (4) The rows' killers: S3's battery lane.
+
+#### S3-4 — the three hard sites and bench's helpers go through `factory/gitcmd.py`: each passing exactly what it passed (2026-12-24)
+
+Commit: `79118055b8abdc57a6e17dc6693277c22194a5fe` — "refactor: the three hard sites and bench's helpers go through factory/gitcmd.py (F-55 S3-4)", on
+`db6dd95c0179` (S3-3), at 12:06:11 CET on 2026-12-24, on the reviewer's word after the worktree gate below: 3 files changed, 341 insertions(+), 46 deletions(-) —
+two under `factory/` (+46 −46: `publish.py` 11/14, `bench.py` 35/32) and one under `tests/` (+295); no new file; tree `5b5ade5ce6a4`. Author
+and committer the owner, no trailer (`scripts/check_commit_attribution.py db6dd95c0179..79118055b8ab`: 1 checked, 0 violations; the
+whole range `main..79118055b8ab`: 60, 0). The commit is what both gates read: its patch in the plain form, `git diff db6dd95c0179 79118055b8ab
+| shasum -a 256`, is `12e056008558f63f` — the worktree's diff before the commit, the dry clone's, the tree the dry gate and the worktree gate ran on.
+Nothing is pushed. The reviewer verified the commit (12:08); the full code review of it (12:15) found no important issue.
+
+**What changes.** (1) AC-3: eight sites in two modules pass EXACTLY what they passed to `subprocess`, through `factory/gitcmd.py` —
+`factory/publish.py`: `check_push_content` (the object listing through `remote_call`; the streaming `cat-file --batch` Popen), `push_branch`
+(the lease pre-check, the push, the readback); `factory/bench.py`: `_proof_clone` (two calls), `sanitize_origin` (three), `_git_out`,
+`_git_raw`, `_git_ok`, `_base_absent_markers`. Fourteen argv literals. Each option the site used, by name: `capture_output` as `capture`;
+`text` kept; hardening only where the site hardened its call (`hardened=True` where the hardening's constant stood). The calls through
+`remote_call` hand the same whole argv through `gitcmd.argv`; the Popen goes through `gitcmd.popen_argv` on that argv, with the same `stdin`,
+`stdout` and `env`. (2) The imports follow: bench no longer imports `subprocess` — its converted calls were its only uses — and takes gitcmd's
+module; both files drop the hardening constant's import; publish keeps its own `subprocess` import, which `remote_call` and the Popen still
+read. (3) `tests/test_f55.py` gains nine pins, each layer passes exactly what it passes, written on S3-3's tree and green there before the cut.
+Each fakes the one seam its site uses — `subprocess.run`, `subprocess.Popen`, or `publish.remote_call` (a live seam: the site calls the
+name; the reviewer, 2026-12-24 05:35) — and asserts the argv and the keyword arguments that reached it, read from the tree.
+
+**Why.** AC-3's third cut: three sites that start a process by hand — a streaming Popen, a leased push whose argv is built by appends,
+bench's clones — and bench's four helpers; eight of the rows are the hard sites', the ones step 0's second dry run read killed. The guard
+of AC-3 names 22 sites on S3-3's tree and 14 on this one — the list is the old one carried, less the eight.
+
+**The readings on the trees.** The pins, the cut and the rows' driver stood on a stand-in at S3-3's commit before either touched the clone
+of record: the nine pins green before the cut and after it with the fifteen guards; the driver's three proof rows read failing each in its
+own way; 25 of 25 rows killed in the rehearsal. The cut was built in the dry clone (`sfa-s34`, a venv of its own, four
+proofs), its script proven on a proof clone (06:05:34).
+- **The record form is split** (the reviewer's revised ruling, 2026-12-24 06:34; letting a red recording stand was refused): each side, before
+and after, is recorded in TWO runs in one lane, the same environment and an emptied root before each — the ten files without
+`tests/test_f121.py` under xdist, then `tests/test_f121.py` alone, serial, with the recorder. The reason: that file's partial-clone test
+breaks under xdist load — the before lane's runs 1 and 2 (stopped 06:20:52 and 06:30:06) both went red on THE KNOWN RESIDUAL,
+`tests/test_f121.py::test_the_scan_in_a_partial_clone`, on the clean tree with nothing of S3-4 in it, the same frame each time; alone it
+reads green. Both records go to the comparison together, merged by file: the eleven files' counts as before, the file fully compared.
+- **The build lane** (07:26:34 to 07:37:00): the nine pins 9 green on S3-3's unconverted tree and after the cut; S3-3's ten; S3-2's six
+and the rule's eight killers; the fifteen guards; the guard's list carried with the eight gone, 22 less 8 = 14; the sweep, the seam
+scan, ruff and pyright clean. The after side: 155 passed under xdist and 19 passed serial. The comparison of record
+(a private build script, twelve keys): 138 test ids, 18,902 calls on each side, every test's git calls the same in all eleven files; each
+converted site the same calls from its new line. A second reader with no normalisation read lines, test ids and each id's number of calls
+the same. The reach reading: all fourteen literals reached by the recorded files on both sides.
+- **The rows:** 25 — step 0's eight and seventeen of this cut's, a "loses-its-hardening" row for each of the fourteen literals —
+each planted on the cut tree and read killed by its pin: 25 killed, 0 survived. The 75 junit files were read again
+by a second reader: each planted run failed under its row's own pin, each un-planted and restored run passed.
+- **The dry gate**, on the clone holding the pins and the cut, 08:01:16 to 08:32:27: ruff clean; pyright 0/0; 2 failed /
+2,076 passed / 2 skipped in 0:28:46 — `test_ac_3` by id, and THE KNOWN RESIDUAL by id, named and never
+counted; 2,080 tests recounted by id — S3-3's 2,071 plus the nine pins, 2,070 of the 2,071
+shared ids in the same state; the credential scans 20 passed in 0:02:17; the tree's fingerprint `bc474959f19bfd1e` by the GATE's function
+the same before and after; junit sha256 `451b8c8b9941ef35`. The reader's verdict: CLEAN, the residual named. The one-minute load was 25 or
+more at 10 readings of the run (highest 28.79) — the gate's own suite.
+- **THE RESIDUAL, BY NAME:** `tests/test_f121.py::test_the_scan_in_a_partial_clone` — `GateError: cannot scan the commits for
+credentials: git grep exited 128: file but not in the object database`, raised at `factory/sentinels.py:1265` through `_in_base` and
+`credential_commits`; in S3-3's gate the same test passed. The reviewer (08:38): the 12-18 rule holds exactly — the cut is three paths and
+neither `sentinels.py` nor `test_f121.py` is among them; the frame and the message are the residual's own; it had read red twice on the
+clean tree that morning and green alone. No rerun, no third gate.
+- **Each fingerprint is named by its formula from this entry on** (the reviewer, 08:02). The same tree has two numbers: by the dry gate's
+function (a private build script), which hashes the status lines with their last newline and then the diff, `bc474959f19bfd1e`; by the plants' function
+(a private build script), which joins the status lines without that newline and then the diff, `98fd8eefe6ff4ddb`. They are never compared one with the
+other: the dry gate compares its own before and after; the worktree gate and the rows' driver use the plants' on both of their sides.
+- **The worktree took the same tree**: the cut script in its worktree form proven on two proof trees (08:37); the equality tool rehearsed on
+mirrors; the apply in the worktree at every step (08:41:51 to 08:43:09): the nine pins 9 green before the cut; after it the
+nine, S3-3's ten, S3-2's six, the eight killers and the seventh pin 34; the guards 15; the list 22 less 8 =
+14; ruff clean; the equality proof — the whole tracked patch's hash on both sides (`12e056008558f63f`, 22,158 bytes), the numstat, every changed
+file's bytes, no new file, both fingerprints by their formulas, the tests file as the head's file plus the pins' block: EQUAL. No planted
+row was read in the worktree: the rows are the dry clone's, and the worktree's tree is that clone's byte for byte. The reviewer read every
+`factory/` hunk: the fourteen literals keep their words and order; the Popen keeps exactly `stdin`, `stdout` and `env`; the push's argv is
+still a list, so the lease word and the remote and `sha:ref` are appended in the same order; no `subprocess` use is left in `bench.py`; no
+behaviour change (08:50).
+- **The worktree gate**, on the worktree's own venv, 08:54:09 to 09:23:03: ruff clean; pyright 0/0; 2 failed /
+2,076 passed / 2 skipped in 0:26:35 — `test_ac_3` by id, and the residual by id, named and never counted;
+2,080 tests recounted by id, identical by id and state to the dry gate's; the scans 20 passed in 0:02:12; the tree's
+fingerprint `98fd8eefe6ff4ddb` by the PLANTS' function the same before and after; junit sha256 `c332a4f532aefc8c`. The reader's worktree form, that
+one rule changed (a file is named only when "| the new file:" is followed by anything but "none") and proven on nine known and planted
+cases BEFORE the gate, reads the same log CLEAN; 48 required tests green. The one-minute load was 25 or more at 12
+readings of the run (highest 31.57). ACCEPTED BY THE REVIEWER (12:05); the commit approved on the same reading.
+
+**The rows of this commit.** The nine pins are what kills a changed option at each of the eight sites: the 25 designed rows
+above are planted and killed by them. Beside those, the draft lists the 92 changed lines under `factory/` and `tests/_support/`, a
+row each — their killers are typed by S3's battery lane, not by hand.
+
+**For the owner's eye.** The guard of AC-3 names 14 sites after this commit; eight are converted here, each by the option set it
+already used. Sites left unhardened by design in F-55 are listed for the hardening WO. The known residual fired in both gates of this
+commit and is named in each reading; it is no behaviour of this cut.
+
+**Open, and where it goes.** (1) `test_ac_3` stays red by design until AC-3's last group. (2) S3-5 follows on this commit. (3) The
+partial-clone residual has no fix in F-55: it fired under xdist load on the clean tree that morning and on this one in both gates, and
+passes alone; where its fix goes is the owner's to say. (4) The
+rows' killers: S3's battery lane. (5) The worktree gate's next version — its expectation taken from the launcher (`GATE_EXPECT`), and a
+preflight-only stop as the dry gate's — is proven and stands for S3-5; its launcher hands the expectation and names that gate.
+
+#### S3-5 — the seven sites behind a layer or owning a wrapper in all but name go through `factory/gitcmd.py`: each passing exactly what it passed (2026-12-24)
+
+Commit: `d38ce982970e5f9c9f2b59b1f286316639fddada` — "refactor: seven layered and wrapper-owning git sites go through factory/gitcmd.py (F-55 S3-5)", on
+`79118055b8ab` (S3-4), at 16:14:07 CET on 2026-12-24, on the reviewer's word after the worktree gate below: 7 files changed, 328 insertions(+), 29 deletions(-) —
+six under `factory/` (+38 −29) and one under `tests/` (+290); no new file; tree `94ceb736e744`. Author
+and committer the owner, no trailer (`scripts/check_commit_attribution.py 79118055b8ab..d38ce982970e`: 1 checked, 0 violations; the
+whole range `main..d38ce982970e`: 61, 0). The commit is what both gates read: its patch in the plain form, `git diff 79118055b8ab d38ce982970e
+| shasum -a 256`, is `1362fb7a4da79fad` — the worktree's diff before the commit, the dry clone's, the tree the dry gate and the worktree gate ran on.
+Nothing is pushed.
+
+**What changes.** (1) AC-3: seven sites that reached git through a layer, or owned a wrapper that was a call to `subprocess` in all but
+name — `factory/escapes.py`: `_ask_pull_head` (the ls-remote); `factory/importer.py`: `_repair_workspace` (two calls in a loop); `factory/orchestrator.py`:
+`_build_on_remote_default` (the fetch) and `_phase_round_entry` (the rev-parse of the branch's tip); `factory/pipeline/acceptrecovery.py`:
+`_accept_fetch_base`; `factory/pipeline/sweep.py`: `_revalidate_merge`; `factory/session.py`: `_git`. Seven argv literals. The four behind the remote
+layer hand the same whole argv through `gitcmd.argv([...], hardened=True)`; the three that called `subprocess.run` themselves call
+`gitcmd.run` with the same words: `capture_output` as `capture`, `text` kept. (2) The imports follow: each module takes gitcmd's module and drops
+the hardening constant's; orchestrator no longer imports `subprocess` — that site was its only use. (3) `tests/test_f55.py` gains seven pins, each
+written on S3-4's tree and green there before the cut. Six fake the one seam their site uses and assert the argv, the keyword arguments and THE NUMBER
+OF CALLS that reached it (the reviewer's ruling (a)), read from the tree. The orchestrator pin's seam is a FAMILY: `orchestrator.remote_call` is read
+through four modules, so ONE fake is set on `orchestrator`, `gitio`, `acceptrecovery` and `sweep` in adjacent statements — **the seam guard caught a
+partial seam on the orchestrator pin; the pin was widened to the family.** The seventh pin is no fake: a real run on `Env73`'s failing-setup arm, one
+rev-parse of a `refs/heads/` word recorded, its argv and keyword arguments asserted (ruling (b)).
+
+**Why.** AC-3's fourth cut. The guard of AC-3 names 14 sites on S3-4's tree and 7 on this one — the old list carried, less the seven.
+
+**The readings on the trees.** The pins, the cut and the rows' driver stood on a stand-in at S3-4's commit before any touched the clone of record
+(the pins' proof, 13:43:51: the seven pins and the fifteen guards green before the cut and after; S3-4's nine, S3-3's ten, S3-2's six, the rule's
+eight killers and the seventh pin; the list 14 less 7 = 7; the driver's three proof rows; 23 of 23 rows killed in the
+rehearsal; its run 1 stopped at the seam guard — the finding above). The cut was built in the dry clone (`sfa-s35`, a venv of its own, four proofs),
+its script proven on a proof clone (13:32:11) and in its worktree form on two proof trees (15:32:34).
+- **THE SAMPLE IS SIXTEEN FILES A SIDE** — fifteen under xdist and `tests/test_f121.py` alone, serial, joined by file. The proposal and the ruling
+of 12:38 said seventeen: the builder counted S3-4's eleven, four new files and the serial file as sixteen and then wrote "so seventeenth". Owned at
+13:12; **the count was corrected at 13:13, and why**: eleven plus four plus one is sixteen. The correction touched the join tool, the rows' note and
+the driver's docstring; the rows' canonical hash did not move.
+- **The before lane** (13:52:49 to 14:03:26), on the clean tree of S3-4's commit: 359 passed under xdist, 19 passed serial; both records held.
+- **THE BUILD LANE STOPPED AT ITS COMPARISON** (14:07:13 to 14:21:17). 20 steps stood — the seven pins green before the cut and after it,
+the fifteen guards, the list carried, the sweep, the seam scan, ruff and pyright, the 23 rows each read killed by its pin (23
+killed, 0 survived), the after side recorded (359 passed under xdist, 19 passed serial) and joined. Its step 5e, the
+comparison by the fourth form, read 15 of 16 files equal: `test_f125` apart. **Its first frame:** a control case's name
+minted per run — `ctl-<12 hex>-<12 hex>`, the base and the head commit (`eval add-control`). Read from the two joined records, call by call:
+203 paired calls carry the name, in 3 of `test_f125`'s 45 tests — 3 names a side and
+not one shared — from 6 callers that are the same on both sides (`gates.py:399` ×124, `session.py:447` ×30, `gates.py:394` ×24, `gates.py:425` ×10, `sentinels.py:1123` ×10, `eval.py:2695` ×5). In every one the name sits in a path under a recording root, which
+the fourth form's root rule makes one token on both sides; in 104 it sits also in a word that is not a path — a branch's name, or a
+diff range ending in one — where no rule of the fourth form reached it, and those are the calls that read apart: 22 of `gates.py:394`'s 24; 82 of `gates.py:399`'s 124.
+One caller, `session.py:447`, is a site of this cut (`session._git`), and its 30 calls read
+equal on both sides by the fourth form's own rules: the same count, the same keyword arguments raw on both sides (`capture_output` and `text`), the hardening's two `-c`
+words on both sides, the path one token on both sides (<P5> before and <P5> after). Under the fifth form every one of the 203 reads equal.
+Two faults of the builder's are owned here, beside the reading that replaces them (the reviewer, 15:54 and 16:01, who checked that site from the
+records): the first check of these callers compared a bare file name with paths that had a folder in front, matched nothing, and let the entry say
+that none of the callers was in a file this cut touches — false; and the first reader of these calls said which rule absorbed the name by the
+first pair of words that agreed, `git` with `git`, so it said nothing. The second reader classifies every word that carries the name and holds,
+across every paired call, that a call reads apart under the fourth form exactly when the name is carried by a word that is not a path under a
+recording root.
+Every fragment is too short for the forty-hex rule and no whole word, so the token kept its per-run bytes; the file was one no earlier stage had
+recorded, so no earlier proof could have shown it. The lane stopped and nothing was let stand.
+- **The reviewer's independent check** of the two records agreed before the builder's report arrived; **the ruling (14:33)** accepted a fifth form
+of the comparator under four conditions, all met: the rule is ONE, read from the minting line itself (`factory/escapes.py`, line 148 of the
+cut tree); it matches the name only as its own whole token or path piece; it is proven by fourteen cases, the near-misses among them (a thirteenth
+hex sign, a tail after the hyphen, a letter glued on); its sha is pinned in both lane heads. a private build script is the fourth form plus that rule and
+its comment — 13 lines added, none removed — and the fourth form stays the comparator of record for every earlier stage, untouched. The exempt
+environment-key list stays closed at twelve.
+- **The resume lane** (14:44:19 to 14:44:26), as S3-4's: nothing re-recorded. The four records hashed at the start and at the end, unmoved; the after side's
+hold read for both records; by the fifth form 16 of 16 files equal — 273 test ids, 35,433 calls on each side, every
+test's git calls the same — and the fourth form beside it reading byte for byte the build lane's own reading. The reach pair: each of the seven sites
+reached on both sides, the same in calls, tests and files, read old before and new after — _ask_pull_head 5/2/1; _repair_workspace 66/32/1; _build_on_remote_default 185/30/9; _phase_round_entry 1/1/1; _accept_fetch_base 14/5/2; _revalidate_merge 33/6/3; _git 303/17/3. (Its first run
+refused at its own head and ran nothing: the used-run check tested the launcher's own files. Fixed in the lane's text; the rehearsal tool holds it
+mechanically now.) ACCEPTED BY THE REVIEWER (14:53).
+- **The dry gate**, on the clone holding the pins and the cut, 14:56:48 to 15:29:54: ruff clean; pyright 0/0; 1 failed /
+2,084 passed / 2 skipped in 0:30:43 — `test_ac_3` by id, and the known residual by id PASSED in the dry gate — named, never counted;
+2,087 tests recounted by id — S3-4's 2,080 plus the seven pins, 2,079 of the 2,080
+shared ids in the same state (the one apart is the residual: it failed in S3-4's gate and passed here); the
+credential scans 20 passed in 0:02:15; the tree's fingerprint `f369729119ea7f26` by the GATE's function the same before and after; junit sha256
+`a89c7214a317a817`. The reader's verdict: CLEAN — the residual did not fire in this gate, so the verdict names none. The one-minute load was 25 or more at 2 readings of the run (highest
+32.47) — the gate's own suite; no timeout or wall-clock red occurred.
+- **THE RESIDUAL, BY NAME:** `tests/test_f121.py::test_the_scan_in_a_partial_clone` — intermittent under xdist load and green alone: it
+passed serial in all four recordings of this stage's two sides. It fired in NEITHER gate of this commit: it passed in the dry gate and in the worktree gate. In S3-4's two gates, where it fired, its message was `factory.gates.GateError: cannot scan the commits for credentials: git grep exited 128: file but not in the object database.` and its frames under `factory/sentinels.py` were at `1265` and `1632` and `1796`. Neither `sentinels.py` nor `test_f121.py` is among
+the seven paths; it is no behaviour of this cut, and each reading names it when it fires, never counting it.
+- **Each fingerprint is named by its formula.** The same tree has two numbers: by the dry gate's function (a private build script), which hashes the status
+lines with their last newline and then the diff, `f369729119ea7f26`; by the plants' function, which joins the status lines without that newline and then the
+diff, `8239c17649f05c72`. They are never compared one with the other: the dry gate compares its own before and after; the worktree gate and the rows'
+driver use the plants' on both of their sides.
+- **The worktree took the same tree**: the cut script in its worktree form proven on two proof trees; the equality tool rehearsed on mirrors; the
+apply in the worktree at every step (15:33:38 to 15:35:02): the seven pins 7 green before the cut; after it the seven, S3-4's nine,
+S3-3's ten, S3-2's six, the eight killers and the seventh pin 41; the guards 15; the list 14 less 7 = 7; ruff
+clean; the equality proof — the whole tracked patch's hash on both sides (`1362fb7a4da79fad`, 23,185 bytes), the numstat, every changed file's bytes, no
+new file, both fingerprints by their formulas, the tests file as the head's file plus the pins' block: EQUAL. No planted row was read in the
+worktree: the rows are the dry clone's, and the worktree's tree is that clone's byte for byte.
+- **The worktree gate**, on the worktree's own venv, 15:41:24 to 16:11:27: ruff clean; pyright 0/0; 1 failed /
+2,084 passed / 2 skipped in 0:27:42 — `test_ac_3` by id, and the known residual by id PASSED in the worktree gate — named, never counted;
+2,087 tests recounted by id, identical by id and state to the dry gate's; the scans 20 passed in 0:02:13; the tree's
+fingerprint `8239c17649f05c72` by the PLANTS' function the same before and after; junit sha256 `64425efc45052e5d`. The reader's worktree form reads that
+log CLEAN; 55 required tests green. The gate is the worktree gate's second version — the expectation taken from `GATE_EXPECT`, handed by
+the launcher on the lane's environment line, and a preflight-only stop — and the launcher's mirror proof prints both the environment line and the word
+itself. The one-minute load was 25 or more at 5 readings of the run (highest 34.68). ACCEPTED BY THE REVIEWER (16:13);
+the commit approved on the same reading; the commit verified and its full code review (16:22) found no important issue.
+
+**The rows of this commit.** The 23 rows: a "loses-its-hardening" row for each of the seven sites; a "falls-to-the-default-false" row
+for each of the four behind the layer (the keyword dropped); a row for each capture and each text the three direct sites pass; the guard words
+(the fetch's filter and no-tags, the accept fetch's forced refs, the ls-remote's `--`, the merge's identity words) and the repair's identity row,
+kept by the reviewer (13:05). Each planted on the cut tree and read killed by its pin: 23 killed, 0 survived; the seventh
+pin's two rows ran alone and first, as ordered. Beside those, the draft lists the 67 changed lines under `factory/` and `tests/_support/`, a row
+each — their killers are typed by S3's battery lane, not by hand.
+
+**For the owner's eye.** The guard of AC-3 names 7 sites after this commit; seven are converted here, each by the option set it already used.
+Sites left unhardened by design in F-55 are listed for the hardening WO. The known residual: passed in the dry gate, passed in the worktree gate of this commit; a reading names it when it fires, never counting it; it is no behaviour of this cut.
+
+**Open, and where it goes.** (1) `test_ac_3` stays red by design until the last site is converted — S3-6; it is green from there on. (2) S3-6
+follows on this commit. (3) The
+partial-clone residual has no fix in F-55: it fires under xdist load and passes alone; where its fix goes is the owner's to say. (4) The
+rows' killers: S3's battery lane. (5) The fifth form's control-name rule goes into the whole-suite comparator's next form under the same
+proofs before the whole-suite pair after S3-6, whose after-recording must reproduce the baseline lane's launch environment exactly.
+
+#### S3-6 — the run-state files and the modules beside them go through `factory/gitcmd.py`: AC-3's LAST sites, each passing exactly what it passed (2026-12-24)
+
+Commit: `fff1ac9b72418c1a1b21ac1ceef1b8ec7b58a28f` — "refactor: the run-state files and the rest go through factory/gitcmd.py (F-55 S3-6)", on
+`d38ce982970e` (S3-5), at 20:17:16 CET on 2026-12-24, on the reviewer's word after the worktree gate below: 5 files changed, 398 insertions(+), 42 deletions(-) —
+four under `factory/` (+40 −42: `runs.py` 20/17, `wip.py` 7/8, `eval.py` 4/6, `rehearsal.py` 9/11) and `tests/test_f55.py` (+358); no new file; tree
+`63f953cbd6c64ad3`. Author and committer the owner, no trailer (`scripts/check_commit_attribution.py d38ce982970e..fff1ac9b7241`: 1 checked, 0
+violations; the whole range `main..fff1ac9b7241`: 62, 0). The commit is what both gates read: its patch in the plain form, `git diff d38ce982970e fff1ac9b7241
+| shasum -a 256`, is `d9a1cc2ebacbaae8` (25,826 bytes) — the worktree's diff before the commit, the dry clone's, the tree the dry gate and the worktree gate
+ran on. Nothing is pushed.
+
+**What changes.** (1) AC-3's fifth cut, the last: seven sites in the run-state files and the modules beside them — `factory/runs.py`: `create_run`
+(the clone it builds through appends, the local fetch, the detached checkout), `_refuse_tracked_collisions`, `_resolve_commit`; `factory/wip.py`:
+`preserve` (the ancestor test, the ref's removal); `factory/eval.py`: `_case_clone`; `factory/rehearsal.py`: `build_rehearsal_fixture` (the bare remote,
+the scratch) and `run_rehearsal` (the ancestor test). Eleven argv literals. Every one of the seven called `subprocess.run` itself, hardened; every one
+calls `gitcmd.run` with the same words, hardened as before: `capture_output` as `capture`, `text` kept. (2) The imports follow: each of the four modules
+takes gitcmd's module, drops the hardening constant's import and no longer imports `subprocess` — the sites were their only uses. (3) `tests/test_f55.py`
+gains seven pins, written on S3-5's tree and green there before the cut. Six fake the one seam at the module object, with the helper names the function
+reads faked where the flow needs them, and assert the argv (create_run's clone after every append, on both branches), the keyword arguments and THE NUMBER
+OF CALLS that reached it, read from the tree. The seventh is a real fixture with the run faked and the call passed through.
+
+**Why.** THE LAST SITES. The guard of AC-3 names 7 sites on S3-5's tree and none on this one: **the list is EMPTY, and `test_ac_3` is GREEN from this
+commit on** (the reviewer's ruling (3), 16:23: the reader requires it passed and no longer tolerates a red; the by-design set is empty).
+
+**The readings on the trees.** The pins, the cut and the rows' driver stood on a stand-in at S3-5's commit before any touched the clone of record
+(the pins' proof, run 5, 18:00:58 — its runs one to four stopped, each at a fault of the builder's, read for its own reason before the next run: the seven pins green before the cut and after
+it; the fifteen guards green both times; S3-5's seven pins, S3-4's nine, S3-3's ten, S3-2's pins and the killers, the seventh pin green after it;
+`test_ac_3` green after the cut, and the list carried less the gone list, 7 less 7, empty; the eleven rows that plant a literal back each read KILLED with
+the site named, each alone and first; the driver's four proof rows read failing each in its own way; the WRONG verdict read on three forced failures; the
+driver's rule for a site agreeing with the guard's own function on ten synthetic texts; 68 of 68 rows killed in the rehearsal). The cut was built in the
+dry clone (`sfa-s36`, a venv of its own, four proofs), its script proven on a proof clone and in its worktree form on two proof trees.
+- **The same-tree pair** (18:03:56 to 18:08:17; the reviewer's ruling (1), 16:23): the three files of the sample that no earlier stage had recorded —
+`tests/test_f24.py`, `tests/test_f05.py`, `tests/test_f132.py` — recorded TWICE on one tree, in the gate's environment from an emptied root: EQUAL by the
+fifth form, every test's git calls the same, 3,840 calls in each record.
+- **The before lane** (18:11:40 to 18:25:36), on the clean tree of S3-5's commit: the sample is NINETEEN files a side — eighteen under xdist and
+`tests/test_f121.py` alone, serial, joined by file; 39,249 calls; every step stood.
+- **The build lane** (18:32:17 to 18:53:14): every step stood — the seven pins green before the cut and after it, the fifteen guards, `test_ac_3`
+PASSED read from its own junit, the list 7 less 7 = 0 read, the sweep, the seam scan, ruff and pyright, the 68 rows each read killed by its killer (68
+killed, 0 survived, 0 wrong; the eleven that plant a literal back each with its site named), the after side recorded in the same form and joined; by the
+fifth form 19 of 19 files equal — every test's git calls the same — with 6,398 recorded `PYTHONPATH` entries compared entry by entry. The reach pair: each of
+the eleven calls reached by the after record at its new line, with the before reading's calls, tests and files, read old before and new after — create_run's
+clone 726/138/14 (183 to 182); its detached checkout 626/44/13 (220 to 221); its local fetch 13/6/2 (199 to 199); _resolve_commit 627/44/13 (413 to
+415); _refuse_tracked_collisions 6/6/1 (304 to 306); preserve's ancestor test 19/6/3 (115 to 114) and the ref's removal 12/6/3 (141 to 140); eval's
+_case_clone 60/20/2 (2695 to 2694); the fixture's bare remote 3/3/1 (421 to 419) and its scratch 3/3/1 (426 to 425); the rehearsal's ancestor test
+2/2/1 (584 to 581). ACCEPTED BY THE REVIEWER (18:56).
+- **The dry gate**, on the clone holding the pins and the cut, 18:58:30 to 19:33:42: ruff clean; pyright 0/0; 2,092 passed / 2 skipped / 1 warning in
+0:32:49 — NO red: `test_ac_3` PASSED, and the known residual PASSED; 2,094 tests recounted by id, S3-5's 2,087 plus the seven pins; the credential scans
+20 passed in 0:02:15; the tree's fingerprint `28f389d8dc6c9bb5` by the GATE's function the same before and after; junit sha256 `674efca0f6fab540`.
+The reader's verdict: CLEAN — 63 required tests green. The one-minute load was under 25 at every one of the run's 36 readings (highest 24.19).
+ACCEPTED BY THE REVIEWER (19:36).
+- **THE RESIDUAL, BY NAME:** `tests/test_f121.py::test_the_scan_in_a_partial_clone` — intermittent under xdist load and green alone: it passed serial in
+this stage's two recordings. It fired in NEITHER gate of this commit. `sentinels.py` and `test_f121.py` are not among the five paths; it is no behaviour of
+this cut, and each reading names it when it fires, never counting it.
+- **Each fingerprint is named by its formula.** The same tree has two numbers: by the dry gate's function (a private build script), which hashes the status
+lines with their last newline and then the diff, `28f389d8dc6c9bb5`; by the plants' function, which joins the status lines without that newline and then the
+diff, `b04e0462362e4d83` — the dry clone's rows and the worktree gate stand on the second. They are never compared one with the other: the dry gate
+compares its own before and after; the worktree gate and the rows' driver use the plants' on both of their sides.
+- **The worktree took the same tree**: the cut script in its worktree form proven on two proof trees; the equality tool on mirrors (3 of 3); the worktree
+reader on known cases (11 of 11); the apply in the worktree at every step (19:37:20 to 19:38:45): the equality proof — the whole tracked patch's hash on
+both sides (`d9a1cc2ebacbaae8`, 25,826 bytes), the numstat, every changed file's bytes, no new file, both fingerprints by their formulas, the tests file
+as the head's file plus the pins' block: EQUAL. No planted row was read in the worktree: the rows are the dry clone's, and the worktree's tree is that
+clone's byte for byte. The diff read by the reviewer before the gate (19:45).
+- **The worktree gate**, on the worktree's own venv, 19:44:01 to 20:15:43: ruff clean; pyright 0/0; 2,092 passed / 2 skipped / 1 warning in
+0:29:21 — `test_ac_3` PASSED, and the known residual PASSED; 2,094 tests recounted by id, the same ids in the same states as the dry gate's; the scans
+20 passed in 0:02:13; the tree's fingerprint `b04e0462362e4d83` by the PLANTS' function the same before and after; junit sha256 `651b9daa3d0dc201`.
+The reader's worktree form reads that log CLEAN; 63 required tests green. **The one-minute load was 25 or more at one reading of the run (25.34, at
+20:01:11): a 36-second preview of S3-7's ran beside the gate — the builder's, owned to the reviewer. No timeout or wall-clock red occurred, so nothing
+was void.** ACCEPTED BY THE REVIEWER (20:18); the commit approved on the same reading; the commit verified and its full code review (20:26) found no
+important issue — the one hit, a docstring in `factory/publish.py`, was already on S4's list.
+
+**The rows of this commit.** The 68 rows: for each of the eleven literals a "loses-its-hardening" row and a "falls-to-the-default-false" row (every site
+of this cut calls `gitcmd.run` itself, so both forms are the keyword's); a "loses-its-capture", a "loses-its-text" and a "loses-its-check" row for each
+site that passes that option; a row for each word that is a site's own guard; and THE GUARD'S EMPTY LIST (ruling (4)): the call as it stood before the cut
+planted back in place of each converted call — eleven rows, read from the edits file — with `test_ac_3` as the killer: the guard must go red, naming that
+site. By killer: the seven pins 57, `test_ac_3` 11. Each planted on the cut tree and read killed: 68 killed, 0 survived, 0 wrong. No earlier driver
+reading stood on a site's number because no earlier driver computed one; not because no earlier site split.
+
+**For the owner's eye.** The guard of AC-3 names NO site after this commit: AC-3's list is empty and `test_ac_3` is green. Sites left unhardened by
+design in F-55 are listed for the hardening WO. The known residual: passed in the dry gate, passed in the worktree gate of this commit; a reading names it
+when it fires, never counting it; it is no behaviour of this cut.
+
+**Open, and where it goes.** (1) S3-7 follows on this commit: the list's items 1 and 7, two lasting guards under `tests/` (the reviewer's rulings (a) to
+(d), 20:04). (2) The partial-clone residual has no fix in F-55: it fires under xdist load and passes alone; where its fix goes is the owner's to say.
+(3) The rows' killers of the earlier stages' drafts: S3's battery lane. (4) The whole-suite pair after S3-7, by the whole-suite comparator's next form with
+the control-name rule under the same proofs; its after-recording must reproduce the baseline lane's launch environment exactly. (5) A tool-text note for
+S4's report: the gate launchers' five-argument branch carries an earlier stage's header — left as it stands, for S3-6 never takes that branch; not a
+repository change.
+
+#### S3-7 — two lasting guards: the absence list keyed on content, a plain assignment seen as a seam; AC-3's list is empty of sites (2026-12-24)
+
+Commit: `791b405f2fe199f4705c4fa7d39300231ea1aec9` — "test: the absence list keyed on content and a plain assignment seen as a seam (F-55 S3-7)", on
+`fff1ac9b7241` (S3-6), at 23:25:29 CET on 2026-12-24, on the reviewer's word after the worktree gate below: 3 files changed, 302 insertions(+), 65 deletions(-) —
+two under `tests/_support/` (+140 −55: `f55.py` 131/50, `f76.py` 9/5) and `tests/test_f55.py` (+162 −10); no new file; tree `a4eedfd11d10c687`. Author
+and committer the owner, no trailer (`scripts/check_commit_attribution.py fff1ac9b7241..791b405f2fe1`: 1 checked, 0 violations; the
+whole range `main..791b405f2fe1`: 63, 0). The commit is what both gates read: its patch in the plain form, `git diff fff1ac9b7241 791b405f2fe1
+| shasum -a 256`, is `2f5cae0f6efc1ccd` (31,750 bytes) — the worktree's diff before the commit, the dry clone's, the tree the dry gate and the worktree gate ran on.
+Nothing is pushed.
+
+**What changes.** (1) Item 1 of the list, the references guard: an entry of `ASSERTED_ABSENT` (tests/_support/f55.py) was keyed on its line number, so an edit
+above it moved the entry off its reference. An entry is now `(path, scope, module, name, reason)`; the scope is the enclosing test function's, outermost
+first, and `<module>` at top level. A reference that moves keeps its entry; an entry that matches nothing is still red. (2) Item 7, the seam guard:
+`seam_report()` saw only `*.setattr(...)` calls. A plain assignment of a factory module's attribute is now judged as a setattr call is — live, dead, or
+no seam at all — for `Assign` (attribute targets, unpacking included), `AnnAssign` with a value and `AugAssign`; its family counts the assignment
+statements on its name. (3) The consequence in `tests/_support/f76.py`: **`park_stale`'s re-set of the real gates is made complete on its six bindings**
+(`gaterun.run_l0`, `sweep.run_l0`, `acceptrecovery.run_l0`; `orch.run_l1`, `sweep.run_l1`, `acceptrecovery.run_l1`) — the widened guard named four partial
+seams there. **This is a BEHAVIOUR change in a test helper (the reviewer's ruling (a), 20:04); its effect was recorded, not assumed:** every file that names
+`park_stale`, named by ast and never typed — `tests/test_f54.py` and `tests/test_f76.py` — was recorded before and after the cut, in the gate's environment
+from an emptied root, and compared by the fifth form: every test's git calls the same (test_f54 776 calls in 6 tests on each side; test_f76 5,119 in 3).
+The helper's re-set is complete, and no recorded call moved. (4) `test_ac_6_every_reference_follows_the_code`'s planted proofs are re-keyed: another
+name, and a line-keyed entry refused by its shape. (5) `tests/test_f55.py` gains two tests, `test_an_absence_entry_is_keyed_on_content_not_on_its_line`
+and `test_a_name_set_on_a_module_by_plain_assignment_is_a_seam`. **They are proofs, not pins:** RED on S3-6's tree — the guards did not yet see what each
+asserts — and GREEN from the cut on. No file under `factory/` changes.
+
+**Why.** AC-3's list is empty of sites from S3-6 on; items 1 and 7 are its two lasting guards, so that a later edit cannot quietly undo what the cut
+established: a reference cannot drop out of the absence list by moving, and a seam cannot hide in an assignment.
+
+**The readings on the trees.** Measured on S3-6's tree before any edit: the seam guard read 915 seams (dead 0, irrelevant 178, live 737); eleven plain
+assignments on a factory module stood in five files, and 826 other attribute assignments (`self.…` mostly) were no seam; under the widened guard 926 seams,
+of which the four in `tests/_support/f76.py` read DEAD — "partial: no longer reaches factory.pipeline.acceptrecovery:_recover_accept_leased"; with f76's
+re-set complete, 934 seams and dead 0. The proposal was accepted at 20:04 with four rulings: the re-set made complete but its effect recorded; the scope form
+`(path, scope, module, name, reason)`; no exemption list; `conftest.py`'s assignment as an ordinary live seam.
+- **The stand-in proof** (three runs on a stand-in at S3-6's commit with a venv of its own): run 3 stands (20:54:31 to 21:15:26) — the two proofs RED
+before the cut (2 failed, each by its own assert, each state read from the junit itself), GREEN after it beside the two guards' tests; the fifteen guards
+and `test_ac_3` green; S3-6's seven pins green; `tests/test_f76.py` green; the driver's four proof rows (an anchor not on the tree, a killer that selects
+nothing, a plant the killer cannot see — BAD, BAD, SURVIVED — and one real row KILLED); 21 of 21 rows killed. Two faults of the builder's are owned here:
+run 2 stopped because its reader of the junit counted pytest's summary word (`failed`) where the junit's tag is `failure`; and the proofs' file had its first
+form overwritten in place before any lane read it — against the rule that first forms are moved aside, never replaced.
+- **The before lane** (21:17:49 to 21:20:53), on the clean tree of S3-6's commit: the sample named by ast — two files; one run under xdist; 15 passed;
+5,895 git calls; 9 test ids reached git.
+- **THE BUILD LANE STOPPED ONCE AT A TOOL PATH (21:22:03 to 21:24:08, its exit 4).** Twenty steps stood — the proofs appended and read RED, the red record
+written from that junit, the cut, the guards and the pins green — and step 4e, ruff and pyright, found no pyright tool where the lane named it: the tool
+stands in another folder, the lane's head held no list of the files its steps call by path, and no proof had reached that step. The lane stopped there and
+nothing was let stand. What followed (the reviewer, 21:27): the lane's head names EVERY file it calls by path, in four lists checked before anything else
+is read; the rehearsal tool holds those lists against the lane's own text and refuses a call whose file stands nowhere; and the head's own text, run in a
+mirror with one file left out, refuses and names it — proven for one file of each folder. The lane's ruff-and-pyright lines are run for real in the proof
+of the lane's checks (clean stands; a missing tool, a ruff red and a pyright red each stop the lane). The clone of record was restored to the commit and
+read clean in the lane's head before run 2.
+- **The build lane, run 2** (21:32:55 to 21:57:30): every step stood — the two proofs RED before the cut and GREEN after it; the fifteen guards and
+`test_ac_3`; S3-6's seven pins; the sweep and the seam scan; ruff and pyright; THE READING OF RECORD, the 21 rows each planted alone on the cut tree and
+read killed by its test (21 killed, 0 survived, 0 wrong; the tree's fingerprint the same at the end); the after side recorded in the same form and joined;
+**by the fifth form 2 of 2 files equal — every test's git calls the same**; and the two files read whole, single file: 15 passed.
+- **The dry gate**, on the clone holding the proofs and the cut, 22:01:19 to 22:34:51: ruff clean; pyright 0/0; 2,094 passed / 2 skipped / 1 warning in
+0:31:00 — **NO red: the two proofs PASSED, `test_ac_3` PASSED, and the known residual PASSED**; 2,096 tests recounted by id, S3-6's 2,094 plus the two
+proofs; the credential scans 20 passed in 0:02:23; the tree's fingerprint `f7432c6cc8d19ba7` by the GATE's function the same before and after; junit sha256
+`fdde88f9a9e078c7`. The reader's verdict: CLEAN — 65 required tests green. The one-minute load was 25 or more at one of the run's 34 readings (26.41).
+ACCEPTED BY THE REVIEWER.
+- **THE RESIDUAL, BY NAME:** `tests/test_f121.py::test_the_scan_in_a_partial_clone` — intermittent under xdist load and green alone. It PASSED in the dry
+gate and FIRED in the worktree gate, under a one-minute load that read 25 or more at 19 of 35 readings (highest 106.71, while another project's two serial
+test suites ran beside the gate). Its message was `factory.gates.GateError: cannot scan the commits for credentials: git grep exited 128: file but not in
+the object database.` and its frames under `factory/sentinels.py` were at `1265`, `1632` and `1796` — those of S3-4's gates. Neither `sentinels.py` nor
+`test_f121.py` is among the three paths; it is no behaviour of this cut, and the reading names it, never counting it.
+- **Each fingerprint is named by its formula.** The same tree has two numbers: by the dry gate's function (a private build script), which hashes the status lines
+with their last newline and then the diff, `f7432c6cc8d19ba7`; by the plants' function, which joins the status lines without that newline and then the
+diff, `27536ea5a7474c2e` — the build lane's rows and the worktree gate stand on the second. They are never compared one with the other.
+- **The worktree took the same tree**: the two scripts proven in their worktree form on two proof trees — the RED record written there by its own tool
+from a planted junit, `cut` refused without the record and with one naming another file; the equality tool proven on mirrors (its first form kept S3-6's
+rule for the tests file, which here also carries the cut's two edits, and its own known case read NOT EQUAL: the tool's rule, not the trees — mended,
+and proven again); the worktree reader on eleven cases; the apply in the worktree at every step (22:42:41 to 22:44:50): the two proofs read RED on the
+worktree's own S3-6 tree and its own red record written from that junit; the cut; the checks green; the equality proof — the whole tracked patch's hash
+on both sides (`2f5cae0f6efc1ccd`, 31,750 bytes), every changed file's bytes, no new file, both fingerprints by their formulas: EQUAL. No planted row was
+read in the worktree. The diff was reviewed before the gate.
+- **The worktree gate**, on the worktree's own venv, 22:48:27 to 23:23:34: ruff clean; pyright 0/0; 1 failed / 2,093 passed / 2 skipped / 1 warning in
+0:32:43 — the known residual by id, NAMED, never counted; 2,096 tests recounted by id, the same ids as the dry gate's, and only the residual's state
+moved; the scans 20 passed in 0:02:15; the tree's fingerprint `27536ea5a7474c2e` by the PLANTS' function the same before and after; junit sha256
+`d8d1b85ec7e87613`. The reader's worktree form reads that log CLEAN; 65 required tests green. No timeout or wall-clock red occurred, so nothing was void.
+ACCEPTED BY THE REVIEWER; the commit approved on the same reading; the commit verified and its full code review found no important issue.
+
+**The rows of this commit.** The 21 rows, one a guard change: ten for item 1 (the entry's shape and its matching; the scope of a reference and of a
+from-import; a stale entry; an entry entered twice; an entry keyed on a line) and eleven for item 7 (an unpacked, an annotated and an augmented
+assignment; an annotation alone; a plain assignment always live; the guard reading no assignment; a family not counting an assignment statement; a target
+taken as no seam's name; and the three of `park_stale` — its re-set made partial again, one binding lost, its restore made partial again). By killer: the
+first proof 4, `test_ac_6_every_reference_follows_the_code` 6, the second proof 8, `test_ac_6` 3. Each planted alone on the cut tree and read killed:
+21 killed, 0 survived, 0 wrong. Beside those, the draft lists the 195 changed lines under `tests/_support/` — their killers are typed by S3's battery
+lane, not by hand.
+
+**For the owner's eye.** AC-3's list names NO site after S3-6, and from this commit its two lasting guards are in. One test helper changed behaviour:
+`park_stale` in tests/_support/f76.py now re-sets the real gates on all six bindings its patch fakes, where it re-set two — and no recorded git call
+moved. Sites left unhardened by design in F-55 are listed for the hardening WO. The known residual: passed in the dry gate, fired in the worktree gate
+under a high load; a reading names it when it fires, never counting it; it is no behaviour of this cut.
+
+**Open, and where it goes.** (1) The whole-suite recording after S3-7 against the record before S3-2, read with the recorder check; then S3's battery
+on this head; then S4. (2) The partial-clone residual has no fix in F-55: it fires under xdist load and passes alone; where its fix goes is the owner's
+to say. (3) The rows' killers of the changed lines under `tests/_support/`: S3's battery lane. (4) The lane's end line takes the wrong field of the
+tree's fingerprint (the number stands in the rows' own line): to mend in the lane's next form.
+
+#### S3-8 — the git hardening's words pinned by a test, and S3's battery read whole: 410 of 411 rows killed, one named (2026-12-25)
+
+Commit: `2b5b4bcbdbc474871d19eb9d28f903bb57e51be9` — "test: pin the git hardening's words (F-55 S3-8)", on `791b405f2fe1` (S3-7), at 07:35:28 CET on
+2026-12-25, on the reviewer's word after the worktree gate below: 1 file changed, 68 insertions(+) — `tests/test_f55.py`; no new file; tree
+`1327b678161859a8`. Author and committer the owner, no trailer (`scripts/check_commit_attribution.py 791b405f2fe1..2b5b4bcbdbc4`: 1 commit(s) checked,
+0 violation(s); the whole range `main..2b5b4bcbdbc4`: 64 commit(s) checked, 0 violation(s)). The commit is what both gates read: its patch in the
+plain form, `git diff 791b405f2fe1 2b5b4bcbdbc4 | shasum -a 256`, is `4e17e6dbaad43cfa` (4515 bytes) — the mended diff the reviewer accepted at 06:16
+by the same number, and the worktree's diff before the commit. Nothing is pushed.
+
+**What changes.** One test, `test_the_git_hardening_is_exactly_its_four_words` in tests/test_f55.py (+68 lines). It asserts that `GIT_HARDENING`
+equals exactly its four items — (`-c`, `core.hooksPath=/dev/null`, `-c`, `core.fsmonitor=false`) — and that `factory/gitcmd.py` is their one
+definition, read by ast over every module of the package: nothing else binds the name, and no module imports it from a module other than
+`factory.gitcmd`. **It is a pin:** RED on each of its own rows below, each planted alone and read killed by it; GREEN on the tree. No file under
+`factory/` changes. The public wording, as ruled: the hardening's words are now pinned by a test.
+
+**Why.** The reviewer's ruling of 05:27: "This is a real gap and security-relevant: no test pins the hardening's actual words." Two parts: the driver
+may take a killer from any file under tests/, named by its full test id; and the value gap gets a new pin in its own commit. As ruled, this entry does
+not describe the gap's exploit.
+
+**The diff was reviewed before its gates** (the reviewer, 06:14): one gap closed first — "An import that binds the name through `as` isn't caught":
+`from x import y as GIT_HARDENING` and `import x as GIT_HARDENING` bound the name unseen, because the checks read alias.name only. "The pair (the old
+draft green on both new plants, the mended one red) is exactly the proof." The mended diff, its asname branch ahead of the by-name ImportFrom branch,
+was accepted at 06:16.
+
+**The readings on the trees.**
+
+- **The dry gate**, on the clone holding the pin uncommitted at S3-7's commit, 06:26:46 to 06:57:10: ruff clean; pyright 0 errors, 0 warnings, 0
+informations; 2095 passed, 2 skipped, 1 warning in 1683.32s (0:28:03) — NO red: the pin PASSED and the known residual PASSED; 2,097 tests recounted by
+id, S3-7's 2,096 plus the pin; the credential scans 20 passed in 133.02s (0:02:13); the tree's fingerprint `55b66e76932f77d4` by the GATE's function
+the same before and after; junit sha256 `d4cca92ba70ffaaa`. The one-minute load was 25 or more at 8 of 30 readings (highest 28.51); no red occurred,
+so nothing was void. ACCEPTED BY THE REVIEWER (07:00).
+
+- **The worktree gate**, on the worktree's own venv, 07:01:32 to 07:33:17: ruff clean; pyright 0 errors, 0 warnings, 0 informations; 2095 passed, 2
+skipped, 1 warning in 1765.61s (0:29:25) — NO red; 2,097 tests recounted by id, the same ids as the dry gate's; the scans 20 passed in 131.85s
+(0:02:11); the tree's fingerprint `61afdd4972fef382` by the PLANTS' function the same before and after; junit sha256 `32e4fd94229cd6da`; the
+one-minute load 25 or more at 8 of 32 readings (highest 78.48); no timeout or wall-clock red occurred, so nothing was void. ACCEPTED BY THE REVIEWER;
+the commit approved on the same reading (07:36); the commit VERIFIED (07:38) and its full code review found no important issue (07:45).
+
+- **Each fingerprint is named by its formula.** The dry gate's `55b66e76932f77d4` is by the GATE's function (a private build script), on the dry clone; the
+worktree gate's `61afdd4972fef382` by the PLANTS' function, the owner's four untracked paths left out. They are never compared one with the other.
+
+**S3's battery, read whole.** The reviewer's ruling of 06:32: a stand-in of the NEW head after the commit, the driver proven on it with its marker
+naming that head, the rows read there after 12:00; a second pin file (a private record).
+
+- **Part One — the rows of S3-4, S3-5, S3-6 and S3-7 and of Parts B1, B2 and B3, 291 rows in seven files — was read on the stand-in `sfa-s37battery`
+at S3-7's commit `791b405f2fe1`**, before the pin existed: run 1 (04:14:51 to 04:35:53; 4 rows files; the driver `153b1f41aad6864a`, its proof
+a private record) and run 2, a resume (05:51:32 to 06:04:04; 7 rows files; the driver `84410e18d62954c7`, its proof
+a private record), each ending "every row read is killed". The progress file: 291 lines, 291 KILLED, 291 distinct ids — "THE S3
+BATTERY: 291 of 291 killed." (the reviewer, 06:08). One fault of the lane's is owned here: its copy of run 2's reading "took run 1's reading by glob
+order; the record is plants-head.reading-2.txt"; the lane was mended to pick the reading by run number, and the mend rehearsed on five cases.
+
+- **Part Two — the pin's own rows and the new parts B3b, B4, B6, B7a and B7b, 120 rows in six files — was read on the stand-in `sfa-s37battery-r2` at
+`2b5b4bcbdbc4`**, the driver `70a49dbf936c2845` with its proof a private record (12:11:01). Four runs; each of the first three
+stopped at its first row not killed and came to the reviewer:
+
+  - **Run 1** (12:15:04 to 12:16:25): 14 rows read, 13 KILLED, 1 SURVIVED — `S38-l1-the-name-bound-again-an-import-from-another-module`. The ruling
+(12:27): "the plant was wrong, the driver was right, and an error is no kill" — the plant could not import. Naming the row out was refused — "Every
+refusal layer needs its own killer": the pin's rule (b), imported from another module, keeps its killer. The row was re-typed as a GUARDED import
+(`try:` / `from factory.runs import GIT_HARDENING` / `except ImportError:` / `pass`), which binds nothing at run time and stays in the source the pin
+reads; the relative-import row the same way, with `from .runs import GIT_HARDENING`; and the from-import-as row as `from factory.runs import gitcmd as
+GIT_HARDENING`. "The re-typed rows get NEW ids (suffix `-r2`), so no id names two plants." A PREFLIGHT BY IMPORT on a scratch copy became the fixed
+form for every unread row: "A parse check is not an import check: that is the lesson of this stop." Before the resume one B4 row came to the reviewer
+(12:38); naming it out was refused — "A pin DOES walk an error branch" — and it was re-typed as `B4-pipeline-gitio-import-2-r2`: the anchor `from
+factory.runs import RunDir, RunError` becomes `from factory.runs import RunDir` and `RunError = RuntimeError`, "That plant STANDS (the module imports)
+and rebinds the name to another class", its red an isinstance assert in tests/test_f45.py's `test_ac_3`. The builder's owned fault: the preflight
+lesson of the morning had not been applied to these rows.
+
+  - **Run 2** (a resume, 12:38:01 to 12:43:30): 64 rows read, 63 KILLED, 1 WRONG — `B7a-git-rule-module-4673-the-home-named-another-file`, a red
+without the name it owes: the guard went red — "AssertionError: factory/gitcmdx.py: the one home of git is not there" — and named no site, and the
+site rule, ruled for a call planted back in the package, read it WRONG; the same row, read by the plain rule in run 3, was KILLED. The ruling (12:58):
+"The confinement is by the PLANT's file, under tests/_support/, not by the killer's id." — a plant in the guard's own source asks whether breaking the
+guard turns something red (the S3-7 precedent); "For a guard row, KILLED means the killer's junit state is `failed`. An `error` (collection or
+fixture) is never a kill". The driver's proof got a case on each side and ran again (a private record, 13:17:01, the driver
+`40bcc57189028187`). "A weakened guard stays GREEN on a clean tree": a guard row whose only killer is test_ac_3 and which survives is a real gap. The
+RULES preflight — the driver's own functions over every unread row — became the fixed form beside the import preflight. The builder's owned fault:
+this part had not been swept against the driver's rules.
+
+  - **Run 3** (a resume, 13:20:35 to 13:24:21): 40 rows read, 39 KILLED, 1 SURVIVED — `B7b-f55-scope-of-4868-a-top-level-scope-named-another-way`. The
+six test_ac_3 guard rows were sent with their first E lines and read (13:33): "4673 and 4709 are the guard judging the tree. 4681, 4714, 4720 and 4742
+are crashes of the guard (NameError ×2, TypeError ×2): kills of a guard mutant, as ruled, and the ledger names them as crashes." THE STOPPED ROW:
+neither of the builder's two proposals as written — the contract gets its pin in S4, not committed yet and already editing tests/test_f55.py. So the
+row is NAMED at this head by its maker, its proof by RUNNING (the plant on the stand-in, the whole of tests/test_f55.py read once, expected green,
+named first and alone): named at 2b5b4bcb: no test then told the scope's fallback; pinned in S4 by
+test_the_scope_of_a_reference_is_what_an_absence_entry_names. The builder's owned fault: a "NAMED: nothing" note written without the read.
+
+  - **Run 4** (a resume, 13:50:22 to 13:51:44): 119 rows given, 4 to read, 4 KILLED — `B7b-f55-unbound-reference-violations-4912-no-file-read`,
+`B7b-f55-unbound-reference-violations-4918-a-stale-entry-never-named`, and the two park rows
+`B7b-f76-park-stale-237-a-binding-left-out-of-what-the-park-saves` and `B7b-f76-park-stale-238-a-binding-left-out-of-what-the-park-saves-2`. "The two
+park rows are crashes of the helper under a `failed` junit, so the ledger names them as crashes too." The fourth plant at `_enclosing_scope`'s line
+1744 (the order) was accepted; its line is named in the readings.
+
+  - **THE READING (the reviewer, 13:56):** "119 ids across the six rows files, each with exactly one KILLED line, none missing, no KILLED id outside
+the files." As the files stand: s38-rows.json 20; b3b-rows.json 19; b4-rows.json 21; b6-rows.json 16; b7a-rows.json 36; b7b-rows.json 7. The progress
+file keeps the history beside the kills: two SURVIVED lines and one WRONG, the ids since replaced or named.
+
+- **The kind of each kill, read from the driver's own planted junits** (a tool over the records, a private build script, proven on them first): of the 119
+kills 75 are by an assertion and 44 by a raise. By part: the battery's private rows file — an assertion 20; the battery's private rows file — an assertion 19; the battery's private rows file —
+AttributeError 19; an assertion 1; factory.wip.WipError 1; the battery's private rows file — NameError 11; AttributeError 3; an assertion 2; the battery's private rows file — an
+assertion 29; NameError 4; TypeError 2; AttributeError 1; the battery's private rows file — an assertion 4; ValueError 2; TypeError 1. B4's twenty raises are counted
+under B4's own rule — a raise in the pin's body is a kill only when the failure names what the plant changed — and B6's fourteen are a limit of those
+rows (the next paragraph). In the two guard parts, the ten kills that are crashes of a guard or of a helper under a `failed` junit — kills of a mutant
+— are named here by id and exception: `B7a-git-rule-git-call-sites-4714-a-parameter-renamed` (NameError);
+`B7a-git-rule-git-call-sites-4720-the-root-read-the-other-way-round` (TypeError); `B7a-git-rule-git-call-violations-4742-a-default-given-to-the-root`
+(TypeError); `B7a-git-rule-is-git-first-4690-a-parameter-renamed` (NameError); `B7a-git-rule-names-bound-to-git-4681-a-parameter-renamed` (NameError);
+`B7a-git-rule-names-bound-to-git-4686-an-unpacked-target-read-as-one` (AttributeError); `B7a-git-rule-shell-mentions-git-4705-a-parameter-renamed`
+(NameError); `B7b-f55-unbound-in-4861-line-numbers-read-as-records` (TypeError); `B7b-f76-park-stale-237-a-binding-left-out-of-what-the-park-saves`
+(ValueError); `B7b-f76-park-stale-238-a-binding-left-out-of-what-the-park-saves-2` (ValueError).
+
+- **B6's fourteen, a limit of those rows (the reviewer's ruling, 19:12).** A B6 plant (`gitcmd.` read as `subprocess.`) is no realistic bypass; a real
+one would build `subprocess.run(["git", …])` with its import, and that case is proven elsewhere in the battery — the S3 site-rule rows plant git calls
+back by hand in the package, and the guard names each site ("103 of 103 killed, all 20 guard rows naming their site"). So B6's fourteen raise-kills
+prove only that the call must go through gitcmd's names, not that the pin's argv assertion fires on its line: in each, the planted call raises in the
+package before the pin asserts what the call passes — eleven times "NameError: name 'subprocess' is not defined", three times an AttributeError on
+subprocess. Only in importer.py and session.py, which still import subprocess, does the pin's own assert do the killing.
+
+- **The map of the S3 range** — from f59021da to the S3-8 commit, its scope ruled at 07:04 and counted per path class; nine runs, the ninth file-only:
+"# THE MAP SETTLES EVERY CHANGED LINE | leftover 0 | rows loaded 410 | named lines 10" — the rows loaded are the battery's 410. By class: factory/ and
+.factory/project.yaml — `added 296 = row 233 + inside an anchor 5 + named 4 + retired 54 | LEFTOVER 0 -> SETTLED`, `removed 193 = put back by a row 79
++ converted call 53 + edited, its line in place with a row 24 + retired 37 | LEFTOVER 0 -> SETTLED`; tests/_support/ (guard code) — `added 198 = row
+104 + inside an anchor 87 + named 1 + retired 6 | LEFTOVER 0 -> SETTLED`, `removed 69 = put back by a row 2 + converted call 0 + edited, its line in
+place with a row 27 + retired 40 | LEFTOVER 0 -> SETTLED`; tests/ (the pins and proofs: counted, not rows) — 1,791 test lines, the killers.
+
+**The rows of this commit.** The pin's own 20 (the battery's private rows file), each planted alone and read killed by
+`test_the_git_hardening_is_exactly_its_four_words`: the hardening's VALUE changed in each of its four items in turn and its two pairs swapped, four
+items kept in each (5 rows in factory/gitcmd.py); the name BOUND A SECOND TIME or imported from another module in factory/l1.py (14 rows: an
+assignment, a parameter, a loop target, an except-as, a comprehension target, a walrus, a with-as, a def of that name, an attribute of the module set,
+a setattr call, an import as, and the three re-typed rows — a guarded import, a guarded relative import from a sibling, a from-import as); and the
+same in its old home factory/runs.py (1 row).
+
+**For the owner's eye.** The hardening's words are pinned by a test. S3's battery is read whole on this head: 291 rows in Part One, all killed; 119 of
+120 in Part Two killed, one named and pinned in S4. A verdict says KILLED; what made the killer red is named: 20 raises under B4's rule, B6's fourteen
+where the pin's own assertion is never reached — a limit of those rows, the realistic case being the site-rule rows' — and 10 crashes of a guard or a
+helper. Sites left unhardened by design in F-55 are listed for the hardening WO. The known residual: PASSED in both gates of this commit.
+
+**Open, and where it goes.** (1) One row NAMED at this head — the scope's fallback — pinned in S4 by
+`test_the_scope_of_a_reference_is_what_an_absence_entry_names`; S4's battery reads that pin's rows. (2) B6's stricter rows — the module importable,
+the attribute present, the pin's assert doing the kill — go on the private follow-up list as one line; no second lane in F-55. (3) A kill's kind is
+read from the planted junit and counted in every reading from here on, before the report. (4) AC-4(d)'s base-comparing guards: a plan of its own. (5)
+The partial-clone residual has no fix in F-55: where its fix goes is the owner's to say.
+
+#### S4 — the docs guard reads the package's own text, and the scope of a reference is pinned; a second commit tells the guard's own readers (2026-12-25)
+
+Commits: two. `34ee7fdf35073dd1788bb47310c3718b5bbba3c3` — "test: the docs guard reads the package's own text, and the scope of a reference is pinned
+(F-55 S4)", on `2b5b4bcbdbc4` (S3-8), at 16:47:26 CET on 2026-12-25, on the reviewer's word after the worktree gate below: 8 files changed, 426
+insertions(+), 7 deletions(−) — README.md +9 −0, factory/eval.py +1 −1, factory/publish.py +1 −1, factory/rehearsal.py +2 −2, tests/_support/f101.py
++1 −1, tests/_support/f55.py +200 −1, tests/_support/f96.py +1 −1, tests/test_f55.py +211 −0; no new file; tree `5841d1b72bc5074d`. And
+`6ff48531d7b0e581a4d043fb4ae708610fad1f14` — "test: doc_violations() carries the package's text, and moved_constants() its real homes (F-55 S4)", on
+`34ee7fdf3507`, at 19:23:15 CET on 2026-12-25, on the reviewer's word after its own worktree gate: 2 files changed, 36 insertions(+), 0 deletions(−) —
+tests/_support/f55.py +3 −0, tests/test_f55.py +33 −0; no new file; tree `734938963b7dee77`. Author and committer the owner, no trailer
+(`scripts/check_commit_attribution.py` on each commit and on the whole range `main..6ff48531d7b0`: 1 commit(s) checked, 0 violation(s); 1 commit(s)
+checked, 0 violation(s); 66 commit(s) checked, 0 violation(s)). The patches in the plain form: `git diff 2b5b4bcbdbc4 34ee7fdf3507 | shasum -a 256` is
+`5922aee24b66ddc5` (29,431 bytes); `git diff 34ee7fdf3507 6ff48531d7b0 | shasum -a 256` is `7727263848fd1c8d` (3,089 bytes) — the worktree's diff
+before each commit, read, not assumed. Each commit was verified by the reviewer and given a full code review that found no important issue. Nothing is
+pushed.
+
+**What the first commit changes.** (1) The docs guard (`test_ac_7`) reads the package's own text too: every docstring (by ast) and every comment (by
+tokenize) under factory/ and tests/_support/, where a dotted reference to a moved name at its old home is a violation — `code_doc_violations()`,
+carried into `doc_violations()` by one line. (2) The moved constants are read off the base and the tree (`assignments_at_base`, `assignments_now`,
+`moved_constants()`), never hand-kept; a constant is listed at its NEW homes only, the modules that did not bind it at the base; callables bound by
+assignment (ci_clock, ci_sleep) count as moved names; GIT_HARDENING (runs → gitcmd) joins the list. (3) The five places that named a moved name at its
+old home now name its new one — three lines under factory/ are doc lines (publish.py, rehearsal.py, eval.py: eval's now names
+`factory.pipeline.reviewrun.run_verifier_fanout`), and two under tests/_support/ (f101.py, f96.py: f96's now names
+`factory.pipeline.accounting._QUOTA`, the fifth, found by the guard "where a read by hand didn't"). (4) The README's Setup paragraph says why a
+sandboxed process cannot import a checkout under $HOME. (5) tests/test_f55.py gains five tests:
+`test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_is_a_violation`, `test_a_constant_still_bound_at_its_base_home_is_not_moved`,
+`test_module_level_assignments_are_read_by_ast`, `test_the_package_s_own_text_names_no_moved_name_at_its_old_home`,
+`test_the_scope_of_a_reference_is_what_an_absence_entry_names`. The last is the pin of the scope of a reference: an absence entry lets a reference
+through only in its scope — `<module>` at a file's top level, a nested function's its enclosing functions outermost first, joined by "."; it is the
+row NAMED at S3-8's head, now pinned. The new tests are entered in the suite's registries, SOURCE_READERS and ASSERTED_ABSENT. No module of the
+package moves. Left as they stand, as ruled: the three string seams — seams on the importer's binding, live by the guard. **Known limit, as
+accepted:** bindings inside a top-level `if`, `try` or `with` are not read by `_module_level_assignments`; every factory module at the base was
+checked by ast and none binds a constant there, so the gap is empty today.
+
+**Why.** AC-7 is this work order's own criterion, and the doc sweep found five places whose text still named a moved name at its old home. The
+reviewer's ruling of 09:36: "(1) YES, close it inside F-55, because AC-7 is this WO's own criterion." "Extend the docs guard so it also reads the
+docstrings and comments of factory/ and tests/_support/ (by tokenize or ast, not grep)."
+
+**The diff's path through the reviewer.** On a dry clone at S3-8's commit, before the worktree was touched: the guard's shape ("moved_constants() read
+off the base and the tree, not hand-kept"), its forced failure (a constant planted at a new module while still bound at its base home is not "moved"),
+the NEW homes only, the REASON_CAP case (accounting.py alone is its home; a docstring naming factory.eval.REASON_CAP or
+factory.scoperequest.REASON_CAP is no violation, for those are their own constants), and the diff accepted whole (eight files, +352 −7 at that
+reading). Then the pin, written red-first: four plants on the dry clone, each read killed by the pin — twice, 4 of 4 both times (the fallback renamed,
+the fallback made empty, the join, the order): "the pin is ACCEPTED"; "the four reds name the scope each one got"; "They enter S4's battery as plain
+rows." The pair the ruling asked for: the guard on the pre-sweep text RED, after the line changes GREEN.
+
+**The readings on the trees — the first commit.**
+
+- **THE FIRST DRY GATE, s4** (14:09:29 to 14:40:04): ruff clean; pyright 0 errors, 0 warnings, 0 informations; 3 failed, 2097 passed, 2 skipped, 1
+warning in 1696.96s (0:28:16) — three RED, all three guards: test_ac_6, test_ac_6_every_reference_follows_the_code and
+test_a_source_reader_is_judged_on_what_it_names. The new tests were not yet entered in the suite's registries. Not void — no red was a timeout or a
+wall. The ruling (14:47): "The guards did their job: a deliberate dotted string to a name the module does not bind is exactly what ASSERTED_ABSENT
+exists for, and a test that names the split modules' sources is a reader." "Hiding the strings from the census stays refused, as you said." The mends:
+the SOURCE_READERS entries in a precedent's form, two ASSERTED_ABSENT entries keyed on content — all through apply_s4.py's guard stage. **The
+builder's owned fault:** the pre-gate read, a fixed step since S3-7, had been skipped for this gate. "Your owned fault (the pre-gate read skipped for
+S4): noted. It costs a gate. Make it the fixed first step of every gate." From here it is: "The PRE-GATE read, single file, before any gate, from now
+on for every diff". One more of the builder's, in the reviewer's words of 14:07: "A slip of the 16-space kind: re-read your own diff before the reads,
+every time." The one-minute load was 25 or more at 2 of 31 readings (highest 25.39); its cause the reviewer read with ps at 14:26: "the load is mostly
+the gate itself (xdist workers and the fixtures' venv builds), plus Spotlight's mds_stores at about 91% and another project's server that had just
+started." A lesson of mine, in their words: "the reading names the load's cause as it is, not as assumed."
+
+- **The dry gate, s4b** (15:07:25 to 15:41:08): 1 failed, 2099 passed, 2 skipped, 1 warning in 1881.34s (0:31:21) — one red, the known residual by id,
+NAMED, never counted; 2,102 tests recounted by id, S3-8's 2,097 plus the five; the scans 20 passed in 134.18s (0:02:14); the tree's fingerprint
+`c475e1a3e8b0d814` by the GATE's function the same before and after; junit sha256 `46ba3627b6205915`. The reader's verdict: CLEAN — every id of the
+baseline in its state, S4's 5 tests green, every step as wanted | the known residual FIRED and is named, never counted. The one-minute load was 25 or
+more at 15 of 34 readings (highest 67.58); the gate ran on, as ruled: "let the gate run. Stopping it costs the same re-run that a void red would, and
+a clean result under this load is still clean." No timeout or wall was met, so nothing was void. "the s4b gate is ACCEPTED as CLEAN, pending the
+alone-reads."
+
+- **The known residual's alone-reads.** Ten on the dry clone (15:45:36): 10 of 10 alone-reads passed, 0 not | the known residual
+tests/test_f121.py::test_the_scan_in_a_partial_clone | the load never above 25 at a read's start. The reviewer changed the form for the worktree's
+gate: "read it ten times on the WORKTREE's own venv, in the worktree, not on the dry clone's." Ten there (16:38:50): 10 of 10 alone-reads passed, 0
+not | the known residual tests/test_f121.py::test_the_scan_in_a_partial_clone | the load never above 25 at a read's start | in the worktree on its own
+venv — the worktree's fingerprint, status and diff the same after.
+
+- **The worktree took the same tree**: apply_s4.py's two stages (the guard: tests/_support/f55.py and tests/test_f55.py; the lines:
+factory/publish.py, factory/eval.py, factory/rehearsal.py, tests/_support/f101.py, tests/_support/f96.py, README.md); the equality tool: EQUAL — 8 of
+8 files the same bytes; the tracked status lines the same; the diff against HEAD the same bytes; no untracked path but the owner's four; the
+launcher's rehearsal: THE PROOF OF THE ONE-ARGUMENT FORM: 7 stood, 0 not; the pre-gate read in the worktree, 14 of 14 by id.
+
+- **The worktree gate, s4w** (15:53:47 to 16:28:31): 1 failed, 2099 passed, 2 skipped, 1 warning in 1945.78s (0:32:25) — the known residual by id,
+NAMED, never counted; 2,102 tests recounted by id, the same ids as the dry gate's; the scans 20 passed in 131.02s (0:02:11); the tree's fingerprint
+`bb719f1ce8e5deb7` by the PLANTS' function the same before and after; junit sha256 `8bcb0f833e3942e5`; the one-minute load 25 or more at 17 of 35
+readings (highest 58.57); no timeout or wall-clock red occurred, so nothing was void. The reader's verdict: CLEAN — every id of the baseline in its
+state, S4's 5 tests green, every step as wanted | the known residual FIRED and is named, never counted. "s4w is ACCEPTED as CLEAN, pending the
+alone-reads." And of the message: "the commit message is read and ACCEPTED as drafted." The commit approved on ten of ten alone-reads; the commit
+verified and reviewed.
+
+**The second commit.** Two tests tell what no test told of the docs guard's own code. The reviewer (17:12): "YES to the test, and ONE MORE in the same
+commit"; "Read those facts off the tree before you write them; never type them." What goes in:
+`test_what_the_package_s_text_names_is_carried_by_doc_violations` — `code_doc_violations()` replaced by its name in the guard's module; what it names
+is in `doc_violations()`'s list; with the line that carries it dropped, the list is empty and the test is red ("The carry test is ACCEPTED as
+written."); and `test_the_moved_constants_are_read_off_the_base_and_the_tree` — `moved_constants()` on the real base and tree: GIT_HARDENING's one
+home is factory/gitcmd.py, REASON_CAP's is factory/pipeline/accounting.py alone, and "eval.py and scoperequest.py keep their own REASON_CAP, so
+neither is a key for it" — its facts read off the tree by a tool before its lines were written from that reading; it is entered in SOURCE_READERS as a
+bare `Reader()`. Tests only: no file under factory/ moves.
+
+- **Its readings.** The registry entry proven live both ways: S4b's REGISTRY ENTRY PROVEN: 4 stood, 0 not. The four red-first rows, each read once
+with its own killer and the plant in: 4 RED ON ITS KILLER | 4 of 4 row(s) RED ON ITS KILLER. The pre-gate read on the dry clone r4: 16 of 16 by id.
+**The dry gate, s4bd** (17:56:18 to 18:31:42): 2102 passed, 2 skipped, 1 warning in 1981.61s (0:33:01) — NO red; 2,104 tests recounted by id; the
+scans 20 passed in 135.26s (0:02:15); the tree's fingerprint `e46e9c02401eee84` by the GATE's function the same before and after; junit sha256
+`c0fd935b6342b54e`; the one-minute load 25 or more at 4 of 35 readings (highest 28.50); no red occurred, so nothing was void. The reader's verdict:
+CLEAN — every id of the baseline in its state, S4b's 2 tests green, every step as wanted | the known residual did not fire Then the worktree: the two
+files applied at 18:37:12, byte for byte the dry clone's; the launcher's rehearsal THE PROOF OF THE ONE-ARGUMENT FORM: 7 stood, 0 not; the pre-gate
+read 16 of 16 by id. **The worktree gate, s4bw** (18:49:26 to 19:20:03): 2102 passed, 2 skipped, 1 warning in 1698.49s (0:28:18) — NO red; 2,104 tests
+recounted by id; the scans 20 passed in 132.57s (0:02:12); the tree's fingerprint `cc48f495f2e9eeac` by the PLANTS' function the same before and
+after; junit sha256 `9fbfafa6c6776959`; the one-minute load 25 or more at 5 of 31 readings (highest 26.92); no red occurred, so nothing was void. The
+reader's verdict: CLEAN — every id of the baseline in its state, S4b's 2 tests green, every step as wanted | the known residual did not fire The
+commit verified and reviewed.
+
+**The builder's owned faults in the second commit's making.** None reached a tree; a tool's own guard, or a reading before a first run, stopped each.
+(1) A load's cause written as read before it was read: "it was NOT read when I wrote it; I assumed it" — corrected to the reviewer at once; from there
+the cause is read with the process list before every report. (2) Tools first written wrong: the maker of the worktree gate's tools typed one old
+string as its source holds it where an earlier replacement had already turned the line, and refused at its first run; the worktree pre-gate read
+script, never run, carried two of the earlier stage's words in its lines — read whole before its first run and re-made; the lane's maker took three
+forms, each refused by its own check (the stand-in of the dry gate named for the battery's; the weekday window's own "12:00" read as a leftover). (3)
+The driver's proof's second form gave a row's line a newline the recorded lines carry none of — refused in a maker before any proof ran. (4) The probe
+called with a stand-in's bare name — refused at its first guard, nothing made. The lessons kept: a maker's strings are checked at once, by running it
+with its writes held; a derived script is read whole for the earlier stage's words before its first run.
+
+**S4's battery.** 126 rows in four files — b7c-rows.json 115; s4-scope-pin-rows.json 4; s4b-redfirst-rows.json 4; s4-rows.json 3; by killer:
+test_a_docstring_or_a_comment_naming_a_moved_name_at_its_old_home_is_a_violation 67; test_module_level_assignments_are_read_by_ast 20;
+test_the_moved_constants_are_read_off_the_base_and_the_tree 13; test_a_constant_still_bound_at_its_base_home_is_not_moved 12;
+test_the_scope_of_a_reference_is_what_an_absence_entry_names 4; test_ac_7 3; test_ac_6 3; test_ac_6_every_reference_follows_the_code 2;
+test_what_the_package_s_text_names_is_carried_by_doc_violations 1; test_the_package_s_own_text_names_no_moved_name_at_its_old_home 1; the plants by
+file: tests/_support/f55.py 123; factory/publish.py 1; factory/eval.py 1; tests/_support/f96.py 1. Two of the doc sweep's five old homes are NAMED,
+not typed, and thirteen of the docs guard's own code rows are named by their whole-file reads (next paragraph); the named files hold 3 and 15 entries.
+The map of the range `2b5b4bcbdbc4..6ff48531d7b0`: "# THE MAP SETTLES EVERY CHANGED LINE | leftover 0 | rows loaded 126 | named lines 15" — read
+truly: a changed line that lies in the span of another row's anchor is classed with that row before it is classed as named, and a span is not a
+killer. The rules preflight: READABLE 126 of 126 unread row(s); not readable 0: none. The import preflight: THE TALLY: 126 unread row(s); their
+modules import with the plant in: 126; cannot import: 0 []; the planted file does not parse: 0 []; modules that do not import un-planted: []; the
+scratch copy's status lines after: 0 The probe, on the files as the lane lists them: 126 RED ON ITS KILLER | 126 of 126 row(s) RED ON ITS KILLER. The
+rows closed against both probe readings and the whole reads: 126 row(s) of 126 in the files read red on their killer, in 2 probe reading(s)
+(s4-probe.run-1, s4-probe.run-2); 0 re-typed, waiting for the probe; 15 of the probe's 16 green row(s) left the files, each with a whole read
+EQUIVALENT (003, 004, 024, 040, 047, 063, 092, 098, 107, 114, 115, 127, 138, 140, 141); not closed: 0. The lane ran from 23:16:55 to 23:32:18, the
+load at its end 4.34 4.21 4.00: # this run: 126 row(s) begun; killed: 126; survived: 0; WRONG, a red without the name it owes: 0; wrong: none; the
+time of a row (126 timed): the least 4.3 s, the middle 4.4 s, the most 57.3 s | the working tree's fingerprint at t. Recounted by a second tool from
+the driver's own junits: CLOSES — 126 kill(s), each its killer passed un-planted, failed planted, passed restored; {'an assertion': 95, 'KeyError':
+10, 'NameError': 10, 'AttributeError': 5, 'TypeError': 3, 'UnboundLocalError': 1, 'SyntaxError': 1, 'IndexError': 1}; by part {'s4-rows.json': 3,
+'s4-scope-pin-rows.json': 4, 's4b-redfirst-rows.json': 4, 'b7c-rows.json': 115}; not closed: 0. The kind of each kill, by the planted junits: kills
+126 | an assertion 95 | a raise 31 | b7c-rows.json: an assertion 87, NameError 10, KeyError 7, AttributeError 5, TypeError 3, UnboundLocalError 1,
+SyntaxError 1, IndexError 1; s4-rows.json: an assertion 3; s4-scope-pin-rows.json: an assertion 4; s4b-redfirst-rows.json: KeyError 3, an assertion 1
+— by part: s4-rows.json: an assertion 3; s4-scope-pin-rows.json: an assertion 4; s4b-redfirst-rows.json: KeyError 3; an assertion 1; b7c-rows.json: an
+assertion 87; NameError 10; KeyError 7; AttributeError 5; TypeError 3; UnboundLocalError 1; SyntaxError 1; IndexError 1. The one-minute load was never
+25 or more in the sampler's 16 reading(s); the most 4.84. The kinds were read by the kind reader's FOURTH form: its third had refused, rightly, on a
+SyntaxError's own text — which opens with the frame, the source line and the caret, and names the exception on its last line. "The kind reader's
+refusal was RIGHT, and the fourth form is ACCEPTED as you described it." Proven on the S3-8 records (75 assertions and 44 raises, the ten crashes by
+id, B6's fourteen), on this battery and on a forced no-exception case: 16 of 16.
+
+**The sixteen rows the probe left green, and what the whole file said of them.** By the reviewer's ruling (B) of 17:12: for every typed row ONE read
+of its own killer with the plant in; the whole-file read ONLY for rows that read leaves green — then re-typed with the killer the whole read names, or
+NAMED with its reason. The probe's first run read 141 rows: 16 GREEN WITH THE PLANT; 125 RED ON ITS KILLER | 125 of 141 row(s) RED ON ITS KILLER. The
+whole-file reader was proven on this head before any of the sixteen was read — THE ONCE-PER-STAND-IN FORM PROVEN: 6 stood, 0 not: this head's two
+known reds, and an equivalent built for the purpose (one comment-only line between two functions, holding nothing either guard matches, its absence of
+matches read with the guards' own functions first). Then the whole of tests/test_f55.py was read sixteen times, each with one row's plant in; the
+control once, kept: 183 id(s) selected, by state {'passed': 183}. 15 read EQUIVALENT ON THIS FILE — no test of the file tells the plant — and 1 read
+RED PLANTED. Each was named as it landed, GAP or TRUE equivalent, with a one-line reason ("I rule on where gaps go ONCE, after all 16 reads, not row
+by row."): outside what the guard claims, 2 — 003, 004: rehearsal.py's comment and f101's docstring named no dotted reference to a moved name at its
+old home, so the guard never judged them; wording fixes, not guard catches. GAPS, 7 — 024, 040, 092, 107, 114, 115, 141: a list target that binds no
+names; a module that is not at the base listed among the base bindings; the line of a finding in a multi-line docstring; a name with several homes
+named with its first; the functions a test plants ignored; the constants a test plants ignored; a module's later moved names unmatched. INCIDENTAL, 1
+— 116: the one row whose whole read names killers, two of them; it is re-typed with the package-text pin
+(`B7c-docs-guard-code-doc-violations-by-module-starting-non-empty-3214-retyped`), test_ac_7 recorded beside it — and its kill rides on the guard's own
+docstring of `_dotted`, whose example names the planted chain `a.b.c`: change that docstring and the plant survives. TRUE EQUIVALENTS, 6 — 047, 063,
+098 (a probe of sixteen sources, not a proof), 127 (on every real tree), 138, 140 (the last two by construction): parameters given and never passed or
+read; an except's second name that the guard's own order did not reach on any of those sources; a filter of a folder that holds no .py on a real tree;
+an empty-target guard and a narrowing assert that change nothing by construction. Every EQUIVALENT row is NAMED in its part's named file with its
+reason and its reading quoted from the tool's own file; none enters the battery. Where they go, in the reviewer's words of 23:13: "THE OWNER'S RULING
+on the gaps (asked by me, answered by the owner): FOLLOW-UP WORK ORDER. No test commit in F-55." The eight to a follow-up work order; none is closed
+in F-55 (next paragraph).
+
+**For the owner's eye: nine rows the whole file did not tell — to a follow-up work order.** The reviewer asked the owner where they go. So none is
+closed in F-55: each is recorded here with its reason in a line and the sample that would close it, and each stands in the same words on the private
+follow-up list: (1) `B7c-docs-guard-bound-names-a-list-target-not-read-3061` (024) — a list target binds no names: `_bound_names` reads `(ast.Tuple,)`
+only, against its docstring, and no test binds a moved constant's name through a list target; the sample that would close it: a list-target binding in
+the assignments test's tree, its names asserted bound; (2) `B7c-docs-guard-assignments-at-base-the-base-bindings-starting-non-empty-3085` (040) — a
+module that is not at the base is listed among the base bindings, against the docstring, and `_moved_constants_of` carries it on; the pin reads its
+keys one by one; the sample that would close it: the base bindings' keys asserted equal to the base's own factory modules; (3)
+`B7c-docs-guard-old-homes-in-a-multi-line-docstring-s-lines-read-at-its-first-3182` (092) — a stale reference on a later line of a docstring would be
+reported at the docstring's first line, and the test says a finding is named by its line; the sample that would close it: a violation on the second
+line of a multi-line docstring, asserted at that line; (4) `B7c-docs-guard-old-homes-in-the-later-homes-of-many-dropped-3193` (107) — a name with
+several new homes would be named with its first home only; every sample gives a name one home; the sample that would close it: a planted home that is
+a list of two, both asserted in the finding; (5) `B7c-docs-guard-code-doc-violations-the-planted-functions-not-read-3212` (114) — the functions a test
+plants would be ignored and the real tree's read instead — invisible because the test's one planted function is the real tree's own; the sample that
+would close it: a planted function unknown to the real tree, with a docstring naming it at the orchestrator's home, asserted found; (6)
+`B7c-docs-guard-code-doc-violations-the-planted-constants-not-read-3213` (115) — the constants a test plants would be ignored — invisible because both
+the test's plants are the real tree's own, key and home; the sample that would close it: a planted constant unknown to the real tree, asserted found;
+(7) `B7c-docs-guard-old-home-the-alternation-read-as-its-first-name-3173` (141) — a module's later moved names would not be matched at their old home;
+every sample gives a module one name; the sample that would close it: a module planted with two moved names, a stale reference to the second asserted
+found; (8) `B7c-docs-guard-code-doc-violations-by-module-starting-non-empty-3214` (116) — INCIDENTAL: the row's kill rides on the guard's own
+docstring of `_dotted`, whose example names the planted chain `a.b.c` — change that docstring and the plant survives; the sample that would close it:
+a docstring planted in the test's own repository that starts `by_module` wrongly and is caught there, not by a coincidence in the guard's own text.
+(9) `S43-ac6-the-killers-read-without-the-collected-ids` (018, a row of S4-3's battery — the next section) — a GAP: S4-3 moved the collected-ids mode
+of the killers check into test_ac_6's own call, and nothing tells if that hand-off is dropped; the sample that would close it: a recorded mutant
+planted with a killer id that is not collected, asserted reported by test_ac_6's own call. The stale docstring of `mutant_violations` — it still names
+the retired test_ac_6_test_ids — joins the same follow-up line (the reviewer, 2026-12-26). The two wording rows (003, 004) are NAMED: neither old text
+was a dotted reference to a moved name at its old home, so the guard never judged them — wording fixes, not guard catches. The six true equivalents
+(047, 063, 098, 127, 138, 140) are NAMED with their reasons: parameters given and never passed or read; an except's second name that the guard's own
+order did not reach on any of sixteen sources — a probe of sixteen sources, not a proof; a filter of a folder that holds no .py on a real tree; an
+empty-target guard and a narrowing assert that change nothing by construction.
+
+**A stop in the battery's making, and what it taught.** The driver's proof on the stand-in of the second commit stood 93 of its 95 readings at its
+first run: one case handed the driver a row recorded against S3-8's head, whose anchor had been grown from the guard file's first line down to its
+line — 4,673 lines — and stood 0 times at a head that had changed the file above it. The driver read the row BAD on its anchor and planted nothing:
+"The driver did right: an anchor not standing once is never planted." The proof was re-made to hand the driver the same plant on its one line, read
+from the stand-in's own file and asserted to stand once, and its row was counted first by the rules preflight, as the reviewer ordered; the proof's
+second run stood 95 of 95. "B7a's 4673 row stays as it stood in b7a-rows.json, a record of its own head. Name the anchor's fragility in S4's ledger
+entry as you said. No re-type." So it is named here: a row's anchor grown from a file's top is bound to the head it was cut on.
+
+**The builder's owned faults in the battery's making.** None reached a tree, and none reached a rows file that a lane read: a tool's own guard, or a
+reading before a first run, stopped each. (1) The whole-file reader's proof, first form, took as its known equivalent a row whose equivalence was the
+reader's own earlier verdict — refused by the reviewer as circular, and at this head a known red: "The known equivalent must be equivalent BY
+CONSTRUCTION, independent of any reading"; the second form stands on a constructed equivalent. (2) The B7c maker's tenth form keyed its tables by a
+row's FORM, and one form is two rows' — the reading's own header refused the mismatch before any write; the tables are keyed by the row each reading
+names since. (3) The S4 rows maker refused at the second commit's pin: it took the pin's parent for S3-8's commit. (4) The ledger script's own dry run
+died on a name of mine — a loop's variable replaced a helper of the same name; lint-clean, and dead at its first run. (5) Smaller, each stopped by its
+own check: a rows-check tool's first run unpacked five as four; a progress tick counted the readings one folder too shallow and printed a false zero;
+a form typed from memory where the file held another, refused by the edit tool each time. (6) The kind reader's proof ran its third run on a form
+pyright had just flagged — an Optional on the line that reads the real record's message; the lint's exit was read and the proof ran anyway, in one
+command; mended, lint clean, its fourth run is the record. (7) A recount tool's first two runs died on keys of mine — a label typed another way, and a
+killer's path form read as the junit's dotted key. The lessons kept: a form is no key — a row's id is; a known case is known by construction; a dry
+run follows every batch of edits; a lint that is not clean stops the command it stands in.
+
+**For the owner's eye.** The docs guard reads the package's own text, and no place under factory/ or tests/_support/ names a moved name at its old
+home. The scope of a reference, the one row NAMED at S3-8's head, is pinned. Sites left unhardened by design in F-55 are listed for the hardening WO.
+The known residual: fired in the first commit's dry gate and its worktree gate, under loads the cause of which was read, and passed ten times alone on
+each tree; it did not fire in either gate of the second commit.
+
+**Open, and where it goes.** (1) The known limit of `_module_level_assignments`: empty today; to close when a module first binds a constant inside a
+top-level `if`, `try` or `with`. (2) The partial-clone residual has no fix in F-55: where its fix goes is the owner's to say. (3) The nine rows that
+the whole of tests/test_f55.py did not tell — the eight of S4's battery (seven gaps and one incidental kill in the docs guard's own code) and the one
+of S4-3's — go to a follow-up work order (the owner's ruling of 2026-12-25, for the first eight).
+
+#### S4-3 — the move's scaffolding is retired: the golden runs and their files, the before/after test-id comparison, the reach check and the base-defined check; each one's last result at the S3 head (2026-12-26)
+
+Commits: one. `9e2a237fc2eb075837788180591405a681bcace5` — "test: retire the move's scaffolding — the golden runs, the test-id comparison, the reach
+and base-defined checks (F-55 S4-3)", on `6ff48531d7b0`, S4's second commit as the branch stands after its rewrite to the public identity, at 03:41:40
+CET on 2026-12-26, on the reviewer's word after its worktree gate: 61 files changed, 98 insertions(+), 6367 deletions(−) — .factory/project.yaml +5
+−6, tests/_support/f55.py +31 −1291, tests/test_f55.py +62 −1921, and the 58 recorded files under tests/_support/f55_golden/ −3149; no new file; tree
+`90421170e4fe`. Author and committer the owner's (`scripts/check_commit_attribution.py` on the commit and on the whole range `main..9e2a237fc2eb`: 1
+commit(s) checked, 0 violation(s); 67 commit(s) checked, 0 violation(s)). The patch in the plain form: `git diff 6ff48531d7b0 9e2a237fc2eb | shasum -a
+256` is `1efb7fd1781042bb` (585,866 bytes). The staged reading and the committed reading of the commit check each CLOSE, before and after. The commit
+was verified by the reviewer and given a full code review that found no important issue. Nothing pushed.
+
+**What the commit changes.** AC-4(d) names four guards that compare the live tree with the F-55 base as scaffolding for the move. Each goes from
+`tests/` and from `paths.protected`: (1) the golden runs — their record and comparison, with the 58 recorded files under tests/_support/f55_golden/
+and the profile's protected line for that folder; (2) the before/after test-id comparison; the base's id list stays, with its protected line, because
+the no-skip check (`outcome_violations`) reads it to tell a test the base ran from one added since; (3) the reach check against the base's AST inside
+(a), with its clock rules — how the seam guard follows the run context's clock, the clock a function is handed and the transitions a review is handed
+— and the world's base side; `_seam_family` and `_statement_lists` go with it; (4) the base-defined check (`move_violations`: every function the
+base's orchestrator defined is still defined, and nothing moved outside the package). 18 test functions go — 23 test ids, listed below — and 54 names
+leave the support module. What stays, as the contract says: (a)'s exists-and-is-read check, (b), AC-5's caps and pin list, the check that no test the
+base ran is skipped or xfailed, and the renamed-reader table (`RENAMED_READERS`, `reader_moved`, `_renamed_homes`), which is the source-reader
+registry's own data — the F-100 registry entry's renamed readers are found through it — with the 5 tests whose bodies name it or its readers:
+`test_the_renamed_readers_table_names_real_shims`, `test_the_reader_registry_follows_a_renamed_reader_through_the_one_table`,
+`test_the_module_copy_lends_every_cache_by_name`, `test_the_renamed_homes_follow_the_repo_a_test_plants`,
+`test_the_keyed_caches_read_the_arguments_they_are_keyed_on`. tests/test_f55.py goes from 183 tests to 160 and the suite from 2,104 to 2,081 (2,079
+passed, 2 skipped); the support module from 5,122 to 3,862 lines. In .factory/project.yaml one protected line goes, the golden folder's, and the
+comment above it is reworded to name the two base lists as what the no-skip check holds a run against; the lines for the id list and the skips list
+stay.
+
+**Why.** (d) is a contract requirement: "Once the S3 head has passed them, the last slice removes them from `tests/` and `paths.protected`, and the
+BOOTSTRAP entry records each one's last result at that head." The ledger commit was on hold when the reviewer read AC-4's whole text (00:44): "Part
+(d) is a CONTRACT requirement, not a plan"; "S4 was the last slice, and it removed none of them." — so the entry's AC-4 line would have been false,
+though test_ac_4 was green. "THE OWNER'S RULING (asked by me, answered by the owner): AC-4(d) is done IN F-55, as the contract's own S4 slice, before
+the ledger and the push. No amendment. The reason: BUILD-ORDER §F-55 says these four guards "would refuse every later work order's ordinary change",
+so left on main they block the next code WO." The slice is S4-3.
+
+**Each retired guard's last result at the head before this commit — the ledger's AC-4(d) record, word for word.** Read off the junits of S4's second
+commit's two gates by id and the tree's own readers, before any edit (50 states, each passed). The same 25 ids, read by id in the two gates of the
+S3-8 commit (`2b5b4bcbdbc4`, tree `1327b6781618` as recorded) — its dry gate and its worktree gate, the head AC-4(d) names — pass there too: 50
+states, each passed. So the entry holds both: passed at the S3 head, and last at the head before this commit. "The last results (2) are ACCEPTED as
+the ledger's AC-4(d) record, word for word with their numbers." The block stands as recorded, each line indented by four spaces: the record's own
+labels begin with two hashes, which the ledger's reader takes for an entry's heading.
+
+```text
+    ## (d1) the golden runs
+       test_golden_run
+          S4's second commit's dry gate: test_golden_run[accept_fail]=passed; test_golden_run[accept_pass]=passed; test_golden_run[fix_round]=passed; test_golden_run[park]=passed; test_golden_run[pass]=passed; test_golden_run[sweep]=passed
+          its worktree gate: test_golden_run[accept_fail]=passed; test_golden_run[accept_pass]=passed; test_golden_run[fix_round]=passed; test_golden_run[park]=passed; test_golden_run[pass]=passed; test_golden_run[sweep]=passed
+       test_golden_normalisation_touches_only_what_it_names
+          S4's second commit's dry gate: test_golden_normalisation_touches_only_what_it_names=passed
+          its worktree gate: test_golden_normalisation_touches_only_what_it_names=passed
+       test_golden_recording_refuses_on_split_code
+          S4's second commit's dry gate: test_golden_recording_refuses_on_split_code=passed
+          its worktree gate: test_golden_recording_refuses_on_split_code=passed
+       test_the_golden_stage_s_patch_is_undone_with_its_test
+          S4's second commit's dry gate: test_the_golden_stage_s_patch_is_undone_with_its_test=passed
+          its worktree gate: test_the_golden_stage_s_patch_is_undone_with_its_test=passed
+       test_the_goldens_may_be_recorded_on_the_unsplit_code_only
+          S4's second commit's dry gate: test_the_goldens_may_be_recorded_on_the_unsplit_code_only=passed
+          its worktree gate: test_the_goldens_may_be_recorded_on_the_unsplit_code_only=passed
+    
+    ## (d2) the before/after test-id comparison
+       test_ac_6_test_ids
+          S4's second commit's dry gate: test_ac_6_test_ids=passed
+          its worktree gate: test_ac_6_test_ids=passed
+       test_the_one_test_id_allowed_by_name_is_one_id_and_is_collected
+          S4's second commit's dry gate: test_the_one_test_id_allowed_by_name_is_one_id_and_is_collected=passed
+          its worktree gate: test_the_one_test_id_allowed_by_name_is_one_id_and_is_collected=passed
+    
+    ## (d3) the reach check against the base's AST
+       test_ac_4
+          S4's second commit's dry gate: test_ac_4=passed
+          its worktree gate: test_ac_4=passed
+       test_the_seam_guard_follows_the_run_context_clock
+          S4's second commit's dry gate: test_the_seam_guard_follows_the_run_context_clock=passed
+          its worktree gate: test_the_seam_guard_follows_the_run_context_clock=passed
+       test_the_seam_guard_follows_the_clock_a_function_is_handed
+          S4's second commit's dry gate: test_the_seam_guard_follows_the_clock_a_function_is_handed=passed
+          its worktree gate: test_the_seam_guard_follows_the_clock_a_function_is_handed=passed
+       test_a_planted_clock_world_holds_no_real_module
+          S4's second commit's dry gate: test_a_planted_clock_world_holds_no_real_module=passed
+          its worktree gate: test_a_planted_clock_world_holds_no_real_module=passed
+       test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls
+          S4's second commit's dry gate: test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls=passed
+          its worktree gate: test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls=passed
+       test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in
+          S4's second commit's dry gate: test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in=passed
+          its worktree gate: test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in=passed
+       test_the_seam_guard_follows_the_transitions_a_review_is_handed
+          S4's second commit's dry gate: test_the_seam_guard_follows_the_transitions_a_review_is_handed=passed
+          its worktree gate: test_the_seam_guard_follows_the_transitions_a_review_is_handed=passed
+       test_the_renamed_readers_table_names_real_shims
+          S4's second commit's dry gate: test_the_renamed_readers_table_names_real_shims=passed
+          its worktree gate: test_the_renamed_readers_table_names_real_shims=passed
+       test_a_seam_is_followed_through_a_renamed_reader_to_the_context_clock
+          S4's second commit's dry gate: test_a_seam_is_followed_through_a_renamed_reader_to_the_context_clock=passed
+          its worktree gate: test_a_seam_is_followed_through_a_renamed_reader_to_the_context_clock=passed
+       test_the_reader_registry_follows_a_renamed_reader_through_the_one_table
+          S4's second commit's dry gate: test_the_reader_registry_follows_a_renamed_reader_through_the_one_table=passed
+          its worktree gate: test_the_reader_registry_follows_a_renamed_reader_through_the_one_table=passed
+       test_ac_6
+          S4's second commit's dry gate: test_ac_6=passed
+          its worktree gate: test_ac_6=passed
+    
+    ## (d4) the base-defined check
+       test_ac_5_nothing_moved_outside_the_package
+          S4's second commit's dry gate: test_ac_5_nothing_moved_outside_the_package=passed
+          its worktree gate: test_ac_5_nothing_moved_outside_the_package=passed
+       test_ac_5
+          S4's second commit's dry gate: test_ac_5=passed
+          its worktree gate: test_ac_5=passed
+    
+    ## THE JUNITS, whole
+       S4's second commit's dry gate: 2104 testcase(s) {'passed': 2102, 'skipped': 2}; of tests/test_f55.py 183 {'passed': 183}
+       its worktree gate: 2104 testcase(s) {'passed': 2102, 'skipped': 2}; of tests/test_f55.py 183 {'passed': 183}
+    
+    ## THE TREE, by the support module's own readers
+       HEAD 6ff48531d7b0e581a4d043fb4ae708610fad1f14; its tree 734938963b7dee778d7d3457e5013d4a96a6eaa6; tracked files changed on the disk: 0; the support module's base 36b5d7e7d21a79b5f95c120efe9eb15caf2f69fb
+       (d1) goldens on disk: 6 scenario(s) ['accept_fail', 'accept_pass', 'fix_round', 'park', 'pass', 'sweep']; 58 file(s); recorded on the unsplit code: False
+       (d2) ids the base collected 1920; collected now 2104; renames recorded in the ledger 0; base ids not collected now 0; new outside tests/test_f55.py [['tests/test_profile_review.py::test_every_judge_module_is_protected[a656f74dc7d65950]']]; the comparison's problems: []; added outside the file, allowed by name: ['tests/test_profile_review.py::test_every_judge_module_is_protected[factory/profile.py]']
+       (d3) seams under tests/: 935; by state {'ok': 756, 'skipped': 179}; partial 0; dead or unresolvable 0
+       (d4) the base orchestrator defined 178 top-level name(s) {'function': 167, 'class': 11}; moved out of it now 133 function(s); the base-defined check's problems: []
+       tests/test_f55.py collects 183 id(s)
+```
+
+**The plan, and the diff's path through the reviewer.** File-only first, as ruled: an inventory of each guard as AC-4(d) lists it — test ids, the
+support module's functions, the recorded files, the profile's lines, the registry entries that name them — and of what stays; the last results above;
+then the plan, with the count, the rows and the gates. The plan was ACCEPTED (01:00) with its terms: the expected count fixed at 2,080 (2,078 passed,
+2 skipped; 159 in the file; 24 ids); .factory/project.yaml losing one line and its comment reworded, the hunk shown alone; every edited kept line
+given rows by the usual preflights, pure deletions none; a dry clone at the S3 head, the apply by a tool, the diff, the pre-gate read, the dry gate on
+the reviewer's word. The diff was ACCEPTED as applied (01:30) in its first bundle: 61 files, +97 −5942, its sha in the plain form `6fac827723c98119`.
+On the way the pre-gate read changed the bundle twice, and the count with it. (1) On the first bundle the read was red: "The pre-gate did its job." "A
+holds because RENAMED_READERS is the source-reader registry's own data, not one of AC-4(d)'s four named scaffolds." — the table and its tests stay;
+the count was re-fixed at 2,082 (161 in the file, 22 ids). (2) The read grew, as ruled — "Read the WHOLE of tests/test_f55.py once, single file" — and
+on the second bundle found one more: "the whole-file read did its job. Mend D is ACCEPTED: the sixth clock-rule test goes." "A parameter no caller
+passes is the dead code this slice exists to clear, and its signature then becomes a deleted line." The count was re-fixed at 2,081 (160, 23). The 70
+docstring and comment lines that change are named, not rowed — "One correction to the reason on the 70 docstring and comment lines.": the docs guard
+reads every docstring and comment under tests/_support/ for a dotted reference to a moved name at its old home; the new lines hold none, and a row
+would plant one back, which S4's doc rows already cover.
+
+- **The pre-gate reads on the dry clone.** Four bundles, four reads. On the first (01:22): NOT CLEAN — of the nine guard tests one failed, test_ac_6;
+of the diff's own 14 tests 4 failed (the count then read 159 in the file, 24 ids removed). On the second (01:40): NOT CLEAN — the whole of
+tests/test_f55.py, 161 tests, read by id: one failed, the sixth clock-rule test. On the third (01:55): CLEAN — the whole file 160 passed by id, the
+guards 9, S4's 7, the diff's own 16; the count 160 and 2,081. On the fourth (02:50), ruff read first, All checks passed: CLEAN — the same numbers.
+
+- **The dry gate, s43** (02:07:16 to 02:36:59): STOP on one red — E501 Line too long (119 > 100) |     --> tests/_support/f55.py:1003:101. Every other
+step as wanted: pyright: 0 errors, 0 warnings, 0 informations; the suite's summary and its exit: 2079 passed, 2 skipped, 1 warning in 1639.79s
+(0:27:19); the credential scans: 20 passed in 135.88s (0:02:15) | the baseline's 20 passed in 132.57s (0:02:12); the junit: 2081 testcase(s) — 2079
+passed, 2 skipped, 0 failed or errored | the baseline: 2104 testcase(s); against the baseline: 23 id(s) of the baseline not collected now — 23 of the
+23 removed | missing and not removed none | removed and collected still none | new none | in another state than the baseline's none; the known
+residual did not fire. The red was mine: the third bundle's maker had reworded the comment over `RENAMED_READERS` into a line of 119 signs where the
+repository allows 100, and its lint was ruff's F codes only. The reviewer (02:42): "The dry gate is NOT run again in full." — its suite, pyright and
+the scans stand on a tree that differs from the fourth bundle's only by that one comment rewrapped — and "The FULL gate still runs, on bundle 4, in
+the worktree, before the commit." The lesson: a lint narrower than the gate's own is no lint — a maker lints by the repository's settings, and the
+pre-gate read begins where the gate begins, ruff first. The one-minute load was 25 or more at 12 of 30 readings (the most 49.96), read by the process
+list as the lane's own — its xdist workers, its nested test processes and sandbox runtimes, beside the system's indexer; no timeout or wall was met,
+so nothing was void.
+
+- **The fourth bundle.** The clone restored by name to the commit's bytes, the bundle applied: 61 files, +98 −6367, its sha in the plain form
+`1efb7fd1781042bb` (585,866 bytes). Bundle 3 to 4 by bytes: "ONE COMMENT REWRAPPED — that comment and nothing else" — 1 hunk, 5 comment lines. The
+clone's ruff: All checks passed!; pyright: 0 errors, 0 warnings, 0 informations.
+
+- **The worktree took the same tree.** The apply tool for the worktree was proven on rehearsal clones of the dry clone's objects. Its first run stood
+18 of 19: its decoy, a shell sleeper, left no command line to read, so that case was vacuous — the proof's fault, not the tool's; "the condition held,
+and it was right that the apply did not run." The second form's decoy is a Python sleeper whose argv keeps the rehearsal's path and the word pytest,
+asserted visible in ps before the tool is called: 19 of 19. The dry run named exactly three files to write and the 58 to remove. The apply ran at
+03:03:02 under the reviewer's conditional word: the three files byte for byte the bundle's, `git diff | shasum -a 256` = `1efb7fd1781042bb`, the
+status 65 lines — the slice's 61 and the owner's four untracked paths — nothing staged. The pre-gate read in the worktree (03:05, ruff first): CLEAN,
+the same numbers.
+
+- **The worktree gate, s43w** (03:11:15 to 03:37:34): ruff: All checks passed; pyright: 0 errors, 0 warnings, 0 informations; the suite's summary and
+its exit: 2079 passed, 2 skipped, 1 warning in 1441.38s (0:24:01); the credential scans: 20 passed in 130.30s (0:02:10) | the baseline's 20 passed in
+132.57s (0:02:12); the junit: 2081 testcase(s) — 2079 passed, 2 skipped, 0 failed or errored | the baseline: 2104 testcase(s); against the baseline:
+23 id(s) of the baseline not collected now — 23 of the 23 removed | missing and not removed none | removed and collected still none | new none | in
+another state than the baseline's none; the tree's fingerprint by the plants' function the same before and after; the known residual did not fire. The
+reader's verdict: CLEAN. "s43w is ACCEPTED as CLEAN." "MY WORD IS GIVEN for the commit exactly as you listed it: the paths by name, `git add -u` on
+the golden folder only, the staged check CLOSE, `git commit -F s43-commit-message.txt`, the committed check CLOSE." The commit check's first form
+compared every status line with the owner's four untracked paths and read a correct index as a fault; the builder stopped before committing. "stopping
+was right. I verified the index myself" — the forms after name the lines beyond the index. "the commit message is ACCEPTED, with one fix." "S4-3's
+commit 9e2a237f is VERIFIED and REVIEWED." "A full /code-review high found NO important issues." The one-minute load was 25 or more at 10 of 27
+readings (the most 30.61), the lane's own as at the dry gate; no timeout or wall was met, so nothing was void.
+
+**The 23 test ids that go, read as the difference of the two gates' junits by id and listed by name:**
+`test_a_planted_clock_world_holds_no_real_module`, `test_a_seam_is_followed_through_a_renamed_reader_to_the_context_clock`,
+`test_ac_5_nothing_moved_outside_the_package`, `test_ac_6_test_ids`, `test_golden_normalisation_touches_only_what_it_names`,
+`test_golden_recording_refuses_on_split_code`, `test_golden_run[accept_fail]`, `test_golden_run[accept_pass]`, `test_golden_run[fix_round]`,
+`test_golden_run[park]`, `test_golden_run[pass]`, `test_golden_run[sweep]`, `test_the_base_caches_follow_what_a_test_plants`,
+`test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in`, `test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls`,
+`test_the_clock_rules_say_when_they_credit_a_function_nobody_calls`, `test_the_golden_stage_s_patch_is_undone_with_its_test`,
+`test_the_goldens_may_be_recorded_on_the_unsplit_code_only`, `test_the_one_test_id_allowed_by_name_is_one_id_and_is_collected`,
+`test_the_seam_guard_follows_the_clock_a_function_is_handed`, `test_the_seam_guard_follows_the_run_context_clock`,
+`test_the_seam_guard_follows_the_transitions_a_review_is_handed`, `test_the_seam_guard_judges_each_reset_of_a_name_on_its_own`. Each is a test of
+tests/test_f55.py; none of them is an id the base collected (read against the base's id list, 1,920 ids); no id is new and none changed its state.
+AC-6's rule on deleted tests is met at the S3 head, where the comparison last ran — the base's ids not collected: 0, renames: 0 — and after: the 23
+are this work order's own scaffolding, which AC-4(d) removes.
+
+**S4-3's battery.** 16 rows in two files — s43-rows.json 15; s43-reread-rows.json 1 (S37-the-seam-guard-reads-no-assignment, re-read at this head: its
+plant stands in `seam_report`, a definition the slice edits); the plants by file: tests/_support/f55.py 9; tests/test_f55.py 7. 18 rows were typed on
+the edited kept code lines; with the re-read row that makes 19, and both preflights read them first (the rules: READABLE 19 of 19 unread row(s); the
+import: their modules import with the plant in: 19). "the rows plan is NOT accepted as built." "COMMIT FIRST, then the battery on a committed head."
+So the battery ran on a stand-in of the commit (9e2a237fc2eb), clean, its venv of its own with four proofs clean; the driver's proof stood there: 95
+reading(s), 95 as expected, 0 not. The probe, on the rows as first typed: 3 GREEN WITH THE PLANT; 16 RED ON ITS KILLER | 16 of 19 row(s) RED ON ITS
+KILLER. For the three the probe left green the whole-file reader was proven on this head first — THE ONCE-PER-STAND-IN FORM PROVEN: 6 stood, 0 not —
+and the whole of tests/test_f55.py was read three times, each with one row's plant in; each read EQUIVALENT ON THIS FILE (160 un-planted, 160 planted,
+0 in another state). The three are NAMED, none typed: (009) and (011) "TRUE EQUIVALENTS, NAMED with your reason: preconditions on real inputs that no
+test of the file removes."; (018) — "(018): a GAP, not an equivalent." — the ninth row of the list in S4's paragraph (above). The rows as the lane
+read them: the rules preflight: READABLE 16 of 16 unread row(s) (7 the plain rule, 9 a guard row); the import preflight: their modules import with the
+plant in: 16; the rows closed against the probe's reading: "THE ROWS CLOSED AGAINST THE PROBE: 16 row(s) of 16 in the files read red on their killer,
+in 1 probe reading(s) (probe-rows-s43.run-1); 0 re-typed, waiting for the probe; 3 of the probe's 3 green row(s) left the files, each with a whole
+read EQUIVALENT (009, 011, 018); not closed: 0". The lane's head was rehearsed as its own text and stood; the lane ran from 04:38:47 to 04:47:55: 16
+row(s) begun; killed: 16; survived: 0; WRONG, a red without the name it owes: 0; wrong: none; the time of a row (16 timed): the least 4.2 s, the
+middle 45.7 s, the most 56.4 s | the working tree's fingerprint at the end e3b0c44298fc1c14 (as before) | 0 row(s) killed in an earlier run and not
+read again. Recounted by a second tool from the driver's own junits: CLOSES — 16 kill(s), each its killer passed un-planted, failed planted, passed
+restored; {'an assertion': 12, 'ValueError': 2, 'NameError': 1, 'AttributeError': 1}; by part {'s43-rows.json': 15, 's43-reread-rows.json': 1}; not
+closed: 0. By killer: test_ac_4 7; test_a_name_set_on_a_module_by_plain_assignment_is_a_seam 2;
+test_a_planted_seam_world_holds_nothing_of_the_real_tree 2; test_no_rule_fills_an_attribute_of_a_world 2;
+test_base_reads_in_a_blobless_clone_are_one_round_trip 2; test_ac_6 1. The kind of each kill, by the planted junits: kills 16 | an assertion 12 | a
+raise 4 — by part: s43-rows.json: an assertion 11; ValueError 2; NameError 1; AttributeError 1; s43-reread-rows.json: an assertion 1. The four raises,
+each with the E line of its own planted junit: `S43-seam-report-checked-born-a-tuple` — AttributeError: 'tuple' object has no attribute 'append';
+`S43-seam-report-signature-planted-modules-renamed` — NameError: name 'planted_modules' is not defined; `S43-world-test-the-judged-pair-grows-a-third`
+— ValueError: too many values to unpack (expected 2); `S43-world-test-the-loop-unpacks-a-third` — ValueError: not enough values to unpack (expected 3,
+got 2) — each a raise on the planted line itself, counted as a raise. The one-minute load was never 25 or more in the sampler's 10 reading(s); the
+most 4.78. "S4-3's battery is ACCEPTED"
+
+**A measure that is not these rows'.** The driver's proof measured a row at 4.2 s — its marker's own middle — and the lane handed that to the driver
+as the time-left rule's measure. In this battery it is the least of the sixteen: the middle 45.7 s, the most 56.4 s; 4 rows took 4.2 to 4.9 s, 12 took
+25.7 to 56.4 s. No stop minute served in this lane, so nothing turned on it; a lane with one could have begun a row on less than its real time. "Item
+7, the row-time measure: noted. Put it on the cleanup list."
+
+**The builder's owned faults in S4-3's making.** None reached a tree that a gate read as green, and none reached a rows file that a lane read: a
+reading, or the reviewer, stopped each. (1) Reading by name missed the couplings: the first plan removed tests that read a removed code's TEXT or
+assert its verdict — the renamed-reader table's tests among them. The whole-file read finds them, so the pre-gate read grew to the WHOLE of
+tests/test_f55.py, and the count was fixed once and re-fixed twice. (2) The bundle's maker linted with ruff's F codes only: the dry gate stopped on
+one comment line of 119 signs, and cost a gate. (3) The rows were planned for an uncommitted tree — a tree pin, new preflight and lane forms — and the
+reviewer refused the plan: "COMMIT FIRST, then the battery on a committed head." (4) The apply tool's proof, first form, held a case that could not
+fail (its decoy left no command line); the second form asserts the decoy visible first. (5) The commit check's first form read a correct index as a
+fault. (6) The whole-file reader refused at its first call on this head: it read the former slice's pin, and I had called it the proven tool
+unchanged; a names-only form with this slice's pin was made and proven before any read. (7) Smaller, each stopped by its own check: a wrapper printed
+EXIT=0 for calls the reader had refused (a date read in the same line reset the exit); a patch tool's typed line count was off by one; a lane's head
+said eighteen rows for a file of eighteen in three groups that made nineteen; a by-id script typed one space where the driver writes three; the notes'
+stamp was typed ahead of the clock. The lessons kept: a proven tool carries its pin — every constant it binds is read before it is called unchanged at
+a new head; an exit is read into a variable before anything else is printed; a time is read off the clock.
+
+**For the owner's eye.** AC-4(d) is done: the four base-comparing guards are retired from `tests/` and `paths.protected`, and each one's last result
+at the head before stands above, word for word. What stays reads as it did before the slice: the seam guard's exists-and-is-read check, the fence
+coverage, the renamed-reader table, AC-5's caps and pin list, and the check that no test the base ran is skipped or xfailed, on the base's two lists.
+One line of the tree still names a retired test — the docstring of `mutant_violations` — and stands on the follow-up line with the ninth row. Sites
+left unhardened by design in F-55 are listed for the hardening WO. The known residual did not fire in either gate of this slice.
+
+**Open, and where it goes.** (1) The follow-up work order's line is nine rows — S4's eight and this slice's one, with the stale docstring of
+`mutant_violations` — as the list in S4's paragraph says. (2) The row-time measure of the battery driver (above) is on the tooling list, outside the
+repository. The known limit of `_module_level_assignments` and the partial-clone residual stand as the paragraph before this section says.
+
+**Status to set at reconcile:** `in_review` (AC-1, AC-2, AC-3, AC-4, AC-5, AC-6 and AC-7 proven by tests/test_f55.py).

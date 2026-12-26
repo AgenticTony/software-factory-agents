@@ -1260,7 +1260,7 @@ def test_ac_3(tmp_path: Path, monkeypatch):
     reason ``credential_gateway_died``, ``api_status`` None, ``is_quota``
     false, long before the CLI's own retry budget."""
     import factory.gateway as gateway_module
-    from factory.orchestrator import is_quota
+    from factory.pipeline.accounting import is_quota
     from factory.session import SessionConfigError
 
     origin = f133.start_origin(tmp_path, monkeypatch)
@@ -1399,7 +1399,7 @@ def test_gateway_death_is_not_a_review_finding(tmp_path, monkeypatch):
     """A reviewer whose gateway dies carries no verdict: a failed record
     with the infrastructure reason, which is neither a PASS nor a finding."""
     import factory.gateway as gateway_module
-    from factory.orchestrator import is_quota
+    from factory.pipeline.accounting import is_quota
 
     origin = f133.start_origin(tmp_path, monkeypatch)
     try:
@@ -1829,9 +1829,10 @@ def test_site_level_the_seam_is_the_one_way_into_a_session_sandbox():
     ``run_sandboxed`` — the seam — and it carries the pre-launch hook and
     the abort hook, and builds the seat env from the gateway's
     placeholder. Every other caller of the sandboxed session runner (the
-    orchestrator, the importer, eval, bench, the contract review) names
-    ``run_session_sandboxed`` / ``run_sessions_parallel`` and never drives
-    the low-level runner with an env: there is no second way into a
+    orchestrator, the importer, eval, bench, the contract review, and the
+    review and accept rounds the split moved under the pipeline package)
+    names ``run_session_sandboxed`` / ``run_sessions_parallel`` and never
+    drives the low-level runner with an env: there is no second way into a
     session sandbox for a caller to bypass the gateway through."""
     package = REPO / "factory"
     with_env: dict[str, int] = {}
@@ -1843,16 +1844,20 @@ def test_site_level_the_seam_is_the_one_way_into_a_session_sandbox():
             return getattr(func, "id", getattr(func, "attr", ""))
         return ""
 
-    for path in sorted(package.glob("*.py")):
+    # recursive, keyed by the path from the repository's root: a caller of
+    # the runner may stand at the package's top level or under a package
+    # of it (F-55, the merge of main)
+    for path in sorted(package.rglob("*.py")):
+        key = path.relative_to(REPO).as_posix()
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if called(node) == "run_sandboxed" and any(
                     keyword.arg == "env" for keyword in node.keywords):
-                with_env[path.name] = with_env.get(path.name, 0) + 1
+                with_env[key] = with_env.get(key, 0) + 1
             if isinstance(node, ast.Name) and node.id in (
                     "run_session_sandboxed", "run_sessions_parallel"):
-                names_runner.setdefault(path.name, set()).add(node.id)
-    assert with_env == {"session.py": 1}, with_env
+                names_runner.setdefault(key, set()).add(node.id)
+    assert with_env == {"factory/session.py": 1}, with_env
     seam = next(
         node for node in ast.walk(ast.parse((package / "session.py").read_text()))
         if called(node) == "run_sandboxed" and any(
@@ -1871,8 +1876,9 @@ def test_site_level_the_seam_is_the_one_way_into_a_session_sandbox():
             and isinstance(argument.value, ast.Name)
             and argument.value.id == "gateway"), ast.dump(argument)
     # every other caller reaches a session only through the runner
-    for name in ("orchestrator.py", "importer.py", "eval.py", "bench.py",
-                 "contractreview.py"):
+    for name in ("factory/orchestrator.py", "factory/importer.py", "factory/eval.py",
+                 "factory/bench.py", "factory/contractreview.py",
+                 "factory/pipeline/reviewrun.py", "factory/pipeline/acceptrecovery.py"):
         assert name in names_runner, name
         assert name not in with_env, name
 
@@ -2389,7 +2395,7 @@ def test_a_defect_inside_the_relay_fails_closed_and_is_recorded(
             raise RuntimeError(leaked)
         return real_policy(line, headers)
 
-    monkeypatch.setattr(gateway, "policy", defective)
+    gateway.policy = defective  # type: ignore[method-assign]  # the instance is this test's own: set directly, no seam on a local (F-55, the merge of main)
     loop = asyncio.new_event_loop()
     unlogged: "list[Any]" = []
     loop.set_exception_handler(lambda _loop, context: unlogged.append(context))
@@ -2732,7 +2738,7 @@ def test_a_refusal_is_followed_by_a_tls_close(tmp_path: Path, monkeypatch):
             return app
         return upgrade()
 
-    monkeypatch.setattr(loop, "start_tls", spied_start_tls)
+    loop.start_tls = spied_start_tls  # type: ignore[method-assign]  # the instance is this test's own: set directly, no seam on a local (F-55, the merge of main)
     ready = threading.Event()
     holder: dict = {}
 

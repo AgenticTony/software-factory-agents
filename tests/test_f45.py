@@ -24,6 +24,7 @@ repo's stale run.lock content is cleared" to AC-7; ``.factory/tasks.json``
 and is NOT cleared by this suite or by the fix.
 """
 
+import ast
 import contextlib
 import fcntl
 import json
@@ -53,6 +54,7 @@ from factory.mergeorder import (
     classify_protection,
     gh_pr_state,
 )
+from factory.pipeline import gatesandbox
 from factory.progress import ProgressLog, ProgressLogError
 from factory.publish import PublishError, PullRequest, gh_pr_create, push_branch
 from factory.runs import RunError
@@ -350,6 +352,12 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         return run
 
     monkeypatch.setattr(orch, "create_run", frozen_create_run)
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.create_run", frozen_create_run)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.create_run", frozen_create_run)
+    # F-55 S2d-3 twin: the gate code reads this name in factory.pipeline.gaterun now.
+    monkeypatch.setattr("factory.pipeline.gaterun.create_run", frozen_create_run)
+
 
     box: dict = {}
 
@@ -369,7 +377,7 @@ def test_ac_1(tmp_path: Path, monkeypatch):
         live = sorted(p.name for p in runs_dir.iterdir() if p.is_dir())
         assert live, "the sweep's live run dir vanished before reclaim ran"
 
-        removed = orch.reclaim_runs(TaskQueue(env.queue_path), "fixture", env.root)
+        removed = gatesandbox.reclaim_runs(TaskQueue(env.queue_path), "fixture", env.root)
         # THE assertion: reclaim saw a live (leased) run and deleted nothing.
         assert removed == [], f"reclaim_runs deleted live run dirs: {removed}"
         assert sorted(p.name for p in runs_dir.iterdir() if p.is_dir()) == live
@@ -388,8 +396,17 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # Mechanical pins on the fix itself, so a refactor cannot silently
     # drop them:
     src = (REPO_ROOT / "factory" / "orchestrator.py").read_text()
-    call = src.index("stale = _sweep_stale_prs(")
-    assert "idle_lease" in src[call - 400:call], (
+    # F-55 S2d-1 (P6): the lease is read from the AST, not from the text. run_once's one
+    # call of _sweep_stale_prs, inside a `with` whose context expression is the call
+    # queue.idle_lease().
+    ro_node = next(node for node in ast.parse(src).body
+                   if isinstance(node, ast.FunctionDef) and node.name == "run_once")
+    sweep_calls = [node for node in ast.walk(ro_node) if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Name) and node.func.id == "_sweep_stale_prs"]
+    assert len(sweep_calls) == 1, [node.lineno for node in sweep_calls]
+    lease_withs = [node for node in ast.walk(ro_node) if isinstance(node, ast.With) and any(
+        ast.unparse(item.context_expr) == "queue.idle_lease()" for item in node.items)]
+    assert any(sweep_calls[0] is inner for node in lease_withs for inner in ast.walk(node)), (
         "the _sweep_stale_prs call in run_once must run under queue.idle_lease()"
     )
     # AC-1's writer sweep as a pin: create_run's only call sites in the
@@ -407,16 +424,37 @@ def test_ac_1(tmp_path: Path, monkeypatch):
     # inside the same begin_run lease _run_task itself runs under
     # (verified by reading: _run_task is called at the begin_run body,
     # and both sites sit in its round loop).
-    assert src.count("create_run(") == 8, (
+    # F-55 S2d, slice B: the accept round moved to factory/pipeline/acceptrecovery.py —
+    # its two clones are counted there, under the same total.
+    accept = (REPO_ROOT / "factory" / "pipeline" / "acceptrecovery.py").read_text()
+    # F-55 S2d-1: the sweep moved to factory/pipeline/sweep.py — its clones are counted
+    # there, under the same total.
+    sweep_src = (REPO_ROOT / "factory" / "pipeline" / "sweep.py").read_text()
+    # F-55 S2d-3: the mechanical-gate repair's second-pass clone moved to
+    # factory/pipeline/gaterun.py — it is counted there, under the same total.
+    gaterun_src = (REPO_ROOT / "factory" / "pipeline" / "gaterun.py").read_text()
+    total = (src.count("create_run(") + accept.count("create_run(")
+             + sweep_src.count("create_run(") + gaterun_src.count("create_run("))
+    assert total == 8, (
         "create_run gained or lost a call site: every writer under runs/ "
         "must hold the run lease (sweep under idle_lease, _run_task under "
         "begin_run, the F-72 accept round under idle_lease)"
     )
-    assert "idle_lease" in src[
-        src.index("def recover_accept_round("):src.index("def _recover_accept_leased(")
-    ], (
-        "the F-72 accept round must hold the run lease around its run dirs"
-    )
+    # F-55 S2d, slice B (the reviewer, ≈11:58): the lease is read from the AST, not from the text —
+    # the word stood in a comment, and a comment satisfied the old pin. Exactly one call
+    # of the leased body, inside the round's one `with`, whose context expression is the call
+    # queue.idle_lease().
+    round_def = next(node for node in ast.parse(accept).body
+                     if isinstance(node, ast.FunctionDef) and node.name == "recover_accept_round")
+    leased = [node for node in ast.walk(round_def) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Name) and node.func.id == "_recover_accept_leased"]
+    assert len(leased) == 1, [node.lineno for node in leased]
+    withs = [node for node in ast.walk(round_def) if isinstance(node, ast.With)]
+    assert len(withs) == 1, [node.lineno for node in withs]
+    assert ast.unparse(withs[0].items[0].context_expr) == "queue.idle_lease()", (
+        "the F-72 accept round must take the run lease, not another lock")
+    assert any(leased[0] is inner for stmt in withs[0].body for inner in ast.walk(stmt)), (
+        "the F-72 accept round must hold the run lease around its run dirs")
     assert "idle_lease" in (REPO_ROOT / "factory" / "importer.py").read_text()
 
 
@@ -639,8 +677,10 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         assert kw["env"].get("GH_PROMPT_DISABLED") == "1", cmd
 
     # --- leg 4: _fetch_sha uses the same wrapper (not a second mechanism).
-    # Spied at the orchestrator's imported name — the boundary _fetch_sha
-    # actually calls through. ---
+    # Spied at the imported name of each module that calls it — the boundary
+    # _fetch_sha actually calls through. F-55 S2d-1: _fetch_sha is gitio's. ---
+    from factory.pipeline import gitio
+
     wrapped: list[list] = []
     real_remote_call = orch.remote_call
 
@@ -649,7 +689,12 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         return real_remote_call(cmd, **kwargs)
 
     monkeypatch.setattr(orch, "remote_call", remote_call_spy)
-    fetched = orch._fetch_sha(repo, str(remote), "main")
+    # F-55 S2d-1 twin: the sweep reads this name in factory.pipeline.sweep now.
+    monkeypatch.setattr("factory.pipeline.sweep.remote_call", remote_call_spy)
+    monkeypatch.setattr("factory.pipeline.acceptrecovery.remote_call", remote_call_spy)
+    monkeypatch.setattr(gitio, "remote_call", remote_call_spy)
+
+    fetched = gitio._fetch_sha(repo, str(remote), "main")
     assert _git(remote, "rev-parse", "refs/heads/main") == fetched
     monkeypatch.undo()
     assert any("fetch" in cmd for cmd in wrapped), (
@@ -657,15 +702,17 @@ def test_ac_3(tmp_path: Path, monkeypatch):
         "one wrapper, not a second mechanism"
     )
     # ... and the wrapper it routes through is publish's one (not a local
-    # twin): the orchestrator imports the very object publish's calls use.
+    # twin): gitio and the orchestrator import the very object publish's
+    # calls use — the orchestrator still calls it.
+    assert gitio.remote_call is publish.remote_call
     assert orch.remote_call is publish.remote_call
     # A timed-out fetch maps to RunError (the orchestrator's error currency).
     server2 = HangingServer()
     try:
         monkeypatch.setattr(publish, "NET_TIMEOUT_SEC", 3, raising=False)
         thread, box = _run_in_thread(
-            lambda: orch._fetch_sha(repo, server2.url(), "main"), timeout=15)
-        assert not thread.is_alive(), "an orchestrator fetch hung untimed"
+            lambda: gitio._fetch_sha(repo, server2.url(), "main"), timeout=15)
+        assert not thread.is_alive(), "a gitio fetch hung untimed"
         assert isinstance(box.get("exc"), RunError), box
         assert "timed out" in str(box["exc"])
     finally:
@@ -923,7 +970,7 @@ def test_ac_6(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(state.os, "open", open_spy)
     monkeypatch.setattr(state.os, "fsync", fsync_spy)
 
-    state._atomic_write_json(target, {"tasks": []})
+    state.atomic_write_json(target, {"tasks": []})
 
     assert "replace" in events, "the atomic write never renamed"
     replace_at = events.index("replace")
@@ -959,7 +1006,7 @@ def test_ac_6(tmp_path: Path, monkeypatch):
             continue
         assert "os.replace(" not in module.read_text(), (
             f"{module.name} renames on its own: atomic writes must go "
-            f"through state._atomic_write_json"
+            f"through state.atomic_write_json"
         )
 
     # And a real queue save goes through the same path end-to-end.
