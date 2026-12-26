@@ -8,14 +8,14 @@ the mistake a move makes:
   call in ``tests/`` — and every plain assignment of a factory module's
   attribute, judged as the call is (F-55 S3-7) — is resolved; a seam whose
   target is a factory module must name an attribute that exists on that
-  module AND that is read at call time through that module's namespace —
-  by every reader it reached at the F-55 base (:func:`_partial_seam`).
+  module AND that is read at call time through that module's namespace.
 * :func:`fence_violations` — fence coverage (AC-4b). Every module holding
   the orchestrator's code is matched by ``paths.protected`` and by each
   risk glob that matched ``orchestrator.py`` at the F-55 base.
-* :func:`golden_artifacts` and :func:`normalise` — the golden runs
-  (AC-4c): scripted end-to-end runs recording the stored report, the
-  trace, the fix list and the PR body, byte for byte.
+* :func:`run_scenario` — the scripted end-to-end runs (AC-4c's stage).
+  The goldens it once recorded, and the guards that compared the tree with
+  the base, were retired in slice S4-3 as AC-4(d) says; their last
+  results are in the ledger.
 
 Reading of AC-4a's "the module's own code reads it" (recorded in
 ``.factory/BOOTSTRAP.md`` §F-55): a name is read when the module's own
@@ -27,14 +27,6 @@ A from-import copy in another module is not: it reads the importer's own
 global, so a patch on the defining module never reaches it. That is the
 AC's stated purpose — "so a patch left on a name's old home fails instead
 of silently patching nothing".
-
-Followed through a move (review, round 1): read is not enough. After a
-move ``orchestrator.py`` may import ``N`` and still call it — a seam on
-``orchestrator.N`` reads live — while the functions that moved read ``N``
-through their new module's own global, which that patch never touches. So
-a seam on ``module.name`` is live only while every function that read
-``name`` through a module at the base still reads it through ``module``
-(a function split into helpers where it lives reaches it through them).
 
 * :func:`note_outcome` and :func:`outcome_violations` — AC-6: no test
   the base collected is skipped or xfailed that a run at the base ran. The
@@ -50,31 +42,24 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import dataclasses
-import difflib
 import errno
 import fcntl
 import fnmatch
 import functools
 import hashlib
 import io
-import itertools
-import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import tokenize
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
 from _support.f72 import IMPL_GOOD, OFF_PEAK, Env72, Seats, _finding, _verdict
-from _support.f76 import Env76
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -448,35 +433,14 @@ def _read_map(tree: ast.Module) -> tuple:
     return module_reads, by_function, by_calls
 
 
-def _top_level_functions(tree: ast.Module) -> frozenset:
-    """Every key ``by_function`` can hold for the module: its top-level
-    functions, and the methods of its top-level classes as ``Class.method``
-    (``Outer.Inner.method`` for a nested class)."""
-    keys: set = set()
-
-    def visit_class(node: ast.ClassDef, prefix: str) -> None:
-        for child in node.body:
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                keys.add(f"{prefix}.{child.name}")
-            elif isinstance(child, ast.ClassDef):
-                visit_class(child, f"{prefix}.{child.name}")
-
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            keys.add(node.name)
-        elif isinstance(node, ast.ClassDef):
-            visit_class(node, node.name)
-    return frozenset(keys)
 
 
 # What a process never sees change mid-run: the parsed tree, the surface
 # and the binder of every file on disk. A mutation run is a fresh process, and
 # so is each xdist worker. Only PLANTED sources are held per world. What a
 # test CAN plant — REPO and BASE_COMMIT — is never cached without its key
-# (F-55 S2c-4): the package's files per repo (`_FACTORY_FILES_OF`), the world,
-# the read-through map, the base's module paths, trees and read maps per repo
-# and base (`_world_of`, `_through_of`, `_base_module_paths_of`,
-# `_base_module_tree_of`, `_base_module_read_map_of`).
+# (F-55 S2c-4): the package's files per repo (`_FACTORY_FILES_OF`), the world
+# and the read-through map (`_world_of`, `_through_of`).
 _TREES: dict = {}
 _SURFACES: dict = {}
 _BINDERS: dict = {}
@@ -595,7 +559,6 @@ class _World:
 
     def __init__(self, planted_tests: dict[str, str] | None = None,
                  planted_modules: dict[str, str] | None = None,
-                 planted_base: dict[str, str] | None = None,
                  repo: Path | None = None, base: str | None = None) -> None:
         # The repo and the base this world reads: the globals as they stand now,
         # unless the caller names them (F-55 S2c-4: a world is keyed on the two,
@@ -604,17 +567,11 @@ class _World:
         self._base = BASE_COMMIT if base is None else base
         self._planted_tests = dict(planted_tests or {})
         self._planted_modules = dict(planted_modules or {})
-        self._planted_base = dict(planted_base or {})  # a planted module's source AT THE BASE
         self._trees: dict = {}
         self._binders: dict = {}
         self._surfaces: dict = {}
         self._read_maps: dict = {}
-        self._base_by_name: dict = {}
-        self._base_definers: dict = {}
         self._indexes: dict = {}
-        self._defined: dict = {}
-        # Nothing a rule computes is kept on a world (F-55 S2c-4): the clock rules' registry and the
-        # transitions rule's table are caches of the module that owns the rule, keyed on the world.
 
     def _planted(self, key: str) -> bool:
         return key in self._planted_tests or key in self._planted_modules
@@ -703,70 +660,6 @@ class _World:
             return self._read_maps[dotted_name]
         return _read_map_of(self._path_of(dotted_name))
 
-    def base_tree(self, dotted_name: str) -> ast.Module | None:
-        """The module's tree AT THE BASE — history for a real module, the
-        source a test planted for a planted one, None when it did not
-        exist then (every ``factory.pipeline`` module today)."""
-        if dotted_name in self._planted_base:
-            key = ("base", dotted_name)
-            if key not in self._trees:
-                self._trees[key] = ast.parse(self._planted_base[dotted_name])
-            return self._trees[key]
-        if dotted_name in self._planted_modules:
-            return None
-        path = base_module_paths(self._repo, self._base).get(dotted_name)
-        return None if path is None else base_module_tree(path, self._repo, self._base)
-
-    def base_readers(self, dotted_name: str, name: str) -> frozenset:
-        """The functions of the module AT THE BASE whose code reads ``name``
-        as a module global (``Class.method`` for a method)."""
-        if dotted_name in self._planted_base:
-            if name in self._base_by_name:  # already indexed over every base module
-                return frozenset(f for f, homes in self._base_by_name[name].items()
-                                 if dotted_name in homes)
-        tree = self.base_tree(dotted_name)
-        if tree is None:
-            return frozenset()
-        if dotted_name in self._planted_base:
-            if dotted_name not in self._read_maps:
-                self._read_maps[("base", dotted_name)] = _read_map(tree)
-            by_function = self._read_maps[("base", dotted_name)][1]
-        else:
-            paths = base_module_paths(self._repo, self._base)
-            by_function = base_module_read_map(paths[dotted_name], self._repo, self._base)[1]
-        return frozenset(f for f, reads in by_function.items() if name in reads)
-
-    def base_readers_of_name(self, name: str) -> dict:
-        """``function -> the base modules in which it read ``name`` as a
-        module global``, over every module at the base."""
-        if name not in self._base_by_name:
-            found: dict = {}
-            for dotted, path in base_module_paths(self._repo, self._base).items():
-                read_map = base_module_read_map(path, self._repo, self._base)[1]
-                for function, reads in read_map.items():
-                    if name in reads:
-                        found.setdefault(function, set()).add(dotted)
-            for dotted in sorted(self._planted_base):
-                for function, reads in _read_map(self.base_tree(dotted))[1].items():
-                    if name in reads:
-                        found.setdefault(function, set()).add(dotted)
-            self._base_by_name[name] = {f: frozenset(h) for f, h in found.items()}
-        return self._base_by_name[name]
-
-    def base_definers(self, function: str) -> frozenset:
-        """The base modules that defined ``function`` (a top-level function,
-        or ``Class.method``). Filled on its first call and kept. When the
-        base defines nothing the table stays empty, so each call reads it
-        again — time only, and never a wrong answer (F-55 S2c-4)."""
-        if not self._defined:
-            for dotted, path in base_module_paths(self._repo, self._base).items():
-                for key in _top_level_functions(base_module_tree(path, self._repo, self._base)):
-                    self._defined.setdefault(key, set()).add(dotted)
-            for dotted in sorted(self._planted_base):
-                for key in _top_level_functions(self.base_tree(dotted)):
-                    self._defined.setdefault(key, set()).add(dotted)
-        return frozenset(self._defined.get(function, ()))
-
     def index(self, dotted_name: str) -> dict:
         """``readers``: for every module-global name, the function keys that
         read it directly; ``reachable``: for every function key, the names
@@ -804,20 +697,6 @@ class _World:
         return current if self.is_factory_module(current) else None
 
 
-def base_module_paths(repo: Path | None = None, base: str | None = None) -> dict:
-    """``dotted name -> repo-relative path`` for every factory module at the
-    base — of the repo and the base that stand now (F-55 S2c-4: a test
-    plants both); :func:`_base_module_paths_of` holds the answer per repo
-    and base."""
-    repo, base = _now(repo, base)
-    return _base_module_paths_of(repo, base)
-
-
-@functools.lru_cache(maxsize=4)
-def _base_module_paths_of(repo: Path, base: str) -> dict:
-    return {".".join(path[:-3].split("/")): path
-            for path in _base_paths(repo, base)
-            if path.startswith(FACTORY + "/") and path.endswith(".py")}
 
 
 def _shared_world() -> _World:
@@ -1112,626 +991,21 @@ def _check_dotted(world: _World, rel: str, call: ast.Call) -> Seam:
     return _check_name(world, rel, call, module, rest)
 
 
-#: The run context's clock field (S2c-2): the one attribute of a context the
-#: reach check follows, and only as :func:`_context_clock` says.
-_CLOCK_FIELD = "monotonic"
-_CLOCK_PARAMETER = "ctx"
-
-
-def _clock_bodies(world: "_World", dotted: str, value: ast.expr, at: ast.AST) -> list:
-    """The bodies the clock ``value`` stands for: a lambda's, or the one
-    ``return`` of a function this module defines where ``at`` stands — one
-    definition only, else nothing is guessed at. Shared by the builder rule
-    (``_bound_through``, which asks :func:`_through_time`) and the clock's
-    next hop (:func:`_through_time`)."""
-    tree = world._tree(dotted)
-    if isinstance(value, ast.Lambda):
-        bodies = [value.body]
-    elif isinstance(value, ast.Name):
-        enclosing = [node for node in ast.walk(tree)
-                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                     and node.lineno <= at.lineno <= node.end_lineno]
-        innermost = min(enclosing, key=lambda n: n.lineno) if enclosing else None
-        bodies = [node.body[0].value for node in ast.walk(tree)
-                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  and node.name == value.id and not node.decorator_list
-                  and len(node.body) == 1 and isinstance(node.body[0], ast.Return)
-                  and (node in tree.body
-                       or (innermost is not None
-                           and any(node is child for child in ast.walk(innermost))))]
-    else:
-        return []
-    return bodies
-
-
-#: The clock's next hop (S2c-2): the parameter a function is handed the clock
-#: by, and how many passes each fixed point may take — a chain that long is
-#: no chain.
-_CLOCK_HOP = "clock"
-_CLOCK_DEPTH = 16
-
-
-def _enclosing_function(world: "_World", dotted: str, at: ast.AST) -> ast.FunctionDef | None:
-    """The innermost function of the module whose span holds ``at``."""
-    holding = [node for node in ast.walk(world._tree(dotted))
-               if isinstance(node, ast.FunctionDef)
-               and node.lineno <= at.lineno <= node.end_lineno]
-    return min(holding, key=lambda n: n.lineno) if holding else None
-
-
-def _first_parameter(function: ast.FunctionDef | None, name: str) -> bool:
-    first = bool(function) and (function.args.posonlyargs[:1] or function.args.args[:1])
-    return bool(first) and (function.args.posonlyargs[:1] or function.args.args[:1])[0].arg == name
-
-
-def _parameters(function: ast.FunctionDef) -> list:
-    return function.args.posonlyargs + function.args.args + function.args.kwonlyargs
-
-
-def _shadowed(world: "_World", dotted: str, at: ast.AST, name: str) -> bool:
-    """Whether a function enclosing ``at`` in the module binds ``name`` itself —
-    a parameter, an assignment, a def, a class or an import of its own — so
-    that a bare ``name(...)`` there is a call of something else."""
-    holding = [node for node in ast.walk(world._tree(dotted))
-               if isinstance(node, ast.FunctionDef)
-               and node.lineno <= at.lineno <= node.end_lineno]
-    for node in holding:
-        bound = {a.arg for a in _parameters(node)}
-        for item in _own_nodes(node):
-            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
-                bound.add(item.id)
-            elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                bound.add(item.name)
-            elif isinstance(item, (ast.Import, ast.ImportFrom)):
-                bound |= {a.asname or a.name.split(".")[0] for a in item.names}
-        if name in bound:
-            return True
-    return False
-
-
-def _callee(call: ast.Call) -> tuple:
-    """``(name, shape)`` of what a call invokes: a bare name, an attribute,
-    or a name held in a literal ``getattr(x, "name")`` — the shape the guard
-    cannot follow. ``(None, "")`` for anything else."""
-    if isinstance(call.func, ast.Name):
-        return call.func.id, "name"
-    if isinstance(call.func, ast.Attribute):
-        return call.func.attr, "attribute"
-    literal = (isinstance(call.func, ast.Call) and len(call.func.args) == 2
-              and isinstance(call.func.args[1], ast.Constant)
-              and isinstance(call.func.args[1].value, str))
-    if literal and _dotted(call.func.func) == "getattr":
-        return call.func.args[1].value, "unfollowable"
-    return None, ""
-
-
-def _through_time(world: "_World", dotted: str, call: ast.expr,
-                  built: frozenset) -> frozenset | None:
-    """Whether ``call`` reads ``monotonic`` with nothing, through the ``time``
-    of a module in ``built`` — and which module: this module's own global
-    (the module itself in ``built``), or another's, reached by an import
-    (``orchestrator.time.monotonic()``). The builder rule asks it with the
-    class's homes; the clock's next hop asks it with the modules that build
-    the context. Strict on purpose: a ``time`` that is a parameter or a
-    reassigned name there is not the module's global."""
-    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-            and call.func.attr == _CLOCK_FIELD and not call.args and not call.keywords):
-        return None
-    chain = _dotted(call.func.value)
-    if chain is None:
-        return None
-    root, _, rest = chain.partition(".")
-    origin = world.binder(dotted).imported_from(root, call)
-    if rest == "time" and origin in built:
-        return frozenset([origin])
-    if chain == "time" and origin == "time" and dotted in built:
-        return frozenset([dotted])
-    return None
-
-
-def _scan_order(modules) -> list:
-    """The order the clock rules scan modules in. The rules' verdict must not
-    depend on it: every context class is registered over every module before
-    any construction is judged. (2026-12-13: one sorted pass registered each
-    class as it went, so a construction in a module that sorts before its
-    class's home was never judged. ``tests/test_f55.py`` runs the rules with
-    this reversed and shuffled, and holds them to one verdict.)"""
-    return sorted(modules)
-
-
-def _bound_through(world: "_World", dotted: str, value: ast.expr, at: ast.AST,
-                   class_homes: frozenset) -> frozenset | None:
-    """The home module whose ``time`` the clock ``value`` of a construction in
-    ``dotted`` reads at each call — ``dotted``'s own global when ``dotted``
-    is the home, else ``dotted``'s import of a home — or None: the function
-    captured, a local that holds it, a callable from elsewhere, a body that
-    does more, a ``time`` that is a parameter or a reassigned name there, or
-    a clock read through any module but a home."""
-    bodies = _clock_bodies(world, dotted, value, at)
-    if len(bodies) != 1:
-        return None        # two functions of that name in reach: not guessed at
-    return _through_time(world, dotted, bodies[0], class_homes)
-
-
-def _handed_clock(world: "_World", carriers: dict, built: frozenset, dotted: str,
-                 value: ast.expr, at: ast.AST) -> frozenset | None:
-    """The factory modules whose ``time`` the clock ``value`` hands a function
-    read through — the verified shapes of the clock's next hop — or None for
-    anything else.
-
-    (a) ``ctx.monotonic``: the caller's FIRST parameter is the context.
-    (b) a lambda, or a function the module defines, whose whole body is
-        ``time.monotonic()``, read through a module that builds the context
-        (:func:`_through_time`).
-    (b′) F-55 S2d, slice B: the same shape read through the CALLING module's
-        own ``time``, when the caller is no context builder — credited to that
-        module alone. The accept round's fan-out, moved to acceptrecovery, hands
-        such a clock: the fan-out then reads two modules' ``time``, by the call
-        it is called from, and the reach check asks a seam group for every
-        module that hands it the clock (:func:`_partial_seam`).
-    (c) the caller's own ``clock`` parameter, the caller being a carrier
-    already (verified the same way).
-    """
-    caller = _enclosing_function(world, dotted, at)
-    if (isinstance(value, ast.Attribute) and value.attr == _CLOCK_FIELD
-            and isinstance(value.value, ast.Name) and value.value.id == _CLOCK_PARAMETER):
-        return built if _first_parameter(caller, _CLOCK_PARAMETER) else None
-    bodies = _clock_bodies(world, dotted, value, at)
-    if len(bodies) == 1:
-        through = _through_time(world, dotted, bodies[0], built)
-        if through:
-            return through
-        # F-55 S2d, slice B: the calling module's own ``time``, by the same strict
-        # shape (nothing but ``time.monotonic()``, through a ``time`` the module
-        # imports and never rebinds) — asked with that module alone in ``built``.
-        own_time = _through_time(world, dotted, bodies[0], frozenset([dotted]))
-        if own_time:
-            return own_time
-    own = caller is not None and any(a.arg == _CLOCK_HOP for a in _parameters(caller))
-    if isinstance(value, ast.Name) and value.id == _CLOCK_HOP and own:
-        return carriers.get(caller.name)
-    return None
-
-
-def _constructed_class(world: "_World", dotted: str, node: ast.Call,
-                       homes: set) -> frozenset | None:
-    """The homes of the registered class a call constructs — or None when it
-    constructs something else that merely shares the name: by a bare name, a
-    local or parameter of that name, another module's binding of it, or a
-    class of that name the calling module defines without the field; by a
-    dotted name, an attribute of any module but a home."""
-    binder = world.binder(dotted)
-    if isinstance(node.func, ast.Name):
-        if _shadowed(world, dotted, node, node.func.id):
-            return None
-        origin = binder.imported_from(node.func.id, node)
-        if origin is not None:
-            return frozenset(homes) if origin in {f"{h}.{node.func.id}" for h in homes} else None
-        own = [item for item in world._tree(dotted).body
-               if isinstance(item, ast.ClassDef) and item.name == node.func.id]
-        return frozenset(homes) if own and dotted in homes else None
-    chain = _dotted(node.func.value)
-    if chain is None:
-        return None
-    root = chain.partition(".")[0]
-    origin = binder.imported_from(root, node)
-    place = chain.replace(root, origin, 1) if origin else None
-    return frozenset(homes) if place in homes else None
-
-
-@functools.lru_cache(maxsize=None)
-def _context_clock(world: "_World") -> tuple:
-    """``(classes, readers, uncalled)`` for the run context's clock (S2c-2).
-    Computed once per world — the reach check asks at every seam — and kept
-    by the module that owns the rule, keyed on the world (F-55 S2c-4): never
-    on the world, which holds parsed data only and is never written after its
-    constructor, so a copy of this module built from other source computes
-    its own with its own rules. One entry per world, for the process's life:
-    a world is made for a repo and base, or for a plant. A rule that stands
-    this one off hands back two mappings, and credits nothing.
-
-    ``classes``: every factory class with a ``monotonic`` field, and the
-    modules whose ``time`` its clock is bound through. The class is one of
-    those only when EVERY construction of it, wherever the construction
-    stands, passes a clock that is a lambda — or a function the constructing
-    module defines where the construction can see it — whose whole body is
-    ``time.monotonic()``, read through the class's HOME module's ``time``:
-    the constructing module's own global when it is the home, else its
-    import of the home (:func:`_bound_through`). One construction any other
-    way — the function captured, a local, a callable from elsewhere, a body
-    that does more, a ``time`` that is a parameter there, no clock passed —
-    and the class is followed nowhere. A call that constructs a class which
-    merely shares the name, without the field, is no construction of it
-    (:func:`_constructed_class`).
-
-    Every class is registered over every module BEFORE any construction is
-    judged, so none of this depends on the order modules are scanned in
-    (:func:`_scan_order`).
-
-    ``readers``: ``function -> the factory modules whose ``time`` it reads
-    through the clock``, so that a seam on one of THOSE modules' ``time``
-    reaches it and a seam on any other module's does not. Two ways:
-
-    * by the context: its FIRST parameter is named ``ctx`` and it calls
-      ``ctx.monotonic()`` — that attribute, with no argument — while
-      reading no module's ``time`` itself;
-    * by a parameter named exactly ``clock``: EVERY call of the function
-      in ``factory/`` hands it a verified clock (:func:`_handed_clock`), and
-      there is at least one such call — a carrier; and it USES the clock —
-      calls ``clock()`` with no argument, or hands it to a function
-      already credited. (A pass-through, the fan-out handing the pool its own
-      parameter, is credited through the pool; a function that merely holds the
-      clock, returns it or hands it to one that does not read it is not.) The
-      function must be defined at the top level of exactly one factory module —
-      a name two modules share is not guessed at. Resolved to a fixed point
-      in at most ``_CLOCK_DEPTH`` passes: a chain of callers that never
-      grounds (a cycle) credits nothing. The modules a carrier reads are every
-      module whose clock a call of it hands, one call's among them (F-55 S2d,
-      slice B: shape (b′) of :func:`_handed_clock`); the reach check holds a
-      seam group to all of them (:func:`_partial_seam`).
-
-    Nothing else on the context is followed. This is the reach check's one
-    way through a callable carried on a parameter. It retires with the check
-    (S4); the late binding itself is held by its own behaviour test in
-    ``tests/test_f55.py``.
-    """
-    everywhere = _scan_order(set(world.factory_modules()) | set(world._planted_modules))
-    # every context class first, over every module: a construction is judged wherever it stands
-    class_homes: dict = {}
-    for dotted in everywhere:
-        for node in world._tree(dotted).body:
-            if isinstance(node, ast.ClassDef) and any(
-                    isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
-                    and item.target.id == _CLOCK_FIELD for item in node.body):
-                class_homes.setdefault(node.name, set()).add(dotted)
-    # then every construction of them, in every module
-    classes: dict = {name: set() for name in class_homes}
-    for dotted in everywhere:
-        for node in ast.walk(world._tree(dotted)):
-            if not isinstance(node, ast.Call):
-                continue
-            called = node.func.id if isinstance(node.func, ast.Name) else (
-                node.func.attr if isinstance(node.func, ast.Attribute) else None)
-            if called not in classes:
-                continue
-            homes_of = _constructed_class(world, dotted, node, class_homes[called])
-            if not homes_of:
-                continue              # another class that merely shares the name
-            field = next((kw for kw in node.keywords if kw.arg == _CLOCK_FIELD), None)
-            through = (_bound_through(world, dotted, field.value, node, homes_of)
-                       if field is not None else None)
-            # built some other way: followed nowhere
-            classes[called].add(next(iter(through)) if through else "")
-    joined = frozenset().union(*classes.values()) if classes else frozenset()
-    built = frozenset() if "" in joined else joined
-    readers: dict = {}
-    uncalled: list = []
-    if built:
-        functions: dict = {}      # (module, name) -> the function
-        homes: dict = {}         # name -> the modules defining it at top level
-        for dotted in everywhere:
-            for node in world._tree(dotted).body:
-                if isinstance(node, ast.FunctionDef):
-                    functions[(dotted, node.name)] = node
-                    homes.setdefault(node.name, set()).add(dotted)
-
-        def calls(node: ast.FunctionDef, callee: str) -> bool:
-            return any(isinstance(x, ast.Call) and isinstance(x.func, ast.Name)
-                       and x.func.id == callee and not x.args and not x.keywords
-                       for x in ast.walk(node))
-
-        candidates: dict = {}     # name -> its one home: a function with a `clock` parameter
-        for (dotted, name), node in sorted(functions.items()):
-            takes_clock = any(a.arg == _CLOCK_HOP for a in _parameters(node))
-            if world.reading_modules(name, "time"):
-                continue          # a reader through the clock reads no module's `time`
-            by_context = any(
-                isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
-                and x.func.attr == _CLOCK_FIELD and _dotted(x.func.value) == _CLOCK_PARAMETER
-                and not x.args and not x.keywords for x in ast.walk(node))
-            if by_context and _first_parameter(node, _CLOCK_PARAMETER) and not takes_clock:
-                readers[name] = built
-            elif takes_clock and len(homes[name]) == 1:
-                candidates[name] = dotted
-
-        # every call of a candidate anywhere under factory/: how the guard can take it
-        sites: dict = {}
-        for dotted in everywhere:
-            binder = world.binder(dotted)
-            for node in ast.walk(world._tree(dotted)):
-                if not isinstance(node, ast.Call):
-                    continue
-                callee, shape = _callee(node)
-                if callee not in candidates:
-                    continue
-                home = candidates[callee]
-                if shape == "unfollowable":
-                    how = "unfollowable"
-                elif shape == "attribute":
-                    chain = _dotted(node.func.value)
-                    root = chain.partition(".")[0] if chain else None
-                    origin = binder.imported_from(root, node) if root else None
-                    # where the chain stands: the root's module, then the rest of the chain
-                    place = chain.replace(root, origin, 1) if origin else None
-                    known = place is not None and world.is_factory_module(place)
-                    how = ("call" if place == home
-                           else "other" if known
-                           else "unfollowable")
-                else:
-                    # a from-import's origin runs through the name it binds
-                    origin = binder.imported_from(callee, node)
-                    hidden = _shadowed(world, dotted, node, callee)
-                    own = dotted == home and homes[callee] == {home} and not hidden
-                    how = ("call" if origin == f"{home}.{callee}"
-                           else "other" if origin is not None or hidden
-                           else "call" if own
-                           else "unfollowable")
-                sites.setdefault(callee, []).append((dotted, node, how))
-
-        def handed(node: ast.Call, callee: str) -> ast.expr | None:
-            """The clock a call hands ``callee`` — by name, or in the parameter's
-            place — or None when it hands none, when ``**kwargs`` may carry one,
-            or it is given twice over."""
-            explicit = [kw.value for kw in node.keywords if kw.arg == _CLOCK_HOP]
-            if len(explicit) == 1:
-                return explicit[0]
-            if explicit or any(kw.arg is None for kw in node.keywords):
-                return None
-            function = functions[(candidates[callee], callee)]
-            order = [a.arg for a in function.args.posonlyargs + function.args.args]
-            if _CLOCK_HOP in order and len(node.args) > order.index(_CLOCK_HOP):
-                return node.args[order.index(_CLOCK_HOP)]
-            return None
-
-        # carriers: every factory call hands the function a verified clock, and there is
-        # at least one such call. A pass-through (the fan-out, which hands the pool its
-        # own parameter) becomes one only once its callers have — hence the fixed point.
-        carriers: dict = {}
-        for _pass in range(_CLOCK_DEPTH):
-            grew = False
-            for name, home in sorted(candidates.items()):
-                if name in carriers or not sites.get(name):
-                    continue
-                # Looked up, not indexed. A name absent from ``sites`` is a candidate no
-                # call the guard can name (the one pass above records every call whose
-                # callee it can read) — the fact the skip above reads; here there is then
-                # nothing to look at and no carrier is made. Under a plant that drops the
-                # skip, the index raised KeyError on the first such name the real tree
-                # holds, and the crash read as a failure of every test asking for a report
-                # (2026-12-16).
-                if any(how == "unfollowable" for _, _, how in sites.get(name, ())):
-                    continue
-                modules: set = set()
-                for dotted, node, how in sites.get(name, ()):
-                    if how != "call":
-                        continue          # a call of some other function of that name
-                    value = handed(node, name)
-                    verified = None
-                    if value is not None:
-                        verified = _handed_clock(world, carriers, built, dotted, value, node)
-                    if not verified:
-                        modules = None
-                        break
-                    modules |= verified
-                if modules:
-                    carriers[name] = frozenset(modules)
-                    grew = True
-                    if name not in sites:
-                        # Credited with no call site: this rule's own registry is out of
-                        # joint. The skip above keeps the real rule from ever getting here;
-                        # reported on every seam it judges (_partial_seam), never raised —
-                        # a rule that raises instead of reporting is a false kill.
-                        uncalled.append(name)
-            if not grew:
-                break
-
-        # readers among the carriers: those that USE the clock — call it with nothing, or
-        # hand it to a function already credited. One that merely holds it, returns it
-        # or hands it to a function that does not read it is no reader.
-        for _pass in range(_CLOCK_DEPTH):
-            grew = False
-            for name, home in sorted(candidates.items()):
-                if name in readers or name not in carriers:
-                    continue
-                node = functions[(home, name)]
-                uses = calls(node, _CLOCK_HOP)
-                for call in ast.walk(node):
-                    if isinstance(call, ast.Call):
-                        callee, _ = _callee(call)
-                        value = handed(call, callee) if callee in candidates else None
-                        uses = uses or (callee in readers and isinstance(value, ast.Name)
-                                       and value.id == _CLOCK_HOP)
-                if uses:
-                    readers[name] = carriers[name]
-                    grew = True
-            if not grew:
-                break
-    return classes, readers, tuple(sorted(set(uncalled)))
 
 
 #: Base readers a move RENAMED (F-55 S2c-3): the name a function read under at the
-#: base -> the name the same function carries now. The reach check below follows a
+#: base -> the name the same function carries now. The source-reader registry follows a
 #: base reader by name; for a reader in this table the name it reads is looked up
 #: under both. Each entry is held true by test_the_renamed_readers_table_names_real_shims
 #: (tests/test_f55.py): the base name is still a function of exactly one factory module
 #: and that function's whole body is one return of a call to the new name — the entry
 #: shim through which a seam keeps its call shape. An entry that maps a name to itself,
-#: or one whose base name is not such a shim, is refused there. Retires with the reach
-#: check (S4).
+#: or one whose base name is not such a shim, is refused there. It stays, though the reach
+#: check that also read it went in S4-3: the F-100 registry entry's renamed readers are found
+#: through it.
 RENAMED_READERS: dict = {"_review_round": "review_round", "_review_final": "review_final"}
 
 
-_TRANSITION_PARAMETER = "transitions"
-
-
-def _scope_nodes(scope) -> "Iterable[ast.AST]":
-    """What a function (or a module) holds that is not inside a nested scope."""
-    stack = list(scope.body)
-    while stack:
-        node = stack.pop()
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            yield node
-            stack.extend(ast.iter_child_nodes(node))
-
-
-def _is_a_handoff(node) -> bool:
-    """A read of ``transitions.<field>`` — the name, then the attribute."""
-    return (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
-            and node.value.id == _TRANSITION_PARAMETER)
-
-
-@functools.lru_cache(maxsize=None)
-def _transition_world(world: _World) -> tuple:
-    """``(target by field, the target's module by reader and target name)``
-    for the run-outcome transitions the review code is handed (F-55 S2c-3,
-    ruling D2) — two empty mappings unless the tree holds all of it:
-    (i) one ``RunTransitions(...)`` built by a module's own top-level
-    assignment, the class's own fields each a lambda whose whole body is one
-    call of a name of that module; (ii) every read of ``transitions.<field>``
-    under ``factory/`` inside a function that has a ``transitions``
-    parameter; (iii) every call that passes ``transitions=`` passing that one
-    binding or the caller's own parameter. Fail closed: a seam on a
-    transition's name reaches the moved readers only while all three are read
-    off the tree. Retires with the reach check (S4). Kept by the module that
-    owns the rule, keyed on the world (F-55 S2c-4) — never on the world."""
-    builds: list = []
-    hands: list = []
-    stray: list = []
-    reads: list = []
-    fields_of: dict = {}
-    for dotted in _scan_order(set(world.factory_modules()) | set(world._planted_modules)):
-        tree = world._tree(dotted)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef) and node.name == "RunTransitions":
-                fields_of[dotted] = sorted(t.target.id for t in node.body
-                                          if isinstance(t, ast.AnnAssign))
-            if not isinstance(node, ast.Call):
-                continue
-            if _callee(node)[0] == "RunTransitions":
-                top = next((s for s in tree.body if isinstance(s, ast.Assign)
-                            and s.value is node), None)
-                builds.append((dotted, node, top if isinstance(top, ast.Assign)
-                               and top.value is node else None))
-            hands += [kw.value for kw in node.keywords if kw.arg == _TRANSITION_PARAMETER]
-        scopes = [fn for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)]
-        for scope in [*scopes, tree]:
-            held = [n for n in _scope_nodes(scope) if _is_a_handoff(n)]
-            takes = scope is not tree and any(
-                a.arg == _TRANSITION_PARAMETER for a in _parameters(scope))
-            stray += held if held and not takes else []
-            reads += [(scope.name, n.attr) for n in held] if takes else []
-    targets: dict = {}
-    if len(builds) == 1 and builds[0][2] is not None and len(fields_of) == 1 and not stray:
-        dotted, call, assign = builds[0]
-        binding = assign.targets[0].id if len(assign.targets) == 1 and isinstance(
-            assign.targets[0], ast.Name) else ""
-        for kw in call.keywords:
-            body = kw.value.body if isinstance(kw.value, ast.Lambda) else None
-            if (isinstance(body, ast.Call) and isinstance(body.func, ast.Name)
-                    and len(body.args) == 1 and isinstance(body.args[0], ast.Starred)
-                    and len(body.keywords) == 1 and body.keywords[0].arg is None):
-                targets[kw.arg] = f"{dotted}.{body.func.id}"
-        if sorted(targets) != next(iter(fields_of.values())) or not all(
-                isinstance(h, ast.Name) and h.id in (binding, _TRANSITION_PARAMETER)
-                for h in hands):
-            targets = {}
-    through: dict = {}
-    for function, field in reads:
-        if field in targets:
-            through[function, targets[field].rsplit(".", 1)[1]] = {
-                targets[field].rsplit(".", 1)[0]}
-    return targets, through
-
-
-def _partial_seam(world: _World, modules: "frozenset[str]", name: str) -> "str | None":
-    """Why the seams of one FAMILY on ``name`` — on every module in
-    ``modules`` — no longer reach every reader they reached at the base,
-    or None when together they do.
-
-    A patch reaches a read only through the module global the reader looks
-    up at call time. After a move ``orchestrator.py`` may still import and
-    call ``N`` — the seam on it reads live — while the functions that moved
-    read ``N`` through their new module's own global, which the patch never
-    touches. So every function that read ``name`` through a module at the
-    base, and that reads it in one of ``modules`` now or read it there
-    then, must still read it in ONE of them; each one that does not is
-    named. (A function defined at the base in exactly one module is
-    followed from that home; one that shares its name with another
-    module's is not guessed at.)
-
-    A helper read by code in two modules needs a seam on both, in the same
-    test: judged one at a time each would be flagged for the readers the
-    other reaches, and the second seam could never clear the first. The
-    group is one family's seams — one re-set of the name in one test
-    (`_seam_family`) — never a whole file's, or a test that patches one
-    module would be excused by an unrelated test.
-
-    One read is not through a module global the reader looks up itself: the
-    run context's clock (S2c-2). A function that calls ``ctx.monotonic()``
-    reads the ``time`` of the module that builds the context's clock
-    late-bound, each time it is called — so a seam on THAT module's ``time``
-    reaches it, and only while the builder is verified statically
-    (:func:`_context_clock`). It is the one callable carried on a parameter
-    the check follows.
-
-    A clock seam group must cover EVERY module that hands the clock (F-55
-    S2d, slice B). The clock comes from the builder's context and — when a
-    caller that is no builder hands its own module's clock, shape (b′) of
-    :func:`_handed_clock` — from that module too. A seam on one of them alone
-    leaves the seam partial, naming the module that is missing: one module's
-    seam must never be held to reach a function that another call reads
-    another module's ``time`` through.
-    """
-    need: dict = {}  # function -> the base module it read the name in
-    for module in sorted(modules):
-        for function in world.base_readers(module, name):
-            need.setdefault(function, module)
-        for function in world.index(module)["readers"].get(name, ()):
-            for home in world.base_definers(function) & world.base_readers_of_name(
-                    name).get(function, frozenset()):
-                for other in world.base_readers(home, name):
-                    need.setdefault(other, home)
-    if name == "time":
-        noted = _context_clock(world)[2:]
-        if noted and noted[0]:
-            # the rule's own inconsistency, on every seam that depends on its registry
-            return (f"the clock rules credited a function no call site names: "
-                    f"{', '.join(noted[0])}")
-    clock = _context_clock(world)[1] if name == "time" else {}
-    # a seam on a transition's name reaches the moved readers through the object they hold
-    handed = _transition_world(world)[1]
-    for function, home in sorted(need.items()):
-        homes = (world.reading_modules(function, name) | clock.get(function, frozenset())
-                 | handed.get((function, name), frozenset()))
-        if function in RENAMED_READERS:
-            # the same reader under the name its move gave it (F-55 S2c-3)
-            moved = RENAMED_READERS[function]
-            homes = (homes | world.reading_modules(moved, name) | clock.get(moved, frozenset())
-                      | handed.get((moved, name), frozenset()))
-        if not homes & modules:
-            where = ", ".join(sorted(homes)) or "nothing (gone, or split out of reach)"
-            if len(modules) == 1:
-                return (f"partial: no longer reaches {where}:{function} — it read `{name}` "
-                        f"through {home} at the base")
-            seams = " and ".join(f"`{m}.{name}`" for m in sorted(modules))
-            return (f"partial: the seams on {seams} together no longer reach "
-                    f"{where}:{function} — it read `{name}` through {home} at the base")
-        # F-55 S2d, slice B: a clock reaches the function through EVERY module whose
-        # clock a call of it hands — the builder's, and (shape (b′) of _handed_clock)
-        # a caller's own. The seams must cover each of them: one module's seam alone
-        # would be held to reach a function that another call reads another module's
-        # `time` through. The missing module is named; the older refusals above keep
-        # their text.
-        handing = (clock.get(function, frozenset())
-                   | clock.get(RENAMED_READERS.get(function, ""), frozenset()))
-        missing = sorted(handing - modules)
-        if missing:
-            gaps = " and ".join(f"`{m}.{name}`" for m in missing)
-            seams = " and ".join(f"`{m}.{name}`" for m in sorted(modules))
-            return (f"partial: the seams on {seams} do not cover every module whose "
-                    f"clock a call of {function} hands — {gaps} is missing — it read "
-                    f"`{name}` through {home} at the base")
-    return None
 
 
 def _enclosing_scope(binder: "_Binder", at: ast.AST) -> tuple:
@@ -1816,63 +1090,12 @@ def _patched_name(node: ast.AST) -> "str | None":
     return None
 
 
-def _statement_lists(tree: ast.AST) -> dict:
-    """``id(statement) -> (the statement list holding it, its index in it)`` for
-    every statement that is an element of a statement list of ``tree``: a
-    module's, a function's, a class's, a with's, a loop's, an else, a finally,
-    a handler's, a match case's."""
-    holders: dict = {}
-    for parent in ast.walk(tree):
-        for _field, value in ast.iter_fields(parent):
-            if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
-                for index, statement in enumerate(value):
-                    holders[id(statement)] = (value, index)
-    return holders
 
 
-def _seam_family(binder: "_Binder", seam: ast.Call | ast.Attribute, holders: dict) -> int:
-    """The first line of the family ``seam``'s belongs to: the run of
-    seam statements on its name that stand next to each other in one
-    statement list. ``seam`` is a ``setattr`` call or an assignment target.
-
-    A family is ONE re-set of a name — a with's, a loop's or a try's body as
-    much as a function's. (Blank lines and comments are no statement; an
-    import statement may stand between two seams: it is no seam, and a
-    deferred import is no re-set.) A statement of any other kind ends the
-    run: a seam nested in one, a conditional twin for instance, belongs to a
-    family of its own. A scope that sets the same name twice — a clock
-    re-set for a second round — holds two families, each judged with its own
-    seams alone. Until F-55 S2d-3 the group was the whole test function's
-    seams, and the first round's twin covered the second's (the reviewer,
-    2026-12-22 14:41: fourteen `gaterun.time` twins could be dropped with the
-    guard green). An assignment of the name is a seam statement as a
-    ``setattr`` call is (F-55 S3-7)."""
-    name = _patched_name(seam)
-    statement = seam
-    while statement is not None and id(statement) not in holders:
-        statement = binder.parents.get(statement)
-    if statement is None or name is None:
-        return seam.lineno   # nothing stands with it: a family of its own
-    block, index = holders[id(statement)]
-
-    def joins(item: ast.stmt) -> bool:
-        if isinstance(item, (ast.Import, ast.ImportFrom)):
-            return True
-        if isinstance(item, ast.Expr) and _setattr_call(item.value) \
-                and _patched_name(item.value) == name:
-            return True
-        return isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign)) \
-            and any(_patched_name(target) == name for target in _assignment_targets(item))
-
-    first = index
-    while first > 0 and joins(block[first - 1]):
-        first -= 1
-    return block[first].lineno
 
 
 def seam_report(planted_tests: dict[str, str] | None = None,
-                planted_modules: dict[str, str] | None = None,
-                planted_base: dict[str, str] | None = None) -> list[Seam]:
+                planted_modules: dict[str, str] | None = None) -> list[Seam]:
     """Every seam under ``tests/``, resolved: a ``*.setattr(...)`` call, and a
     plain assignment of a factory module's attribute, judged as the call is
     (F-55 S3-7).
@@ -1881,43 +1104,24 @@ def seam_report(planted_tests: dict[str, str] | None = None,
     ``monkeypatch`` fixture, a ``MonkeyPatch.context()`` target or a
     ``pytest.MonkeyPatch()`` instance. ``planted_tests`` (repo-relative
     path -> source) and ``planted_modules`` (dotted name -> source) add
-    files that do not exist, so a test can plant a mistake;
-    ``planted_base`` (dotted name -> source) is what a planted module
-    looked like at the base, for the reach check.
+    files that do not exist, so a test can plant a mistake.
     """
-    world = (_World(planted_tests, planted_modules, planted_base)
-             if (planted_tests or planted_modules or planted_base)
+    world = (_World(planted_tests, planted_modules)
+             if (planted_tests or planted_modules)
              else _shared_world())
-    checked = []
+    checked: list[Seam] = []
     for rel in world.test_sources():
         binder = world.binder(rel)
-        holders = _statement_lists(binder.tree)
         for node in ast.walk(binder.tree):
             if _setattr_call(node):
                 seam = _check(world, binder, rel, node)
-                checked.append((seam, _seam_family(binder, node, holders)))
+                checked.append(seam)
             if isinstance(node, ast.stmt):
                 for target in _assignment_targets(node):
                     seam = _check_assignment(world, binder, rel, target, node)
                     if seam is not None:
-                        checked.append((seam, _seam_family(binder, target, holders)))
-    # The modules each FAMILY of seams patches its name on: its live seams, together. A family is
-    # one re-set of the name (`_seam_family`): the seam statements next to each other in one
-    # statement list. Until F-55 S2d-3 the group was a test function's seams, and a function
-    # that re-set a clock for a second round let the first round's twin cover the second's:
-    # fourteen `gaterun.time` twins could be dropped with the guard green (the reviewer,
-    # 2026-12-22 14:41).
-    groups: dict = {}
-    for seam, family in checked:
-        if seam.status == LIVE:
-            groups.setdefault((seam.file, family, seam.name), set()).add(seam.target)
-    seams = []
-    for seam, family in checked:
-        partial = (_partial_seam(world, frozenset(groups[(seam.file, family, seam.name)]),
-                                 seam.name) if seam.status == LIVE else None)
-        seams.append(seam if partial is None
-                     else dataclasses.replace(seam, status=DEAD, reason=partial))
-    return sorted(seams, key=lambda s: (s.file, s.line))
+                        checked.append(seam)
+    return sorted(checked, key=lambda s: (s.file, s.line))
 
 
 def seam_violations(**planted) -> list[str]:
@@ -2002,13 +1206,12 @@ def fence_violations(*, modules: list[str] | None = None, protected: list[str] |
 
 
 # --------------------------------------------------------------------------
-# AC-4(c): golden runs
+# AC-4(c): the scripted-run stage
 # --------------------------------------------------------------------------
 
 #: The six functions F-53 froze at a ceiling (``tests/test_f53.py``
-#: ``_CEILINGS`` at the base). A move of each is proven by a golden run
-#: that went through it: every scenario's ``entered.json`` records how
-#: often each one was entered.
+#: ``_CEILINGS`` at the base). :func:`_count_entries` counts how often a run
+#: enters each; :func:`run_scenario` names the ones a scenario's run missed.
 FROZEN = (
     "run_once",
     "run_verifier_fanout",
@@ -2018,23 +1221,7 @@ FROZEN = (
     "_record_publish_followup",
 )
 
-#: Each scenario's golden: ``tests/_support/f55_golden/<scenario>/``.
-GOLDEN_DIR = Path(__file__).with_name("f55_golden")
 
-#: Set it and the golden tests WRITE their goldens instead of comparing.
-#: Never set in CI: the goldens are compared against the bytes recorded on
-#: the unsplit code.
-RECORD_ENV = "F55_RECORD_GOLDEN"
-
-_RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
-
-# pytest's own summary line inside a recorded command output: the only
-# durations the scripted runs print. Anchored to pytest's words, so no
-# message the factory writes can match it.
-_PYTEST_DURATION = re.compile(
-    r"(\d+ (?:passed|failed|skipped|xfailed|xpassed|deselected|errors?|warnings?|no tests ran)"
-    r"(?:, \d+ (?:passed|failed|skipped|xfailed|xpassed|deselected|errors?|warnings?))*?)"
-    r" in \d+(?:\.\d+)?s\b")
 
 
 def _count_entries(monkeypatch, entered: dict) -> None:
@@ -2085,39 +1272,18 @@ def _count_entries(monkeypatch, entered: dict) -> None:
                         counted("_record_publish_followup", accounting._record_publish_followup))
 
 
-def _json_bytes(value) -> bytes:
-    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-
-
-def _git_out(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True,
-                          text=True).stdout
-
-
-def _remote_refs(remote: Path) -> bytes:
-    """What the scenario left on the bare remote: every branch, its object
-    type and the commit's message — the push is behaviour too."""
-    text = _git_out(
-        "--git-dir", str(remote), "for-each-ref",
-        "--format=%(refname) %(objecttype) %(contents:subject)%00%(contents:body)",
-        "refs/heads/")
-    return text.replace("\x00", " | ").encode("utf-8")
 
 
 class Stage:
-    """One golden scenario's world: the fixture projects it built, the
-    runs it drove through the real ``run_once``, and the bytes they left
-    behind (collected by :meth:`artifacts`)."""
+    """One scripted scenario's world: the fixture projects it built and
+    the runs it drove through the real ``run_once``."""
 
     def __init__(self, tmp_path: Path, monkeypatch) -> None:
         self.tmp = Path(tmp_path)
-        self.started = datetime.now(timezone.utc)
         self.entered: dict = dict.fromkeys(FROZEN, 0)
         _count_entries(monkeypatch, self.entered)
         self.envs: list = []
         self.results: list = []
-        self.extra: list = []
-        self.prompts: list = []  # (artifact name, seat -> {version, text})
         self._runs: dict = {}
 
     def env(self, label: str, env_class=None, **kwargs):
@@ -2125,10 +1291,6 @@ class Stage:
         env = env_class(self.tmp / label, **kwargs)
         self.envs.append((label, env))
         return env
-
-    def adopt(self, label: str, env) -> None:
-        """Collect a fixture built elsewhere (``_support.f101.park``)."""
-        self.envs.append((label, env))
 
     def run(self, env, seats, **overrides):
         """``run_once`` on the real code: real git, clone manager, queue and
@@ -2152,230 +1314,9 @@ class Stage:
         result = orch.run_once(env.queue_path, factory_root=env.root,
                                session_runner=seats, open_pr=env.open_pr, **kwargs)
         self.results.append((label, number, result))
-        self.prompts.append((f"{label}/prompts-{number}.json", _seat_prompts(env)))
         return result
 
-    def fix_lists(self, env, seats) -> None:
-        """The fix list: every implementer prompt after the first round's
-        (it carries the numbered findings the round must fix)."""
-        label = next(name for name, held in self.envs if held is env)
-        for round_no, prompt in enumerate(seats.prompts("implementer")[1:], start=2):
-            self.extra.append((f"{label}/fix-list-round-{round_no}.md", prompt))
 
-    def note(self, name: str, text: str) -> None:
-        self.extra.append((name, text))
-
-    def artifacts(self) -> dict:
-        """Everything the scenario left behind, raw (not yet normalised):
-        results, stored reports, traces, progress logs, the PR bodies, the
-        queue, the remote's refs, the fix lists and the entry counters."""
-        self.ended = datetime.now(timezone.utc)
-        out: dict = {}
-        for label, env in self.envs:
-            for result_label, number, result in self.results:
-                if result_label == label:
-                    out[f"{label}/result-{number}.json"] = _json_bytes(dataclasses.asdict(result))
-            for folder_name, prefix in (("reports", "report"), ("trace", "trace"),
-                                        ("progress", "progress")):
-                folder = env.root / folder_name
-                files = sorted(p for p in folder.rglob("*") if p.is_file()) \
-                    if folder.is_dir() else []
-                for path in files:
-                    if path.suffix == ".lock":
-                        continue
-                    name = _RUN_ID.sub("run-id", path.relative_to(folder).as_posix())
-                    out[f"{label}/{prefix}-{name}"] = path.read_bytes()
-            for number, pr in enumerate(env.prs, start=1):
-                out[f"{label}/pr-{number}.json"] = _json_bytes(dataclasses.asdict(pr))
-            out[f"{label}/tasks.json"] = env.queue_path.read_bytes()
-            out[f"{label}/remote-refs.txt"] = _remote_refs(env.remote)
-        for name, text in self.extra:
-            out[name] = text.encode("utf-8")
-        for name, seats in self.prompts:
-            out[name] = _json_bytes(seats)
-        out["entered.json"] = _json_bytes(self.entered)
-        return out
-
-
-def _seat_prompts(env) -> dict:
-    """The assembled system prompt of every seat the run records a version
-    for — the same assembly ``factory.prompts.prompt_versions`` hashes — as
-    ``seat -> {version, text}``. A version is the hash of this text, so the
-    golden holds the text (platform-independent once the interpreter path is
-    normalised) where the hash alone would hold only this machine's venv
-    location."""
-    from factory.profile import load_profile
-    from factory.prompts import (
-        assemble_implementer_prompt,
-        assemble_verifier_prompt,
-        prompt_hash,
-        reviewer_seat_prompts,
-    )
-
-    profile = load_profile(env.queue_path.parent / "project.yaml")
-    seats = {"implementer": assemble_implementer_prompt(profile)}
-    seats.update({f"reviewer-{n}": text for n, text in enumerate(
-        reviewer_seat_prompts(profile, 2), start=1)})
-    seats["verifier"] = assemble_verifier_prompt(profile)
-    return {seat: {"version": prompt_hash(text), "text": text}
-            for seat, text in seats.items()}
-
-
-def _volatile(stage: Stage, texts: list) -> dict:
-    """Every exact value a scenario cannot reproduce, each with its
-    placeholder: the temp root, this interpreter, the checkout, every git
-    object the fixture repos hold, every run id, every second of the run's
-    own wall-clock window in the factory's timestamp style, and the hash
-    chain links of a JSON-lines record.
-
-    Exact values only — never a pattern — so nothing a message, a record
-    field or an ordering says can be normalised away. (One keyed pattern
-    sits beside them in :func:`normalise`: pytest's own summary durations.)
-    Whoever runs the suite is NOT normalised: the accept scenarios script
-    ``done_by`` (the ``recover --accept`` command's input) like the clock, so
-    the recorded approver is the same on every machine.
-    """
-    values: dict = {}
-
-    def put(value: str, placeholder: str) -> None:
-        if value:
-            values[value] = placeholder
-
-    put(sys.executable, "<PY>")
-    put(str(stage.tmp.resolve()), "<TMP>")
-    put(str(stage.tmp), "<TMP>")
-    put(str(REPO), "<REPO>")
-    for _, env in stage.envs:
-        for repo in (env.repo, env.remote):
-            if Path(repo).is_dir():
-                listed = _git_out("-C", str(repo), "cat-file", "--batch-all-objects",
-                                  "--batch-check=%(objectname)")
-                for sha in listed.split():
-                    put(sha, "<SHA>")
-    for sha in [value for value, mark in values.items() if mark == "<SHA>"]:
-        put(sha[:12], "<SHA>")
-    for text in texts:
-        for run_id in _RUN_ID.findall(text):
-            put(run_id, "<RUN-ID>")
-            put(run_id.lower(), "<RUN-ID>")
-    for text in texts:
-        for link in _chain_links(text):
-            put(link, "<CHAIN>")
-    second = timedelta(seconds=1)
-    moment = stage.started - timedelta(seconds=3)
-    while moment <= stage.ended + timedelta(seconds=3):
-        put(moment.strftime("%Y-%m-%dT%H:%M:%SZ"), "<TS>")
-        moment += second
-    return values
-
-
-_GENESIS = "0" * 64
-
-
-def _chain_links(text: str) -> set:
-    """The hash-chain links of a JSON-lines record (the progress log, the
-    approval ledger): each entry's ``prev`` is the hash of the entry
-    before it, so it is a function of other fields — the run id and the
-    timestamps among them — and carries nothing of its own. The genesis
-    link (all zeros) is content and stays."""
-    links = set()
-    for line in text.splitlines():
-        if '"prev"' not in line:
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        link = record.get("prev") if isinstance(record, dict) else None
-        if isinstance(link, str) and re.fullmatch(r"[0-9a-f]{64}", link) and link != _GENESIS:
-            links.add(link)
-    return links
-
-
-def normalise(text: str, stage: Stage, texts: list) -> str:
-    """Replace the volatile values by their placeholders: first the seat
-    prompt digests (64 hex characters each — replaced before any shorter
-    value, a 12-character SHA prefix included, can match inside one), then
-    every other value longest first (so a path inside another is never cut
-    short), then pytest's own summary durations."""
-    for _, seats in stage.prompts:
-        for seat, block in seats.items():
-            text = text.replace(block["version"], f"<PROMPT-VERSION:{seat}>")
-    values = _volatile(stage, texts)
-    for value in sorted(values, key=len, reverse=True):
-        text = text.replace(value, values[value])
-    return _PYTEST_DURATION.sub(lambda m: f"{m.group(1)} in <DURATION>s", text)
-
-
-def recorded_goldens() -> dict:
-    """``scenario -> {artifact: bytes}`` for every golden on disk."""
-    out: dict = {}
-    for folder in sorted(p for p in GOLDEN_DIR.iterdir() if p.is_dir()) \
-            if GOLDEN_DIR.is_dir() else []:
-        out[folder.name] = {
-            path.relative_to(folder).as_posix(): path.read_bytes()
-            for path in sorted(folder.rglob("*")) if path.is_file()}
-    return out
-
-
-def on_unsplit_code(repo: Path = REPO, base: str = BASE_COMMIT) -> bool:
-    """True while ``factory/`` under ``repo`` is exactly ``base``'s: no
-    tracked change, committed or not, and no new file. The goldens are the
-    unsplit code's bytes, so this is the only state they may be recorded
-    in. The arguments let a test plant a repository; the real check takes
-    the real ones."""
-    _prefetch_base(repo, base)  # the diff below reads the base's blobs: one batch, not a lazy fetch
-    status = subprocess.run(
-        ["git", "-C", str(repo), "status", "--porcelain", "--", "factory/"],
-        check=True, capture_output=True, text=True).stdout
-    diff = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--quiet", base, "--", "factory/"],
-        capture_output=True)
-    return status == "" and diff.returncode == 0
-
-
-def compare_or_record(scenario: str, stage: Stage) -> list:
-    """The differences between a scenario's run and its golden, as readable
-    lines (empty when byte-identical). With ``F55_RECORD_GOLDEN=1`` the
-    golden is (re)written instead — the only way the bytes change, and only
-    on the unsplit code: once any of ``factory/`` differs from the base, a
-    re-record would be the drift this guard exists to catch."""
-    if os.environ.get(RECORD_ENV) == "1":
-        assert on_unsplit_code(), (
-            f"refusing to record the `{scenario}` golden: factory/ is not the base's "
-            f"({BASE_COMMIT[:12]}). The goldens hold the UNSPLIT code's bytes; a run "
-            "that differs on split code is a behaviour change, not a new golden.")
-    raw = stage.artifacts()
-    texts = [blob.decode("utf-8", errors="replace") for blob in raw.values()]
-    live = {name: normalise(blob.decode("utf-8"), stage, texts)
-            for name, blob in raw.items()}
-    folder = GOLDEN_DIR / scenario
-    if os.environ.get(RECORD_ENV) == "1":
-        shutil.rmtree(folder, ignore_errors=True)
-        for name, text in live.items():
-            target = folder / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8", newline="\n")
-        return []
-    if not folder.is_dir():
-        return [f"no golden recorded for the `{scenario}` scenario "
-                f"({folder.relative_to(REPO).as_posix()} is missing)"]
-    recorded = {path.relative_to(folder).as_posix(): path.read_bytes()
-                for path in sorted(folder.rglob("*")) if path.is_file()}
-    problems = []
-    for name in sorted(set(recorded) - set(live)):
-        problems.append(f"{name}: recorded, but this run produced nothing")
-    for name in sorted(set(live) - set(recorded)):
-        problems.append(f"{name}: produced, but the golden has no such artifact")
-    for name in sorted(set(live) & set(recorded)):
-        if live[name].encode("utf-8") != recorded[name]:
-            diff = difflib.unified_diff(
-                recorded[name].decode("utf-8", errors="replace").splitlines(),
-                live[name].splitlines(), f"golden/{name}", f"live/{name}",
-                lineterm="", n=1)
-            shown = list(itertools.islice(diff, 80))
-            problems.append(f"{name} differs from the golden:\n" + "\n".join(shown))
-    return problems
 
 
 def _failing(severity: str = "major") -> str:
@@ -2402,97 +1343,23 @@ def _scenario_fix_round(stage: Stage) -> None:
         impl_files=[{}, {"impl.py": IMPL_GOOD.replace("42", "42  # fix round")}],
         reviews=(_failing(), _verdict()))
     stage.run(env, seats)
-    stage.fix_lists(env, seats)
 
 
-def _scenario_park(stage: Stage) -> None:
-    """A park: two failing rounds, the arbiter rules the finding valid, the
-    third round repeats it — review_not_converging, the work kept as a
-    draft escalation PR."""
-    env = stage.env("park")
-    failing = _failing()
-    seats = Seats(impl_files=[{}], reviews=(failing, failing),
-                  arbiter={"ruling": "valid", "reason": "real defect"})
-    stage.run(env, seats)
-    stage.fix_lists(env, seats)
-
-
-def _scenario_sweep(stage: Stage) -> None:
-    """The stale-base sweep: a PR is published, main moves on without a
-    conflict, and the next run's sweep re-validates the PR on the new base."""
-    env = stage.env("sweep", Env76)
-    stage.run(env, Seats())
-    env.advance_remote_main(None, extra_file="remote_only.txt")
-    stage.run(env, Seats())
-
-
-#: Who the accept scenarios act as. ``recover --accept`` takes the approver
-#: as input (the CLI passes the signed-in user) and writes it into the ledger
-#: and the progress note; scripted like the clock, so the recorded bytes do
-#: not depend on who runs the suite.
-ACCEPTED_BY = "fixture-owner"
-
-
-def _scenario_accept_pass(stage: Stage) -> None:
-    """A successful ``recover --accept`` on a new_dependency park."""
-    from _support.f101 import park
-
-    parked = park(stage.tmp / "accept-pass")
-    stage.adopt("accept-pass", parked.env)
-    stage.note("accept/status.txt", f"{parked.accept(done_by=ACCEPTED_BY)}\n")
-    stage.note("accept/ready-calls.txt", "\n".join(parked.ready) + "\n")
-    stage.note("accept/waivers.jsonl", _waivers(parked.env))
-
-
-def _scenario_accept_fail(stage: Stage) -> None:
-    """A refused ``recover --accept``: the review of the accepted head
-    fails, so the round stores its report and the task stays parked."""
-    from _support.f101 import park
-    from factory.approve import ApprovalError
-
-    parked = park(stage.tmp / "accept-fail")
-    stage.adopt("accept-fail", parked.env)
-    try:
-        parked.accept(session_runner=Seats(reviews=(_failing(),)), done_by=ACCEPTED_BY)
-    except ApprovalError as exc:  # recover_task wraps the round's RunError
-        stage.note("accept/error.txt", f"{exc}\n")
-    else:
-        stage.note("accept/error.txt", "NO ERROR RAISED\n")
-    stage.note("accept/waivers.jsonl", _waivers(parked.env))
-
-
-def _waivers(env) -> str:
-    """The escalation waivers the ledger holds for the fixture project: the
-    round records one (idempotent) before it validates, and the released
-    SHA beside it on a pass."""
-    lines = []
-    for path in sorted((env.root / "approvals").glob("*.jsonl")):
-        lines += [line for line in path.read_text(encoding="utf-8").splitlines()
-                  if "waiver" in line]
-    return "".join(line + "\n" for line in lines)
 
 
 def _expected(*names: str) -> tuple:
     return names
 
 
-#: scenario -> (its runner, the frozen functions the run must enter).
-#: ``test_f55.test_ac_4`` checks that together they enter every one of
-#: ``FROZEN``; each golden's ``entered.json`` is the recorded proof.
+#: scenario -> (its runner, the frozen functions the run must enter). The
+#: goldens that compared these runs' bytes were retired in S4-3 (AC-4(d));
+#: the two scenarios stay for the behaviour tests that drive them.
 SCENARIOS = {
     "pass": (_scenario_pass,
              _expected("run_once", "_sweep_stale_prs", "_record_publish_followup")),
     "fix_round": (_scenario_fix_round,
                   _expected("run_once", "run_verifier_fanout", "_sweep_stale_prs",
                             "_record_publish_followup")),
-    "park": (_scenario_park,
-             _expected("run_once", "run_verifier_fanout", "_sweep_stale_prs")),
-    "sweep": (_scenario_sweep,
-              _expected("run_once", "_sweep_stale_prs", "revalidate_pr_base",
-                        "_record_publish_followup")),
-    "accept_pass": (_scenario_accept_pass, _expected("_recover_accept_leased")),
-    "accept_fail": (_scenario_accept_fail,
-                    _expected("_recover_accept_leased", "run_verifier_fanout")),
 }
 
 
@@ -2689,7 +1556,7 @@ def shape_violations() -> list:
     than
     their base length, the list a subset of the base's over-cap functions;
     (3) every other function in ``factory/`` within the cap. Then the module
-    caps. (That nothing moved outside the package: ``move_violations``.)
+    caps.
     """
     problems = []
     functions = factory_functions()
@@ -2746,34 +1613,6 @@ def base_source(path: str, repo: Path | None = None, base: str | None = None) ->
                           check=True, capture_output=True).stdout
 
 
-def base_module_tree(path: str, repo: Path | None = None, base: str | None = None) -> ast.Module:
-    """A base module's tree: parsed once per process from its base source —
-    or, when the file on disk is still byte for byte the base's (every
-    module until the first move), that file's tree, already parsed — for
-    the repo and the base that stand now (F-55 S2c-4: a test plants both).
-    :func:`_base_module_tree_of` holds it per repo, base and path."""
-    repo, base = _now(repo, base)
-    return _base_module_tree_of(repo, base, path)
-
-
-@functools.lru_cache(maxsize=None)
-def _base_module_tree_of(repo: Path, base: str, path: str) -> ast.Module:
-    source = base_source(path, repo, base)
-    live = repo / path
-    return (_file_tree(live) if live.is_file()
-            and live.read_bytes() == source else ast.parse(source))
-
-
-def base_module_read_map(path: str, repo: Path | None = None, base: str | None = None) -> tuple:
-    """:func:`_read_map` of a base module, once per process (F-55 S2c-4: per
-    repo, base and path — :func:`_base_module_read_map_of`)."""
-    repo, base = _now(repo, base)
-    return _base_module_read_map_of(repo, base, path)
-
-
-@functools.lru_cache(maxsize=None)
-def _base_module_read_map_of(repo: Path, base: str, path: str) -> tuple:
-    return _read_map(_base_module_tree_of(repo, base, path))
 
 
 def _is_partial_clone(repo: Path = REPO) -> bool:
@@ -2986,36 +1825,6 @@ def definitions_now(repo: Path | None = None) -> dict:
     return out
 
 
-def move_violations(now: dict | None = None, at_base: dict | None = None,
-                   split: "set[str] | None" = None) -> list:
-    """AC-5: every function and class the BASE orchestrator defined is
-    defined exactly once in the split — the orchestrator or a module under
-    ``factory/pipeline/`` — so none is lost, renamed or duplicated, and none
-    moved into an existing module outside the package. A name another module
-    already defined at the base is its own and is not judged.
-
-    ``now`` and ``at_base`` are the two definition maps and ``split`` the
-    modules that count as the split; a test plants a mistake by passing
-    others.
-    """
-    now = definitions_now() if now is None else now
-    at_base = definitions_at_base() if at_base is None else at_base
-    split = set(split_modules()) if split is None else set(split)
-    problems = []
-    for name in sorted(at_base.get(ORCHESTRATOR, {})):
-        homes = sorted(path for path, names in now.items() if name in names)
-        kept = [path for path in homes if path in split]
-        if not kept:
-            problems.append(f"`{name}` was in {ORCHESTRATOR} at the base and is defined "
-                            "nowhere in the split: lost, or renamed")
-        elif len(kept) > 1:
-            problems.append(f"`{name}` is defined in more than one module of the split: "
-                            f"{kept}")
-        for path in homes:
-            if path not in split and name not in at_base.get(path, {}):
-                problems.append(f"`{name}` moved into {path}, an existing module outside "
-                                "factory/pipeline/")
-    return problems
 
 
 def moved() -> dict:
@@ -3237,7 +2046,7 @@ def reader_moved() -> dict:
 @functools.lru_cache(maxsize=1)
 def _renamed_homes(repo: Path, table: tuple, split: tuple) -> dict:
     """The base names a move RENAMED, and where each stands now —
-    ``RENAMED_READERS``, the table the seam guard's reach check reads (one
+    ``RENAMED_READERS``, the table the source-reader registry reads (one
     source, not a copy). An entry's home is where the name it carries now is
     made, when that is a module of the split other than the orchestrator; the
     entry shim that keeps the base name there is not, as far as the readers
@@ -3825,10 +2634,6 @@ SOURCE_READERS: dict = {
     # … and the one that holds the caches to what a test plants names the orchestrator's.
     "tests/test_f55.py::test_a_cached_read_follows_what_a_test_plants": Reader(
         reads=("factory/orchestrator.py",)),
-    # F-55 S2c-4: the test that holds the base caches to a plant names the orchestrator's;
-    # the one that holds the renamed readers' homes to it names reviewrun's.
-    "tests/test_f55.py::test_the_base_caches_follow_what_a_test_plants": Reader(
-        reads=("factory/orchestrator.py",)),
     "tests/test_f55.py::test_the_renamed_homes_follow_the_repo_a_test_plants": Reader(
         reads=("factory/orchestrator.py", "factory/pipeline/__init__.py",
                "factory/pipeline/reviewrun.py")),
@@ -3843,8 +2648,6 @@ SOURCE_READERS: dict = {
     "tests/_support/f55.py::named_move_violations": Reader(),  # the package's path, as a prefix
     "tests/test_f28.py::<module>": Reader(),  # JUDGE_MODULES: a protected-path list
     "tests/test_f55.py::test_ac_4": Reader(),  # the fence check's planted paths
-    # test_ac_5_nothing_moved_outside_the_package: the planted definition maps' keys
-    "tests/test_f55.py::test_ac_5_nothing_moved_outside_the_package": Reader(),
     # The planted name tables and registry of S2a's two guard tests.
     "tests/test_f55.py::test_a_string_names_a_split_module_only_when_it_is_unambiguous": (
         Reader()),
@@ -4219,12 +3022,6 @@ MUTANTS: dict = {
     # Never undone: every later test on that xdist worker ran under the golden counters,
     # and the reach recorder logged their calls under their own ids. The patch is a
     # context now; the test after it reads every name back.
-    'f55-golden-stage-patch-outlives-its-test': Mutant(
-        file='tests/test_f55.py',
-        old=('    with pytest.MonkeyPatch.context() as mp:\n'
-             '        stage = f55.Stage(tmp_path, mp)  # no prompts, no fixture\n'),
-        new='    stage = f55.Stage(tmp_path, pytest.MonkeyPatch())  # no prompts, no fixture\n',
-        killers=('tests/test_f55.py::test_the_golden_stage_s_patch_is_undone_with_its_test',)),
     # F-55, the merge of main (the owner's amendment, #245): `run_once` keeps its
     # F-53 ceiling of 331 lines, so AC-5 honours F-53's allowlist as exactly that
     # one entry. The two ways it goes wrong: the ceiling grows, or it is dropped.
@@ -4240,7 +3037,7 @@ MUTANTS: dict = {
         killers=("tests/test_f55.py::test_ac_5",)),
     # F-55, the merge of main: two rows held killers=([…],), a tuple containing a list, and the
     # reader guard's mode with ids raised instead of judging. This plant puts one killer back
-    # into a list: mutant_violations names the row, and test_ac_6_test_ids reads that on the
+    # into a list: mutant_violations names the row, and test_ac_6 reads that on the
     # tree's own collection.
     "f43-killers-back-in-a-list": Mutant(
         file="tests/_support/f55.py",
@@ -4256,7 +3053,7 @@ MUTANTS: dict = {
             "        killers=(['tests/test_f55.py::test_f43_s_egress_tripwire_watches_the_split'"
             '],)),\n'
         ),
-        killers=("tests/test_f55.py::test_ac_6_test_ids",)),
+        killers=("tests/test_f55.py::test_ac_6",)),
     # F-55, the merge of main: F-133's two gateway tests set their seam on an instance of their own
     # (the gateway, the event loop), where the seam guard can resolve nothing, so they set it
     # directly now. Each still kills a defect of its own kind, read before that edit and after
@@ -4759,65 +3556,8 @@ def collected_ids() -> set:
     return {opaque_id(line.strip()) for line in out.splitlines() if "::" in line}
 
 
-#: Test ids collected NOWHERE at the base and standing outside tests/test_f55.py, each
-#: allowed BY NAME with the reason it was added (the reviewer, 2026-12-23 09:05). An id is
-#: written as pytest prints it — its parameter in text — and read through :func:`opaque_id`,
-#: as every collected id is: the member a digest stands for is read here. An allowance is
-#: one id, never a file or a prefix: a second new id outside tests/test_f55.py is refused,
-#: and an allowed id that is not collected any more is a violation.
-ADDED_TEST_IDS = {
-    "tests/test_profile_review.py::test_every_judge_module_is_protected[factory/profile.py]":
-        "F-55 AC-2: factory/profile.py joins MORE_JUDGE_MODULES — the profile's loader "
-        "left factory/contract.py for it",
-}
 
 
-def test_id_violations(tmp_path: Path, live_ids: set | None = None) -> list:
-    """AC-6's collection half: the ids collected at the base are all still
-    collected (renamed only as BOOTSTRAP lists); nothing new outside this
-    work order's own test file, what :data:`ADDED_TEST_IDS` allows by name
-    excepted; and no test gained a skip or an xfail. A missing ids record
-    is itself a problem."""
-    problems = []
-    if not IDS_BASE.is_file():
-        return [f"{IDS_BASE.relative_to(REPO).as_posix()} is missing: the ids collected "
-                "at the base are the record every collection is held against"]
-    live_ids = collected_ids() if live_ids is None else live_ids
-    base_ids = _recorded_ids(IDS_BASE)
-    renames = recorded_renames()
-    for old in sorted(base_ids):
-        new = renames.get(old, old)
-        if new not in live_ids:
-            problems.append(f"`{old}` was collected at the base and is not collected "
-                            f"any more (expected as `{new}`)")
-    for old, new in sorted(renames.items()):
-        if old not in base_ids:
-            problems.append(f"BOOTSTRAP renames `{old}` -> `{new}` but `{old}` was "
-                            "never collected at the base")
-        elif new not in live_ids:
-            problems.append(f"BOOTSTRAP renames `{old}` -> `{new}` but `{new}` is "
-                            "not collected")
-    allowed = {opaque_id(name): reason for name, reason in ADDED_TEST_IDS.items()}
-    for extra in sorted(live_ids - base_ids - set(renames.values())):
-        if not extra.startswith("tests/test_f55.py::") and extra not in allowed:
-            problems.append(f"`{extra}` is new and is not a rename: a test was added "
-                            "outside tests/test_f55.py")
-    for extra, reason in sorted(allowed.items()):
-        if extra not in live_ids:
-            problems.append(f"`{extra}` is allowed as added ({reason}) but is not "
-                            "collected any more")
-    if tmp_path is None:
-        return problems
-    base_skips = static_skips(_base_test_tree(tmp_path))
-    live_skips = static_skips(REPO / "tests")
-    for test, kinds in sorted(live_skips.items()):
-        if test not in base_skips:
-            continue
-        gained = sorted(set(kinds) - set(base_skips[test]))
-        if gained:
-            problems.append(f"`{test}` gained {gained}: a test collected at the base "
-                            "must not be skipped or marked xfail")
-    return problems
 
 
 # ---- AC-1: the misplaced primitives ---------------------------------------

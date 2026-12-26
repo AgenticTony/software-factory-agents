@@ -656,14 +656,13 @@ paths:
     - "tests/test_f132.py"
     - "tests/_support/f132.py"
     # F-55: the orchestrator-split contract tests hold the guards that
-    # prove the split is a move — the seam-integrity pass, the fence
-    # check and the golden runs — so they are protected from the day
-    # they exist. The support module IS the guard logic, and the goldens
-    # and the base id list are the evidence it compares against: a
-    # session that could edit them could make a silent change pass.
+    # prove the split is a move — the seam-integrity pass and the fence
+    # check — so they are protected from the day they exist. The support
+    # module IS the guard logic, and the two base lists are the evidence
+    # the no-skip check holds a run against: a session that could edit
+    # them could make a silent change pass.
     - "tests/test_f55.py"
     - "tests/_support/f55.py"
-    - "tests/_support/f55_golden/**"
     - "tests/_support/f55_ids_base.txt"
     - "tests/_support/f55_skips_base.txt"
     # F-133: the credential-gateway tests judge what keeps a real provider

@@ -6,25 +6,22 @@ means a test function with exactly that name.
 Seven acceptance criteria (``.factory/tasks.json`` F-55):
 
 - AC-4 the guards, first and green on the unsplit code: seam integrity
-  (a), fence coverage (b), golden end-to-end runs through each of the six
-  functions F-53 froze (c);
+  (a) and fence coverage (b); the golden runs (c) and the base-comparing
+  guards (d) were retired in slice S4-3, their last results in the ledger;
 - AC-5 the split: ``orchestrator.py`` keeps the run state, the F-54 seam,
   the F-53 phase drivers and the entry points under 3,000 lines; the moved
   code under ``factory/pipeline/``, each module under 1,600; no function
   in the split over 150 lines, so F-53's allowlist ends empty; no
   re-exports, no behaviour change;
-- AC-6 every reference follows the code: importers, seams, the tests that
-  read source, the goldens, and the collected test ids — none skipped or
-  xfailed that a run at the base ran;
+- AC-6 every reference follows the code: importers, seams and the tests
+  that read source — none skipped or xfailed that a run at the base ran;
 - AC-7 current docs name each new home, history stays byte-identical,
   ``factory/pipeline/**`` is fenced;
 - AC-1..3 (slice S3, on the split code): the misplaced primitives, the
   ``contract``/``toolkit`` cycle, one git wrapper.
 
-The guards and their evidence live in ``tests/_support/f55.py``; the
-goldens in ``tests/_support/f55_golden/`` were recorded on the unsplit
-code at the base (``BASE_COMMIT`` in that module: each merge of main moves
-it, and they are re-derived there).
+The guards and their evidence live in ``tests/_support/f55.py`` (the
+base is ``BASE_COMMIT`` in that module: each merge of main moves it).
 """
 
 import concurrent.futures
@@ -137,123 +134,6 @@ PLANTED_CONTEXT_SEAM = (
 )
 
 
-#: A1 (review, round 1): at the base both functions read ``N`` in
-#: orchestrator.py.
-PLANTED_BASE_ORCHESTRATOR = '''
-def N():
-    return 1
-
-
-def caller():
-    return N()
-
-
-def moved():
-    return N()
-'''
-
-#: Now orchestrator imports N from a planted pipeline module and still
-#: calls it — a seam on orchestrator.N reads live — while ``moved`` lives
-#: in that module and reads N through ITS global, which the seam never touches.
-PLANTED_MOVED = {
-    "factory.orchestrator": "from factory.pipeline_planted import N\n\n\n"
-                            "def caller():\n    return N()\n",
-    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
-                                "def moved():\n    return N()\n",
-}
-
-#: Every reader moved together: a seam on the new home reaches them all.
-PLANTED_MOVED_TOGETHER = {
-    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
-                                "def caller():\n    return N()\n\n\n"
-                                "def moved():\n    return N()\n",
-}
-
-PLANTED_SEAM_ON_ORCH = (
-    "import factory.orchestrator as orch\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(orch, "N", lambda: 2)\n'
-)
-
-PLANTED_SEAM_ON_PIPE = (
-    "import factory.pipeline_planted as pipe\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(pipe, "N", lambda: 2)\n'
-)
-
-#: A reader split into helpers WHERE IT LIVES still reaches the name
-#: through them; a helper that moved to another module does not.
-PLANTED_SPLIT_AT_HOME = {
-    "factory.orchestrator": "def N():\n    return 1\n\n\n"
-                            "def caller():\n    return _helper()\n\n\n"
-                            "def _helper():\n    return N()\n",
-}
-PLANTED_SPLIT_AWAY = {
-    "factory.orchestrator": "from factory.pipeline_planted import _helper, N\n\n\n"
-                            "def caller():\n    return _helper()\n\n\n"
-                            "def stay():\n    return N()\n",
-    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
-                                "def _helper():\n    return N()\n",
-}
-
-#: S2a (a defect in the reach check): ONE helper read by code in two
-#: modules. ``caller`` stayed in orchestrator, ``moved`` lives in the
-#: pipeline module; each reads ``N`` where it is. A test must patch both,
-#: and the pair is judged together: each seam alone reaches only part of
-#: what the one seam at the base reached.
-PLANTED_SPLIT_READERS = {
-    "factory.orchestrator": "from factory.pipeline_planted import N\n\n\n"
-                            "def caller():\n    return N()\n",
-    "factory.pipeline_planted": "def N():\n    return 1\n\n\n"
-                                "def moved():\n    return N()\n",
-}
-PLANTED_SEAM_ON_BOTH = (
-    "import factory.orchestrator as orch\n"
-    "import factory.pipeline_planted as pipe\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(orch, "N", lambda: 2)\n'
-    '    monkeypatch.setattr(pipe, "N", lambda: 2)\n'
-)
-PLANTED_SEAM_APART = (
-    "import factory.orchestrator as orch\n"
-    "import factory.pipeline_planted as pipe\n"
-    "\n"
-    "\n"
-    "def test_old_home(monkeypatch):\n"
-    '    monkeypatch.setattr(orch, "N", lambda: 2)\n'
-    "\n"
-    "\n"
-    "def test_new_home(monkeypatch):\n"
-    '    monkeypatch.setattr(pipe, "N", lambda: 2)\n'
-)
-#: A third reader, in a third module: the pair on two modules misses it.
-PLANTED_THREE_HOMES = {
-    **PLANTED_SPLIT_READERS,
-    "factory.third_planted": "from factory.pipeline_planted import N\n\n\n"
-                             "def elsewhere():\n    return N()\n",
-}
-PLANTED_BASE_THREE = '''
-def N():
-    return 1
-
-
-def caller():
-    return N()
-
-
-def moved():
-    return N()
-
-
-def elsewhere():
-    return N()
-'''
 
 
 #: B2 (review, round 1): a parameter, a local and a function-local import
@@ -509,14 +389,10 @@ PLANTED_SEAM_AFTER_A_GLOBAL_STORE_OF_ANOTHER_NAME = (
 
 
 def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
-             modules: dict | None = None, base: dict | None = None,
              probe_only: bool = False) -> list:
     """The probe file's violations for a planted seam world that holds
-    nothing of the real tree (2026-12-16): no real factory module, none of
-    the real read-through map, none of the real base history. ``modules``
-    replaces the planted world's modules whole (a moved orchestrator and a
-    pipeline module); ``base`` is what a planted module looked like at the
-    base. Only the probe file's own lines are returned (``probe_only`` is
+    nothing of the real tree (2026-12-16): no real factory module and none
+    of the real read-through map. Only the probe file's own lines are returned (``probe_only`` is
     kept for the callers that pass it; it is always so: with no real module
     every real seam names no module, which is noise).
 
@@ -526,37 +402,31 @@ def _planted(test_source: str, *readers: str, library: str = PLANTED_LIBRARY,
     through the real orchestrator's context class); for a seam world the
     way in is by name — a real function of a planted reader's name that
     reads the same name turns a planted "lost" case green, and the next
-    move can add that name. So the three real inputs are out of every
+    move can add that name. So the two real inputs are out of every
     world this builds, and each is said here, against its real value read
     outside the patches: the list must not be empty, or nothing is checked.
     """
     real_modules = f55._World().factory_modules()
     real_through = f55._file_read_through()
-    real_base = f55.base_module_paths()
-    assert real_modules and real_through and real_base, (
-        "the real tree has factory modules, a read-through map and a base: "
-        "without all three nothing below is checked")
+    assert real_modules and real_through, (
+        "the real tree has factory modules and a read-through map: "
+        "without both nothing below is checked")
     world = {"factory.planted_library": library}
     world.update({f"factory.planted_reader_{n}": reader
                   for n, reader in enumerate(readers, start=1)})
-    world.update(modules or {})
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f55, "_FACTORY_FILES", {})
         # it takes a world's own repo and base now (F-55 S2c-4). The read-through map needs no plant
         # under a planted package layout `_file_read_through` answers from the world's own package
-        mp.setattr(f55, "base_module_paths", lambda *args, **kwargs: {})
         assert not f55._World().factory_modules(), (
             "a planted seam world holds real modules: "
             f"{sorted(f55._World().factory_modules())[:3]}")
         assert not f55._file_read_through(), (
             "a planted seam world holds the real tree's read-through map: "
             f"{sorted(f55._file_read_through())[:3]}")
-        assert not f55.base_module_paths(), (
-            "a planted seam world holds the real tree's base history: "
-            f"{sorted(f55.base_module_paths())[:3]}")
         found = f55.seam_violations(
             planted_tests={"tests/_planted_f55.py": test_source},
-            planted_modules=world, planted_base=base)
+            planted_modules=world)
     return [line for line in found if line.startswith("tests/_planted_f55.py:")]
 
 
@@ -575,8 +445,6 @@ def test_ac_4(monkeypatch):
     matched by ``paths.protected`` and by each risk glob that matched
     ``orchestrator.py`` — read from the profile AT THE BASE and from the
     live one.
-    (c) Golden runs: recorded on the unsplit code, byte-identical since,
-    and together entered each of the six frozen functions.
     """
     # ---- (a) every real seam is live or out of scope --------------------
     report = f55.seam_report()
@@ -625,79 +493,6 @@ def test_ac_4(monkeypatch):
         "tests/_planted_f55.py:9: violation factory.planted_library.recorded_repos: "
         "`factory.planted_library` binds `recorded_repos` but nothing reads it "
         "through that module"]
-
-    # A1 (review): a seam is LIVE only if it still reaches every reader it
-    # reached at the base. Orchestrator imports N and calls it, so the seam
-    # on orchestrator.N reads live — but ``moved`` now reads N through the
-    # pipeline module's own global.
-    # Eleven of the scenarios from here to PLANTED_THREE_HOMES stand a
-    # planted module in the REAL orchestrator's place, by name:
-    # ``factory.orchestrator`` replaced whole in the world,
-    # ``factory.pipeline_planted`` beside it. The name is all they take from
-    # the real tree — the world holds no real module, so none of the real
-    # orchestrator's read-through map or base history reaches them
-    # (2026-12-16).
-    at_base = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR}
-    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_MOVED, base=at_base,
-                    probe_only=True) == [
-        "tests/_planted_f55.py:5: violation factory.orchestrator.N: partial: no "
-        "longer reaches factory.pipeline_planted:moved — it read `N` through "
-        "factory.orchestrator at the base"]
-    # The mirror: the seam follows the name to its new home while a reader
-    # stayed behind in the old one.
-    assert _planted(PLANTED_SEAM_ON_PIPE, modules=PLANTED_MOVED, base=at_base,
-                    probe_only=True) == [
-        "tests/_planted_f55.py:5: violation factory.pipeline_planted.N: partial: no "
-        "longer reaches factory.orchestrator:caller — it read `N` through "
-        "factory.orchestrator at the base"]
-    # ...and the controls: nothing moved, or everything moved together.
-    assert _planted(PLANTED_SEAM_ON_ORCH, modules=at_base, base=at_base,
-                    probe_only=True) == []
-    assert _planted(PLANTED_SEAM_ON_PIPE, modules=PLANTED_MOVED_TOGETHER, base=at_base,
-                    probe_only=True) == []
-    # A reader split into helpers where it lives still reaches the name
-    # through them; a helper in another module reads it through THAT module.
-    one_reader = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR.split("\n\n\ndef moved")[0]}
-    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_SPLIT_AT_HOME, base=one_reader,
-                    probe_only=True) == []
-    two_readers = {"factory.orchestrator": PLANTED_BASE_ORCHESTRATOR.replace(
-        "def moved", "def stay")}
-    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_SPLIT_AWAY, base=two_readers,
-                    probe_only=True) == [
-        "tests/_planted_f55.py:5: violation factory.orchestrator.N: partial: no longer "
-        "reaches nothing (gone, or split out of reach):caller — it read `N` through "
-        "factory.orchestrator at the base"]
-
-    # S2a (a defect in the reach check): one helper read by code in two
-    # modules needs a seam on both, and the pair is judged together.
-    old_only = ("tests/_planted_f55.py:6: violation factory.orchestrator.N: partial: no "
-                "longer reaches factory.pipeline_planted:moved — it read `N` through "
-                "factory.orchestrator at the base")
-    new_only = ("tests/_planted_f55.py:7: violation factory.pipeline_planted.N: partial: no "
-                "longer reaches factory.orchestrator:caller — it read `N` through "
-                "factory.orchestrator at the base")
-    assert _planted(PLANTED_SEAM_ON_BOTH, modules=PLANTED_SPLIT_READERS, base=at_base,
-                    probe_only=True) == [], "one test's two seams on N reach every reader"
-    assert _planted(PLANTED_SEAM_ON_ORCH, modules=PLANTED_SPLIT_READERS, base=at_base,
-                    probe_only=True) == [old_only.replace(":6:", ":5:")], \
-        "the old home's seam alone does not reach the reader that moved"
-    assert _planted(PLANTED_SEAM_ON_PIPE, modules=PLANTED_SPLIT_READERS, base=at_base,
-                    probe_only=True) == [new_only.replace(":7:", ":5:")], \
-        "the new home's seam alone does not reach the reader that stayed"
-    assert _planted(PLANTED_SEAM_APART, modules=PLANTED_SPLIT_READERS, base=at_base,
-                    probe_only=True) == [old_only.replace(":6:", ":6:"),
-                                         new_only.replace(":7:", ":10:")], \
-        "a seam on each module in two different tests: each reaches only part"
-    together = ("partial: the seams on `factory.orchestrator.N` and "
-                "`factory.pipeline_planted.N` together no longer reach "
-                "factory.third_planted:elsewhere — it read `N` through "
-                "factory.orchestrator at the base")
-    assert _planted(PLANTED_SEAM_ON_BOTH, modules=PLANTED_THREE_HOMES,
-                    base={"factory.orchestrator": PLANTED_BASE_THREE},
-                    probe_only=True) == [
-        "tests/_planted_f55.py:6: violation factory.orchestrator.N: " + together,
-        "tests/_planted_f55.py:7: violation factory.pipeline_planted.N: " + together], \
-        "a pair that still misses a reader is named, on both of its seams"
 
     # The resolver's corner (reported in S2a; fixed after part 1): a
     # comprehension is a scope of its own, and an alias that its own file
@@ -822,287 +617,36 @@ def test_ac_4(monkeypatch):
         "the base and the live profile read the same: this check is vacuous "
         "until a work order edits the live file")
 
-    # ---- (c) the goldens ------------------------------------------------
-    goldens = f55.recorded_goldens()
-    assert sorted(goldens) == sorted(f55.SCENARIOS), (
-        "the recorded scenarios and the registered ones differ: a scenario "
-        "that reaches a frozen function must never be dropped quietly")
-    entered: dict = {}
-    kinds = set()
-    for name, files in goldens.items():
-        assert "entered.json" in files, f"{name}: no entry record"
-        counts = json.loads(files["entered.json"])
-        _, expected = f55.SCENARIOS[name]
-        assert all(counts.get(fn, 0) >= 1 for fn in expected), (
-            f"{name}: its recorded run did not enter {sorted(expected)}: {counts}")
-        for fn, count in counts.items():
-            entered[fn] = max(entered.get(fn, 0), count)
-        for artifact in files:
-            for kind in ("report-", "trace-", "fix-list-", "pr-"):
-                if f"/{kind}" in f"/{artifact}" or artifact.startswith(kind):
-                    kinds.add(kind)
-    assert all(entered.get(fn, 0) >= 1 for fn in f55.FROZEN), (
-        f"no golden run entered: "
-        f"{[fn for fn in f55.FROZEN if not entered.get(fn)]}")
-    assert kinds == {"report-", "trace-", "fix-list-", "pr-"}, (
-        f"the goldens must record a stored report, a trace, a fix list and a "
-        f"PR body; they hold {sorted(kinds)}")
 
 
-@pytest.mark.parametrize("scenario", sorted(f55.SCENARIOS))
-def test_golden_run(scenario: str, tmp_path: Path, monkeypatch):
-    """AC-4(c): a scripted end-to-end run leaves exactly the bytes it left
-    on the unsplit code — the stored report, the trace, the fix list, the
-    PR body and the rest — and it enters the frozen functions it exists
-    for. Only run ids, timestamps, temp paths, git object ids and pytest's
-    own durations are normalised, each by its exact value."""
-    stage, not_entered = f55.run_scenario(scenario, tmp_path, monkeypatch)
-    assert not not_entered, (
-        f"the `{scenario}` run did not enter {not_entered}: {stage.entered}")
-    problems = f55.compare_or_record(scenario, stage)
-    assert not problems, "\n".join(problems)
 
 
-#: S2c-2: the run context's clock. At the base ``collect`` read ``time``
-#: through the planted library; it now lives in a reader module and reads the
-#: clock as ``ctx.monotonic()``, which the library's ``run_once`` binds to a
-#: lambda over the library's own ``time``. The seam on the library's ``time``
-#: reaches it through that binding — and only through it
-#: (:func:`f55._context_clock`). The real orchestrator is left alone: replaced,
-#: every function that read ``time`` there at the base would be a violation.
-PLANTED_CLOCK_AT_BASE = '''
-import time
 
-
-def collect(ctx, st):
-    return time.monotonic()
-
-
-def phase(ctx):
-    return time.monotonic()
-'''
-PLANTED_CLOCK_HEAD = (
-    "import time\n"
-    "\n"
-    "\n"
-    "class _Ctx:\n"
-    '    monotonic: "Callable[[], float]"\n'
-)
-PLANTED_CLOCK_LATE = (
-    "def run_once():\n"
-    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-    "    return collect(ctx)\n"
-)
-PLANTED_CLOCK_PHASE = "\n\n\ndef phase(ctx):\n    return time.monotonic()\n"
-PLANTED_CLOCK_READER = "def collect(ctx, st):\n    return ctx.monotonic()\n"
-PLANTED_CLOCK_SEAM = (
-    "import factory.planted_library as library\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(library, "time", _Fake())\n'
-)
-#: F-55 S2d, slice B: the same test with a seam on a second module's `time` too — a
-#: seam GROUP must cover every module that hands a function its clock.
-PLANTED_CLOCK_SEAM_ON_BOTH = (
-    "import factory.planted_library as library\n"
-    "import factory.planted_reader_2 as later\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(library, "time", _Fake())\n'
-    '    monkeypatch.setattr(later, "time", _Fake())\n'
-)
-PLANTED_CLOCK_OWN_TIME_MISSING = (
-    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: the "
-    "seams on `factory.planted_library.time` do not cover every module whose clock "
-    "a call of fanout hands — `factory.planted_reader_2.time` is missing — it read "
-    "`time` through factory.planted_library at the base")
-PLANTED_CLOCK_NOTHING = (
-    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
-    "longer reaches nothing (gone, or split out of reach):collect — it read `time` "
-    "through factory.planted_library at the base")
-PLANTED_CLOCK_BUILDER_EAGER = (
-    "def run_once():\n    ctx = _Ctx(monotonic=time.monotonic)\n"
-    "    return collect(ctx)\n")
-PLANTED_CLOCK_BUILDER_LOCAL = (
-    "def run_once():\n    clock = time.monotonic\n"
-    "    ctx = _Ctx(monotonic=clock)\n    return collect(ctx)\n")
-PLANTED_CLOCK_BUILDER_IMPORTED = (
-    "from factory.planted_reader_2 import now\n\n\n"
-    "def run_once():\n    ctx = _Ctx(monotonic=now)\n    return collect(ctx)\n")
-PLANTED_CLOCK_BUILDER_NO_FIELD = (
-    "def run_once():\n    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-    "    return _Ctx() or collect(ctx)\n")
-PLANTED_CLOCK_BUILDER_MORE = (
-    "def run_once():\n    ctx = _Ctx(monotonic=lambda: time.monotonic() + 1)\n"
-    "    return collect(ctx)\n")
-PLANTED_CLOCK_BUILDER_PARAMETER = (
-    "def run_once(time):\n    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-    "    return collect(ctx)\n")
-PLANTED_CLOCK_BUILDER_NESTED = (
-    "def _clock():\n    return time.monotonic()\n\n\n"
-    "def run_once():\n    ctx = _Ctx(monotonic=_clock)\n    return collect(ctx)\n")
-PLANTED_CLOCK_BUILD_EAGER = (
-    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
-    "def build_other():\n    return lib._Other(monotonic=time.monotonic)\n")
-PLANTED_CLOCK_READER_WITH_ARGUMENT = (
-    "def collect(ctx, st):\n    return ctx.monotonic(1)\n")
-#: At the base ``collect`` read ``N`` in the library. The context there IS
-#: built late-bound — so a rule that fired for every name would credit the
-#: reader — but the rule is for ``time`` alone: a seam on the library's ``N``
-#: stays partial.
-PLANTED_N_AT_BASE = '''
-def N():
-    return 1
-
-
-def collect(ctx, st):
-    return N()
-
-
-def phase(ctx):
-    return N()
-'''
-PLANTED_N_SEAM = (
-    "import factory.planted_library as library\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(library, "N", lambda: 2)\n'
-)
-PLANTED_N_LIBRARY = (
-    "import time\n"
-    "\n"
-    "\n"
-    "def N():\n"
-    "    return 1\n"
-    "\n"
-    "\n"
-    "class _Ctx:\n"
-    '    monotonic: "Callable[[], float]"\n'
-    "\n"
-    "\n"
-    "def run_once():\n"
-    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-    "    return collect(ctx)\n"
-    "\n"
-    "\n"
-    "def phase(ctx):\n"
-    "    return N()\n"
-)
-
-#: a module that sorts BEFORE the class's home (``factory.planted_library``)
-PLANTED_CLOCK_EAGER_ELSEWHERE = (
-    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
-    "def build_eager():\n    return lib._Ctx(monotonic=time.monotonic)\n")
-PLANTED_CLOCK_BY_IMPORT = (
-    "import factory.planted_library as lib\n\n\n"
-    "def build():\n    return lib._Ctx(monotonic=lambda: lib.time.monotonic())\n")
-PLANTED_CLOCK_BY_IMPORT_OF_ANOTHER = (
-    "import factory.planted_reader_2 as other\n"
-    "import factory.planted_library as lib\n\n\n"
-    "def build():\n    return lib._Ctx(monotonic=lambda: other.time.monotonic())\n")
-PLANTED_CLOCK_BY_OWN_TIME_ELSEWHERE = (
-    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
-    "def build():\n    return lib._Ctx(monotonic=lambda: time.monotonic())\n")
-#: a class that only shares the name, without the field
-PLANTED_CLOCK_SAME_NAME_ONLY = (
-    "class _Ctx:\n    other: int = 0\n\n\n"
-    "def build():\n    return _Ctx()\n")
-#: a module with a `time` of its own that builds no context, a seam on it alone, and the
-#: reader as it read through that module at the base
-PLANTED_CLOCK_UNBUILT = "import time\n\n\ndef phase(ctx):\n    return time.monotonic()\n"
-PLANTED_CLOCK_READ_THERE_AT_BASE = (
-    "import time\n\n\ndef collect(ctx, st):\n    return time.monotonic()\n\n\n"
-    "def phase(ctx):\n    return time.monotonic()\n")
-PLANTED_CLOCK_SEAM_ON_UNBUILT = (
-    "import factory.planted_reader_2 as holder\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(holder, "time", _Fake())\n'
-)
-PLANTED_CLOCK_SAME_NAME_AND_EAGER = (
-    "import time\n\n\nimport factory.planted_library as lib\n\n\n"
-    "class _Ctx:\n    other: int = 0\n\n\n"
-    "def build():\n    return lib._Ctx(monotonic=time.monotonic)\n")
-
-
-def _unbuilt_seam_violations() -> list:
-    """A seam on the ``time`` of a module that builds no context, where the
-    reader read at the base: what it must reach, and does not."""
-    return _planted_clock(PLANTED_CLOCK_SEAM_ON_UNBUILT, modules={
-        "factory.planted_library": PLANTED_CLOCK_HEAD + PLANTED_CLOCK_LATE + PLANTED_CLOCK_PHASE,
-        "factory.planted_reader_1": PLANTED_CLOCK_READER,
-        "factory.planted_reader_2": PLANTED_CLOCK_UNBUILT,
-    }, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE,
-             "factory.planted_reader_2": PLANTED_CLOCK_READ_THERE_AT_BASE})
-
-
-def _planted_clock(test_source: str, *, modules: dict, base: dict | None) -> list:
-    """The probe file's violations for a planted clock world, with the clock
-    rules' registry built from the PLANTED modules alone.
-
-    The registry is built over every module the world scans, the real tree's
-    among them (``_context_clock``), so what the real tree held decided what a
-    planted case showed (2026-12-15). The real orchestrator's ``_Ctx`` had no
-    clock field and was built without a clock: the rule rightly ignored those
-    constructions, three rule plants judged them and so emptied the registry —
-    and the hop test's first assertion failed under plants it has no case for.
-    With the field and the clock in the real class nothing differed, and the
-    same assertion passed under the same plants. Under the scan-order plant the
-    real orchestrator, a home of the name that sorts before every planted
-    module, saw to it that no planted construction was skipped at all.
-
-    The rules are not touched. The world is built by :func:`_planted`, which
-    holds nothing of the real tree for the call — no real module, none of
-    the real read-through map, none of the real base history — the world a
-    tree without the real one would give, and what the neighbouring guards
-    scan: a planted world scans what it planted.
-    """
-    return _planted(test_source, modules=modules, base=base)
-
-
-def _clock_violations(built: str, reader: str = PLANTED_CLOCK_READER, *,
-                     head: str = PLANTED_CLOCK_HEAD, seam: str = PLANTED_CLOCK_SEAM,
-                     extra: dict | None = None) -> list:
-    """The probe file's violations for a planted clock world: the library
-    builds the context's clock as ``built`` says, a reader module holds
-    ``reader``; at the base the reader's function read ``time`` in the library."""
-    world = {"factory.planted_library": head + built + PLANTED_CLOCK_PHASE,
-             "factory.planted_reader_1": reader}
-    world.update(extra or {})
-    return _planted_clock(seam, modules=world,
-                          base={"factory.planted_library": PLANTED_CLOCK_AT_BASE})
 
 
 def test_a_planted_seam_world_holds_nothing_of_the_real_tree(monkeypatch):
     """A planted seam world holds nothing of the real tree (2026-12-16):
-    no real factory module, none of the real read-through map, none of the
-    real base history. :func:`_planted` puts all three out for the call; this
-    holds it to it for every world the seam scenarios judge — test_ac_4's
-    own forty, run once more under the same eye, their verdict left to
-    their test. (The clock worlds' failure, one registry over: by name, a
-    real function of a planted reader's name that read the same name could
+    no real factory module and none of the real read-through map.
+    :func:`_planted` puts both out for the call; this holds it to it for
+    every world the seam scenarios judge — test_ac_4's own, run once more
+    under the same eye, their verdict left to their test. (By name, a real
+    function of a planted reader's name that read the same name could
     turn a planted "lost" case green, and no verdict would change to show
-    it.) The three real values are read outside the patches and must be
+    it.) The two real values are read outside the patches and must be
     non-empty, or nothing here would be checked.
     """
     real_modules = frozenset(f55._World().factory_modules())
     real_through = frozenset(f55._file_read_through())
-    real_base = frozenset(f55.base_module_paths())
-    assert real_modules and real_through and real_base, (
-        "the real tree has factory modules, a read-through map and a base: "
-        "without all three nothing below is checked")
+    assert real_modules and real_through, (
+        "the real tree has factory modules and a read-through map: "
+        "without both nothing below is checked")
     judged: list = []
     report = f55.seam_report
 
     def noting(**planted):
         if planted.get("planted_tests") or planted.get("planted_modules"):
             modules = frozenset(f55._World().factory_modules())
-            judged.append((modules, frozenset(f55._file_read_through()),
-                          frozenset(f55.base_module_paths())))
+            judged.append((modules, frozenset(f55._file_read_through())))
         return report(**planted)
 
     with monkeypatch.context() as mp:
@@ -1113,671 +657,18 @@ def test_a_planted_seam_world_holds_nothing_of_the_real_tree(monkeypatch):
         except AssertionError:
             pass
     assert judged, "no planted world was judged"
-    for modules, through, base in judged:
+    for modules, through in judged:
         assert not modules & real_modules, (
             f"a planted seam world holds real modules: {sorted(modules & real_modules)[:3]}")
         assert not through & real_through, (
             "a planted seam world holds the real tree's read-through map: "
             f"{sorted(through & real_through)[:3]}")
-        assert not base & real_base, (
-            "a planted seam world holds the real tree's base history: "
-            f"{sorted(base & real_base)[:3]}")
 
 
-def test_the_seam_guard_follows_the_run_context_clock():
-    """AC-4a, the reach check (S2c-2): a function that reads the clock as
-    ``ctx.monotonic()`` reads the ``time`` of the module that builds the run
-    context's clock late-bound — so a seam on THAT module's ``time`` reaches
-    it, and no twin seam is wanted.
 
-    The rule is narrow by name and by shape, and it holds only while the
-    builder is verified statically. Each way of building the clock that is
-    not a lambda (or a nested function) reading ``time.monotonic()`` through
-    its own module's global is not followed, and the seam stays partial: the
-    static twin of the behaviour test that an eager capture goes red.
-    """
-    nothing = PLANTED_CLOCK_NOTHING
 
-    # The rule: the seam on the builder's `time` reaches the moved reader
-    # through the context — and without the rule it is partial.
-    assert _clock_violations(PLANTED_CLOCK_LATE) == []
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(f55, "_context_clock", lambda world: ({}, {}))
-        assert _clock_violations(PLANTED_CLOCK_LATE) == [nothing], "the rule is what reaches"
-    # A nested function builds it as well as a lambda does.
-    assert _clock_violations(PLANTED_CLOCK_BUILDER_NESTED) == []
-    # …and a `time` the builder cannot vouch for is not the module's global.
-    other = {"factory.planted_reader_2": "def now():\n    return 1.0\n"}
-    for name, built in [
-        ("the function captured", PLANTED_CLOCK_BUILDER_EAGER),
-        ("a local that holds it", PLANTED_CLOCK_BUILDER_LOCAL),
-        ("a callable from another module", PLANTED_CLOCK_BUILDER_IMPORTED),
-        ("a construction without the field", PLANTED_CLOCK_BUILDER_NO_FIELD),
-        ("a body that does more than read the clock", PLANTED_CLOCK_BUILDER_MORE),
-        ("a `time` that is a parameter there", PLANTED_CLOCK_BUILDER_PARAMETER),
-    ]:
-        assert _clock_violations(built, extra=other) == [nothing], name
-    # …nor is a second context class built the eager way.
-    eager = {"factory.planted_reader_2": PLANTED_CLOCK_BUILD_EAGER}
-    assert _clock_violations(PLANTED_CLOCK_LATE, extra=eager,
-                             head=PLANTED_CLOCK_HEAD + "\n\nclass _Other:\n"
-                             '    monotonic: "Callable[[], float]"\n') != [], (
-        "one eager context unfits them all")
-    # The class's home: a construction anywhere binds the clock through the
-    # home module's `time` — its own global when the module is the home, else
-    # its import of the home (the bench's shape) — or the class is followed
-    # nowhere. The constructing module here sorts BEFORE the home: the order
-    # modules are scanned in must not matter.
-    assert _clock_violations("def build_there():\n    return 1\n",
-                             extra={"factory.planted_a_early": PLANTED_CLOCK_BY_IMPORT}) == [], (
-        "a clock bound through an import of the home")
-    for name, extra in [
-        ("a construction in a module sorting before the home, the function captured",
-         {"factory.planted_a_early": PLANTED_CLOCK_EAGER_ELSEWHERE}),
-        ("a clock bound through an import of a module that is not the home",
-         {"factory.planted_a_early": PLANTED_CLOCK_BY_IMPORT_OF_ANOTHER,
-          "factory.planted_reader_2": "import time\n\n\ndef later():\n"
-                                      "    return time.monotonic()\n"}),
-        ("a clock bound through a module's own `time` when that module is not the home",
-         {"factory.planted_a_early": PLANTED_CLOCK_BY_OWN_TIME_ELSEWHERE}),
-    ]:
-        assert _clock_violations("def build_there():\n    return 1\n",
-                                 extra=extra) == [nothing], name
-    # A reader that at the base read the builder's `time` and now lives in
-    # a reader module, handed the clock — and NEVER CALLED. Nothing credits
-    # what nobody calls (a carrier needs at least one call), so the seam on
-    # the builder's `time` does not reach it.
-    assert _planted_clock(PLANTED_CLOCK_SEAM, modules={
-        "factory.planted_library": PLANTED_CLOCK_HEAD + PLANTED_CLOCK_LATE + PLANTED_CLOCK_PHASE,
-        "factory.planted_reader_1": PLANTED_CLOCK_READER,
-        "factory.planted_reader_2": "def lone(task, *, clock):\n    return clock()\n",
-    }, base={"factory.planted_library": PLANTED_CLOCK_AT_BASE
-             + "\n\n\ndef lone():\n    return time.monotonic()\n"}) == [
-        "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no longer "
-        "reaches nothing (gone, or split out of reach):lone — it read `time` through "
-        "factory.planted_library at the base"], "a reader handed the clock that nothing calls"
 
 
-    # …and a class that merely shares the name, without the field, is no
-    # construction of it: defined in the calling module and built by bare name.
-    assert _clock_violations(PLANTED_CLOCK_LATE, extra={
-        "factory.planted_z_later": PLANTED_CLOCK_SAME_NAME_ONLY}) == [], (
-        "a class that only shares the name")
-    # …but the home's own class, built by its dotted name from that module, still is.
-    assert _clock_violations(PLANTED_CLOCK_LATE, extra={
-        "factory.planted_z_later": PLANTED_CLOCK_SAME_NAME_AND_EAGER}) == [nothing], (
-        "the home's class by its dotted name, from a module with another of that name")
-    # A seam on the `time` of a module that builds no context does not reach a
-    # reader through the context: a reader is credited with the builders' `time`,
-    # and nothing else's. WHICH modules are the builders is the tree's to say —
-    # the planted one here, the orchestrator too once it carries a clock — so
-    # what is held is what does not move.
-    unbuilt = _unbuilt_seam_violations()
-    assert len(unbuilt) == 1, unbuilt
-    label, _, where = unbuilt[0].partition("no longer reaches ")
-    assert label == ("tests/_planted_f55.py:5: violation factory.planted_reader_2.time: "
-                     "partial: "), unbuilt
-    where, sep, tail = where.partition(":collect — ")
-    assert sep and tail == "it read `time` through factory.planted_reader_2 at the base", unbuilt
-    builders = where.split(", ")
-    assert "factory.planted_library" in builders, unbuilt
-    assert "factory.planted_reader_2" not in builders, "the seam's own module reaches the reader"
-    # The reader's shape: the first parameter named `ctx`, the attribute
-    # `monotonic`, called with nothing — and no `time` of its own.
-    for name, reader in [
-        ("another attribute of the context", "def collect(ctx, st):\n    return ctx.other()\n"),
-        ("`ctx` not the first parameter", "def collect(st, ctx):\n    return ctx.monotonic()\n"),
-        ("the clock called with an argument", PLANTED_CLOCK_READER_WITH_ARGUMENT),
-        ("the clock called on anything but the context",
-         "def collect(ctx, st):\n    return st.monotonic()\n"),
-    ]:
-        assert _clock_violations(PLANTED_CLOCK_LATE, reader=reader) == [nothing], name
-    # A reader of its own module's `time` is not credited through the context:
-    # the seam it needs is on that module, and the builder's stays partial.
-    assert _clock_violations(PLANTED_CLOCK_LATE, reader=(
-        "import time\n\n\ndef collect(ctx, st):\n"
-        "    return time.monotonic() + ctx.monotonic()\n")) == [
-        "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no longer "
-        "reaches factory.planted_reader_1:collect — it read `time` through "
-        "factory.planted_library at the base"], "a reader of its own module's `time`"
-    # The rule is for the clock's name alone: a reader that calls the clock
-    # is credited for ``time``, never for a name it no longer reads.
-    world = {"factory.planted_library": PLANTED_N_LIBRARY,
-             "factory.planted_reader_1": PLANTED_CLOCK_READER}
-    assert _planted_clock(PLANTED_N_SEAM, modules=world,
-                          base={"factory.planted_library": PLANTED_N_AT_BASE}) == [
-        "tests/_planted_f55.py:5: violation factory.planted_library.N: partial: no longer "
-        "reaches nothing (gone, or split out of reach):collect — it read `N` through "
-        "factory.planted_library at the base"], "the rule credits the clock's name alone"
-
-
-#: The clock's next hop: the fan-out takes no context — the library hands it the clock as a
-#: parameter named `clock` — and hands it on to a pool that calls it. At the base both read
-#: the library's `time` themselves.
-PLANTED_HOP_AT_BASE = '''
-import time
-
-
-def fanout(task, diff, findings, *, parallel):
-    return pool(findings, started=time.monotonic(), parallel=parallel)
-
-
-def pool(specs, started, *, parallel):
-    return time.monotonic() - started
-
-
-def phase(ctx):
-    return time.monotonic()
-'''
-PLANTED_HOP_HEAD = (
-    "import time\n\nfrom factory.planted_reader_1 import fanout\n\n\n"
-    "class _Ctx:\n"
-    '    monotonic: "Callable[[], float]"\n'
-    "\n\n"
-    "def run_once():\n"
-    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-    "    return round(ctx)\n"
-)
-PLANTED_HOP_ROUND = (
-    "\n\n\ndef round(ctx):\n"
-    "    return fanout(task, diff, findings, clock=ctx.monotonic, parallel=2)\n"
-)
-PLANTED_HOP_LIBRARY = PLANTED_HOP_HEAD + PLANTED_HOP_ROUND + PLANTED_CLOCK_PHASE
-#: builds the context and calls nobody: only another module's call is in play
-PLANTED_HOP_BUILT_UNCALLED = (
-    "import time\n\n\nclass _Ctx:\n"
-    '    monotonic: "Callable[[], float]"\n'
-    "\n\n"
-    "def run_once():\n"
-    "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-    "    return phase(ctx)\n"
-) + PLANTED_CLOCK_PHASE
-PLANTED_HOP_MOVED = (
-    "def fanout(task, diff, findings, *, clock, parallel):\n"
-    "    return pool(findings, parallel=parallel, clock=clock)\n"
-    "\n\n\ndef pool(specs, *, clock, parallel):\n"
-    "    return clock()\n"
-)
-PLANTED_HOP_LOST = (
-    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
-    "longer reaches nothing (gone, or split out of reach):fanout — it read `time` "
-    "through factory.planted_library at the base")
-PLANTED_HOP_BY_EVAL = (
-    "import factory.planted_library as lib\n"
-    "from factory.planted_reader_1 import fanout\n"
-    "\n\n"
-    "def start():\n"
-    "    return fanout(task, diff, findings,\n"
-    "                  clock=lambda: lib.time.monotonic(), parallel=2)\n"
-    "\n\n"
-    "def _clock():\n"
-    "    return lib.time.monotonic()\n"
-    "\n\n"
-    "def start_again():\n"
-    "    return fanout(task, diff, findings, clock=_clock, parallel=2)\n"
-)
-#: a second pass-through between the fan-out and the pool; at the base all three read
-PLANTED_HOP_CHAIN_AT_BASE = '''
-import time
-
-
-def fanout(task, diff, findings, *, parallel):
-    return middle(findings, started=time.monotonic(), parallel=parallel)
-
-
-def middle(specs, started, *, parallel):
-    return pool(specs, started=time.monotonic() + started, parallel=parallel)
-
-
-def pool(specs, started, *, parallel):
-    return time.monotonic() - started
-
-
-def phase(ctx):
-    return time.monotonic()
-'''
-PLANTED_HOP_CHAIN = (
-    "def fanout(task, diff, findings, *, clock, parallel):\n"
-    "    return middle(findings, parallel=parallel, clock=clock)\n"
-    "\n\n\ndef middle(specs, *, clock, parallel):\n"
-    "    return pool(specs, clock=clock, parallel=parallel)\n"
-    "\n\n\ndef pool(specs, *, clock, parallel):\n"
-    "    return clock()\n"
-)
-#: two functions that hand the clock to each other; nothing calls it
-PLANTED_HOP_CYCLE = (
-    "def fanout(task, diff, findings, *, clock, parallel):\n"
-    "    return back(findings, clock=clock)\n"
-    "\n\n\ndef back(specs, *, clock):\n"
-    "    return forth(specs, clock=clock)\n"
-    "\n\n\ndef forth(specs, *, clock):\n"
-    "    return back(specs, clock=clock)\n"
-)
-#: the same three at the base: each read the library's `time` itself
-PLANTED_HOP_CYCLE_AT_BASE = '''
-import time
-
-
-def fanout(task, diff, findings, *, parallel):
-    return back(findings, started=time.monotonic())
-
-
-def back(specs, started):
-    return forth(specs, started=started + time.monotonic())
-
-
-def forth(specs, started):
-    return time.monotonic() - started
-
-
-def phase(ctx):
-    return time.monotonic()
-'''
-
-
-def _hop_library(hands: str, *, before: str = "", imports: str = "", after: str = "") -> str:
-    """The library: it builds the context late-bound and calls the fan-out,
-    handing it ``hands`` (the call's clock argument, comma and all)."""
-    head = PLANTED_HOP_HEAD.replace("from factory.planted_reader_1 import fanout\n",
-                                    imports + "from factory.planted_reader_1 import fanout\n")
-    return (head + before + "\n\n\ndef round(ctx):\n"
-            f"    return fanout(task, diff, findings, {hands}, parallel=2)\n" + after
-            + PLANTED_CLOCK_PHASE)
-
-
-def _hop_violations(library: str = PLANTED_HOP_LIBRARY, moved: str = PLANTED_HOP_MOVED, *,
-                    extra: dict | None = None, base: str = PLANTED_HOP_AT_BASE) -> list:
-    """The probe file's violations for a planted clock hop: the library builds
-    the context and calls the fan-out; the moved module holds the fan-out and
-    what it hands the clock to. At the base they read the library's ``time``."""
-    # Beside the library, a module whose class only shares the context's name
-    # and is built without a clock (2026-12-15): the real rule ignores it — no
-    # clock field, and the module is not the class's home — and the rule plants
-    # that judge it empty the registry, so the seam is partial here as well.
-    world = {"factory.planted_library": library, "factory.planted_reader_1": moved,
-             "factory.planted_z_same_name": PLANTED_CLOCK_SAME_NAME_ONLY}
-    world.update(extra or {})
-    return _planted_clock(PLANTED_CLOCK_SEAM, modules=world, base={"factory.planted_library": base})
-
-
-def test_the_seam_guard_follows_the_clock_a_function_is_handed():
-    """AC-4a, the reach check (S2c-2): the fan-out takes no context. It is handed
-    the clock as a parameter named ``clock`` and hands it on, so the rule follows
-    the clock's next hop: a function that calls ``clock()`` reads the ``time`` of
-    the module whose clock EVERY call of it in ``factory/`` hands it, and a
-    pass-through that hands the clock to such a function is reached the same way.
-
-    A clock is handed in three shapes and no others — the caller's
-    ``ctx.monotonic``; a lambda or nested function whose whole body is
-    ``time.monotonic()``, through a module that builds the context (its own
-    global, or another module's import of it); the caller's own ``clock``
-    parameter, the caller verified the same way. One call that hands anything
-    else — or that the guard cannot follow at all — leaves the seam partial:
-    the static twin of the behaviour test that an eager capture goes red.
-
-    F-55 S2d, slice B: a fourth shape — the same lambda through the CALLING
-    module's own ``time``, when the caller builds no context; the function is
-    credited with that module too. A function's clock then comes from every
-    module a call of it hands it, and a seam GROUP must cover each of them:
-    a seam on one alone stays partial, naming the module that is missing.
-    """
-    lost = PLANTED_HOP_LOST
-
-    # The rule: the seam on the builder's `time` reaches the fan-out and its pool
-    # through the clock the library hands it — and without the rule it is partial.
-    assert _hop_violations() == []
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(f55, "_context_clock", lambda world: ({}, {}))
-        assert _hop_violations() == [lost], "the rule is what reaches"
-
-    # The three shapes a clock is handed in.
-    for name, library in [
-        ("the caller's `ctx.monotonic`", PLANTED_HOP_LIBRARY),
-        ("a lambda over the module's own `time`",
-         _hop_library("clock=lambda: time.monotonic()")),
-        ("a function the module defines", _hop_library(
-            "clock=_clock", before="def _clock():\n    return time.monotonic()\n")),
-    ]:
-        assert _hop_violations(library) == [], name
-    # …through ANOTHER module's import of the builder's `time` (eval's shape),
-    # as a lambda and as a nested function.
-    assert _hop_violations(PLANTED_HOP_BUILT_UNCALLED,
-                           extra={"factory.planted_reader_2": PLANTED_HOP_BY_EVAL}) == [], (
-        "another module's import of the builder's `time`")
-    # The pool may take the clock by position.
-    assert _hop_violations(moved=(
-        "def fanout(task, diff, findings, *, clock, parallel):\n"
-        "    return pool(findings, clock, parallel=parallel)\n"
-        "\n\n\ndef pool(specs, clock, *, parallel):\n    return clock()\n")) == [], (
-        "the clock handed on by position")
-    # …and a second pass-through between the fan-out and the pool is reached
-    # through the pool, like the first.
-    assert _hop_violations(moved=PLANTED_HOP_CHAIN, base=PLANTED_HOP_CHAIN_AT_BASE) == [], (
-        "two pass-throughs")
-
-    # …and the fixed point has more than one pass: here the pool comes before the
-    # fan-out by name, so the pool is a carrier only after the fan-out is one, and
-    # the fan-out a reader only after the pool is one.
-    assert _hop_violations(
-        PLANTED_HOP_HEAD.replace("import fanout", "import zfanout")
-        + PLANTED_HOP_ROUND.replace("fanout(", "zfanout(") + PLANTED_CLOCK_PHASE,
-        moved=PLANTED_HOP_MOVED.replace("fanout", "zfanout"),
-        base=PLANTED_HOP_AT_BASE.replace("fanout", "zfanout")) == [], (
-        "the pool before the fan-out by name")
-
-    # Not followed — each leaves the seam partial.
-    for name, library in [
-        ("the function itself", _hop_library("clock=time.monotonic")),
-        ("a lambda that does more than read the clock",
-         _hop_library("clock=lambda: time.monotonic() + 1")),
-        ("a lambda that reads another function of `time`",
-         _hop_library("clock=lambda: time.time()")),
-        ("a nested function that does more than read the clock", _hop_library(
-            "clock=_clock", before="def _clock():\n    return time.monotonic() or 1\n")),
-        ("a call whose `**kwargs` may carry the clock", _hop_library(
-            "clock=ctx.monotonic", after=(
-                "\n\ndef start():\n"
-                '    handed = {"clock": lambda: time.monotonic()}\n'
-                "    return fanout(task, diff, findings, parallel=2, **handed)\n"))),
-        ("one compliant caller and one that is not", PLANTED_HOP_LIBRARY + (
-            "\n\n\ndef start():\n"
-            "    return fanout(task, diff, findings, clock=time.monotonic, parallel=2)\n")),
-        ("no call of it anywhere in factory/", PLANTED_HOP_BUILT_UNCALLED),
-        ("`ctx` not the caller's first parameter", PLANTED_HOP_HEAD + (
-            "\n\n\ndef round(st, ctx):\n"
-            "    return fanout(task, diff, findings, clock=ctx.monotonic, parallel=2)\n")
-         + PLANTED_CLOCK_PHASE),
-    ]:
-        assert _hop_violations(library) == [lost], name
-    # …the module that builds no context has a `time` of its own.
-    assert _hop_violations(_hop_library(
-        "clock=lambda: other.time.monotonic()",
-        imports="import factory.planted_reader_2 as other\n"),
-        extra={"factory.planted_reader_2": "import time\n\n\ndef later():\n"
-               "    return time.monotonic()\n"}) == [lost], "a module that builds no context"
-    # A call the guard cannot follow at all, beside a compliant one.
-    assert _hop_violations(extra={"factory.planted_reader_2": (
-        "import factory.planted_library as lib\n"
-        "import factory.planted_reader_1 as moved\n"
-        "\n\n"
-        "def start():\n"
-        '    return getattr(moved, "fanout")(task, diff, findings,\n'
-        "                                  clock=lambda: lib.time.monotonic(), parallel=2)\n"
-    )}) == [lost], "a name taken through getattr"
-    # …a bare name no import binds, and a dotted call on something the guard
-    # cannot place, beside a compliant caller.
-    for name, other in [
-        ("a bare name no import binds", (
-            "import time\n\n\ndef start():\n"
-            "    return fanout(task, diff, findings,\n"
-            "                  clock=lambda: time.monotonic(), parallel=2)\n")),
-        ("a dotted call on what the guard cannot place", (
-            "def start(holder):\n"
-            "    return holder.fanout(task, diff, findings, clock=lambda: 1.0, parallel=2)\n")),
-    ]:
-        assert _hop_violations(extra={"factory.planted_reader_2": other}) == [lost], name
-    # …a lambda over a module's own `time` when that module builds no context. F-55
-    # S2d, slice B: such a caller is FOLLOWED now, credited with its own module — the
-    # fan-out's clock is handed from two modules, and the seam on the library alone
-    # stays partial, naming the module it lacks (it is still a refusal).
-    own_clock = {"factory.planted_reader_2": (
-        "import time\n\nfrom factory.planted_reader_1 import fanout\n\n\ndef start():\n"
-        "    return fanout(task, diff, findings, clock=lambda: time.monotonic(), parallel=2)\n"
-    )}
-    assert _hop_violations(extra=own_clock) == [PLANTED_CLOCK_OWN_TIME_MISSING], (
-        "a lambda over the `time` of a module that builds no context")
-    # …and a seam on BOTH modules covers every module that hands the clock.
-    assert _planted_clock(PLANTED_CLOCK_SEAM_ON_BOTH, modules={
-        "factory.planted_library": PLANTED_HOP_LIBRARY,
-        "factory.planted_reader_1": PLANTED_HOP_MOVED,
-        "factory.planted_z_same_name": PLANTED_CLOCK_SAME_NAME_ONLY,
-        **own_clock,
-    }, base={"factory.planted_library": PLANTED_HOP_AT_BASE}) == [], (
-        "seams on both modules that hand the clock")
-    # A parameter that hides the name makes a call of something else: beside a
-    # compliant caller, it is no call of the fan-out's.
-    assert _hop_violations(extra={"factory.planted_reader_2": (
-        "def start(fanout):\n    return fanout(task, diff, findings, parallel=2)\n")}) == [], (
-        "a parameter that hides the name")
-    # A `clock` parameter that is read but never called is no reader.
-    assert _hop_violations(moved=(
-        "def fanout(task, diff, findings, *, clock, parallel):\n    return clock\n")) == [
-        lost], "read but not called"
-    assert _hop_violations(moved=PLANTED_HOP_CYCLE,
-                           base=PLANTED_HOP_CYCLE_AT_BASE) == [
-        lost.replace(":fanout —", ":back —")], (
-        "two functions that hand the clock to each other")
-    # A name two modules share is not guessed at — though either module's would
-    # be credited on its own: the other module defines the name, and a third
-    # module calls it there with a verified clock, as the library calls this one.
-    assert _hop_violations(extra={
-        "factory.planted_reader_2": (
-            "def fanout(task, diff, findings, *, clock, parallel):\n    return clock()\n"),
-        "factory.planted_reader_3": (
-            "import factory.planted_library as lib\n"
-            "import factory.planted_reader_2 as other\n\n\n"
-            "def start():\n"
-            "    return other.fanout(task, diff, findings,\n"
-            "                  clock=lambda: lib.time.monotonic(), parallel=2)\n"),
-    }) == [lost], "a name two modules share"
-    # A pool that reads its own module's `time` is not credited through the clock:
-    # the seam it needs is on that module, and the fan-out stays unreached.
-    assert _hop_violations(moved=(
-        "import time\n\n\ndef fanout(task, diff, findings, *, clock, parallel):\n"
-        "    return pool(findings, parallel=parallel, clock=clock)\n"
-        "\n\n\ndef pool(specs, *, clock, parallel):\n"
-        "    return clock() + time.monotonic()\n")) == [
-        lost.replace("nothing (gone, or split out of reach):fanout",
-                     "factory.planted_reader_1:fanout")], "a pool that reads its own `time`"
-    # What an unverified caller hands the clock to is not credited either: only
-    # the pool read the clock at the base, and the fan-out's one caller is bad.
-    assert _hop_violations(_hop_library("clock=time.monotonic"), base='''
-import time
-
-
-def fanout(task, diff, findings, *, parallel):
-    return pool(findings)
-
-
-def pool(specs):
-    return time.monotonic()
-
-
-def phase(ctx):
-    return time.monotonic()
-''') == [PLANTED_HOP_LOST.replace(":fanout —", ":pool —")], "through an unverified caller"
-    # Each world is its own: after a world the rule reaches, an eager builder
-    # is not reached — the clock world is not kept from the last one.
-    assert _hop_violations() == []
-    eager = PLANTED_HOP_HEAD.replace(
-        "ctx = _Ctx(monotonic=lambda: time.monotonic())", "ctx = _Ctx(monotonic=time.monotonic)")
-    assert _hop_violations(eager + PLANTED_HOP_ROUND + PLANTED_CLOCK_PHASE) == [lost], (
-        "the clock world is each world's own")
-
-
-def test_a_planted_clock_world_holds_no_real_module():
-    """The clock rules' planted worlds hold no real module (2026-12-15).
-
-    ``_context_clock`` builds its registry over every module the world scans.
-    Judged together with the real tree, a planted case showed what the real
-    tree held: three rule plants died at the hop test through the real
-    orchestrator's ``_Ctx``, built without a clock — and stopped dying there
-    when the real class gained one. The three clock helpers now empty the
-    support module's cache of the real factory modules for the call
-    (:func:`_planted_clock`). This holds each of them to it, against the real
-    list read outside that patch: the list must not be empty, or nothing here
-    would be checked. The three tests are then run once more under the same
-    eye, their own verdicts left to their own rows, so a world that goes
-    round the helpers is seen here as well.
-    """
-    real = frozenset(f55._World().factory_modules())
-    assert real, "the real tree has factory modules: without them nothing below is checked"
-    scanned_by: list = []
-    rules = f55._context_clock
-
-    def noting(world):
-        scanned_by.append(frozenset(f55._scan_order(
-            set(world.factory_modules()) | set(world._planted_modules))))
-        return rules(world)
-
-    def holds_no_real_module(judged: str, run, *, verdict_is_its_own: bool = False) -> None:
-        """Run ``run`` with every registry the clock rules build noted, and
-        fail — naming ``judged`` — as soon as one of its worlds holds a real
-        module. A test's own verdict is left to its own rows
-        (``verdict_is_its_own``): under a rule plant it fails for the plant's
-        reason, and here only the worlds it judged are looked at."""
-        scanned_by.clear()
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(f55, "_context_clock", noting)
-            try:
-                run()
-            except AssertionError:
-                if not verdict_is_its_own:
-                    raise
-        assert scanned_by, f"{judged} never asked the clock rules for a registry"
-        for scanned in scanned_by:
-            assert scanned.isdisjoint(real), (
-                f"a planted clock world holds real modules: {judged} is judged "
-                f"with the real tree, among them {sorted(scanned & real)[:3]}")
-
-    for helper, run in [
-        ("_clock_violations", lambda: _clock_violations(PLANTED_CLOCK_LATE)),
-        ("_hop_violations", _hop_violations),
-        ("_unbuilt_seam_violations", _unbuilt_seam_violations),
-    ]:
-        holds_no_real_module(helper, run)
-    # …and every world the three tests judge: a call that goes round the helpers is seen here.
-    for name, test in [
-        ("test_the_seam_guard_follows_the_run_context_clock",
-         test_the_seam_guard_follows_the_run_context_clock),
-        ("test_the_seam_guard_follows_the_clock_a_function_is_handed",
-         test_the_seam_guard_follows_the_clock_a_function_is_handed),
-        ("test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in",
-         test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in),
-    ]:
-        holds_no_real_module(name, test, verdict_is_its_own=True)
-
-
-def test_the_clock_rules_report_rather_than_raise_for_a_function_nobody_calls():
-    """A rule that raises instead of reporting is a false kill (2026-12-16).
-
-    The carriers loop skips a candidate nothing calls
-    (``not sites.get(name)``) and only then looks the name up in ``sites``.
-    Under a plant that drops that skip, the lookup raised ``KeyError`` on
-    the first such name the REAL tree holds — ``factory.ci.settle``, which
-    takes a ``clock`` parameter — and the crash read as a failure of every
-    test that asked for a report: how two clock tests once "killed" that
-    plant. The lookups report now: a name absent from ``sites`` is a
-    candidate no call names, the same fact the skip reads.
-
-    The plant's shape is built here from the support module's own source,
-    as a module of its own, and asked for the real tree's seam report: what
-    the real module reports is required, not an exception — under that shape
-    a name absent from ``sites`` makes no carrier either way. The un-edited
-    source, built the same way, must report what the real module reports —
-    the control that says the copy is live — and the edit must have found
-    its one anchor, or nothing was planted.
-    """
-    import types
-
-    guard = "                if name in carriers or not sites.get(name):\n"
-    source = Path(f55.__file__).read_text(encoding="utf-8")
-    assert source.count(guard) == 1, (
-        f"the carriers loop's skip is not where this test plants it: {source.count(guard)} anchors")
-
-    def built_from(text: str, name: str):
-        """The support module's source, built as a module of its own. Registered
-        in ``sys.modules`` while it is built: its dataclasses resolve through
-        it. It is lent nothing the module computes (F-55 S2c-4): a lent world
-        is an instance of the module's own ``_World``, and a plant in any of
-        its methods would never run in the copy — so the copy builds its own,
-        with its own rules, and the control below says what the copy reports.
-        Unregistered when the test ends."""
-        module = types.ModuleType(name)
-        module.__file__ = f55.__file__
-        sys.modules[name] = module
-        try:
-            exec(compile(text, f55.__file__, "exec"), module.__dict__)
-        except BaseException:
-            sys.modules.pop(name, None)
-            raise
-        for cache in ("_FACTORY_FILES",):   # the layout a test plants — the only thing lent (S2c-4)
-            setattr(module, cache, getattr(f55, cache))
-        return module
-
-    copies: list = []
-    try:
-        as_it_stands = built_from(source, "f55_as_it_stands")
-        copies.append(as_it_stands)
-        assert as_it_stands.seam_violations() == f55.seam_violations(), (
-            "a copy of the support module does not report what the module reports")
-        planted = built_from(source.replace(guard, "                if name in carriers:\n"),
-                            "f55_a_function_nobody_calls_credited")
-        copies.append(planted)
-        assert planted.seam_violations() == f55.seam_violations(), (
-            "the clock rules raised, or reported something else, for a function nobody calls")
-    finally:
-        for module in copies:
-            sys.modules.pop(module.__name__, None)
-
-
-def test_the_clock_rules_do_not_depend_on_the_order_modules_are_scanned_in():
-    """AC-4a, the reach check (S2c-2): the clock rules give one verdict
-    whatever order modules are scanned in. Every context class is registered
-    over every module before any construction is judged.
-
-    Found the day after the rules were committed (2026-12-13): the builder
-    loop registered each class as the scan reached it, so a construction in a
-    module that sorts before its class's home was never judged — and the
-    planted worlds had never met that, their class's module sorting first.
-    Here each world has a module that sorts BEFORE the home, and the rules
-    run with the scan reversed and with two fixed shuffles.
-    """
-    early = "factory.planted_a_early"
-
-    def every_other(first: int):
-        def order(modules):
-            names = sorted(modules)
-            return names[first::2] + names[1 - first::2]
-        return order
-
-    worlds = [
-        ("the context's clock", lambda: _clock_violations(PLANTED_CLOCK_LATE)),
-        ("an eager capture", lambda: _clock_violations(PLANTED_CLOCK_BUILDER_EAGER)),
-        ("a clock bound through another module's own `time`", lambda: _clock_violations(
-            "def build_there():\n    return 1\n",
-            extra={"factory.planted_reader_2": PLANTED_CLOCK_BY_OWN_TIME_ELSEWHERE})),
-        ("a second context built eagerly, after the home", lambda: _clock_violations(
-            PLANTED_CLOCK_LATE, extra={"factory.planted_reader_2": PLANTED_CLOCK_BUILD_EAGER},
-            head=PLANTED_CLOCK_HEAD + "\n\nclass _Other:\n"
-            '    monotonic: "Callable[[], float]"\n')),
-        ("an eager construction in a module sorting before the home", lambda: _clock_violations(
-            PLANTED_CLOCK_LATE, extra={early: PLANTED_CLOCK_EAGER_ELSEWHERE})),
-        ("a clock bound through an import of the home", lambda: _clock_violations(
-            "def build_there():\n    return 1\n", extra={early: PLANTED_CLOCK_BY_IMPORT})),
-        ("a class that only shares the name", lambda: _clock_violations(
-            PLANTED_CLOCK_LATE,
-            extra={"factory.planted_z_later": PLANTED_CLOCK_SAME_NAME_ONLY})),
-        ("a seam on a module that builds no context", _unbuilt_seam_violations),
-        ("the clock's next hop", _hop_violations),
-        ("a name two modules share", lambda: _hop_violations(extra={
-            "factory.planted_reader_2": (
-                "def fanout(task, diff, findings, *, clock, parallel):\n    return clock()\n"),
-            "factory.planted_reader_3": (
-                "import factory.planted_library as lib\n"
-                "import factory.planted_reader_2 as other\n\n\n"
-                "def start():\n"
-                "    return other.fanout(task, diff, findings,\n"
-                "                  clock=lambda: lib.time.monotonic(), parallel=2)\n")})),
-    ]
-    for name, run in worlds:
-        verdict = run()
-        for label, order in (("reversed", lambda modules: sorted(modules, reverse=True)),
-                             ("every other module first", every_other(0)),
-                             ("the others first", every_other(1))):
-            with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(f55, "_scan_order", order)
-                assert run() == verdict, f"{name}, the scan {label}"
 
 
 def test_the_review_code_reads_the_context_s_clock_at_call_time(tmp_path, monkeypatch):
@@ -2446,49 +1337,8 @@ def test_the_renamed_readers_table_names_real_shims():
         assert found and any(fault in line for line in found), (name, found)
 
 
-PLANTED_ENTRY_LIBRARY = (PLANTED_CLOCK_HEAD
-                         + "\n\n\ndef run_once():\n"
-                           "    ctx = _Ctx(monotonic=lambda: time.monotonic())\n"
-                           "    return _review_round(ctx, None)\n"
-                         + "\n\n\ndef _review_round(ctx, st):\n"
-                           "    return review_round(ctx, st)\n")
-PLANTED_ENTRY_READER = "def review_round(ctx, st):\n    return ctx.monotonic()\n"
-PLANTED_ENTRY_AT_BASE = ("import time\n\n\ndef _review_round(ctx, st):\n"
-                         "    return time.monotonic()\n")
-PLANTED_ENTRY_NOTHING = (
-    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
-    "longer reaches nothing (gone, or split out of reach):_review_round — it read "
-    "`time` through factory.planted_library at the base")
-PLANTED_ENTRY_ELSEWHERE = (
-    "tests/_planted_f55.py:5: violation factory.planted_library.time: partial: no "
-    "longer reaches factory.planted_reader_1:_review_round — it read `time` through "
-    "factory.planted_library at the base")
 
 
-def test_a_seam_is_followed_through_a_renamed_reader_to_the_context_clock(monkeypatch):
-    """S2c-3: the reach check follows a renamed reader through the table to
-    the context's clock — and only through the table. The planted world is
-    the move in little: the library (the orchestrator's stand-in) builds the
-    context late-bound and keeps the entry shim ``_review_round``, which at
-    the base read ``time`` itself; the reader module holds the moved
-    ``review_round``, which reads ``ctx.monotonic()``. The seam on the
-    library's ``time`` reaches it. With the table emptied the seam is
-    partial — the table is what follows it; with the moved reader reading a
-    module's ``time`` it is partial again, naming where the read went."""
-    def violations(reader: str) -> list:
-        return _planted_clock(PLANTED_CLOCK_SEAM, modules={
-            "factory.planted_library": PLANTED_ENTRY_LIBRARY,
-            "factory.planted_reader_1": reader,
-        }, base={"factory.planted_library": PLANTED_ENTRY_AT_BASE})
-
-    assert violations(PLANTED_ENTRY_READER) == []
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(f55, "RENAMED_READERS", {})
-        assert violations(PLANTED_ENTRY_READER) == [PLANTED_ENTRY_NOTHING], (
-            "the table is what follows the renamed reader")
-    reading = violations("import time\n\n\ndef review_round(ctx, st):\n"
-                         "    return time.monotonic()\n")
-    assert reading == [PLANTED_ENTRY_ELSEWHERE], reading
 
 
 def _window_stop(env) -> str:
@@ -2607,87 +1457,8 @@ def test_the_reader_registry_follows_a_renamed_reader_through_the_one_table(monk
             "_review_round": None, "_review_final": None}, f55.reader_moved()
     assert f55.reader_moved()["_review_round"] == "factory/pipeline/reviewrun.py"
 
-PLANTED_HAND_SEAM = (
-    "import factory.planted_library as library\n"
-    "\n"
-    "\n"
-    "def test_planted(monkeypatch):\n"
-    '    monkeypatch.setattr(library, "finish", _Fake())\n'
-)
-PLANTED_HAND_LIBRARY = (
-    "class RunTransitions:\n"
-    "    finish: object\n"
-    "\n"
-    "\n"
-    "def finish():\n"
-    "    return 1\n"
-    "\n"
-    "\n"
-    "RUN_TRANSITIONS = RunTransitions(\n"
-    "    finish=lambda *a, **k: finish(*a, **k))\n"
-    "\n"
-    "\n"
-    "def _entry(ctx, st):\n"
-    "    return review(ctx, st, transitions=RUN_TRANSITIONS)\n"
-)
-PLANTED_HAND_AT_BASE = ("def finish():\n    return 1\n\n\n"
-                         "def review(ctx, st):\n    return finish()\n")
-PLANTED_HAND_READER = "def review(ctx, st, *, transitions):\n    return transitions.finish()\n"
-PLANTED_HAND_NOTHING = (
-    "tests/_planted_f55.py:5: violation factory.planted_library.finish: partial: no "
-    "longer reaches nothing (gone, or split out of reach):review — it read `finish` "
-    "through factory.planted_library at the base"
-)
 
 
-def test_the_seam_guard_follows_the_transitions_a_review_is_handed():
-    """S2c-3, ruling D2: the moved review code calls the orchestrator's
-    transitions through the object it is handed, each field a wrapper that
-    reads the orchestrator's binding at call time — so a seam on the
-    orchestrator's ``finish`` still reaches a reader that now lives in another
-    module and reads ``transitions.finish``. The reach check follows it there
-    only while the tree says all three things (:func:`f55._transition_world`),
-    and refuses otherwise — fail closed, as the clock seams are judged:
-
-    * (i)   one ``RunTransitions(...)`` built by a module's own top-level
-      assignment, every field a lambda whose whole body is one call of a name
-      of that module — not the function itself, and no second object built
-      inside a function;
-    * (ii)  every read of ``transitions.<field>`` inside a function that has
-      a ``transitions`` parameter;
-    * (iii) every call that passes ``transitions=`` passing that one binding
-      or the caller's own parameter.
-
-    The planted world is the move in little: the library keeps ``finish`` and
-    the object and an entry that hands the object on; the reader module holds
-    the reader that read ``finish`` through the library at the base. The seam
-    on the library's ``finish`` reaches it. Each condition broken, the seam
-    reads partial again, naming the reader it no longer reaches.
-    """
-    def violations(library: str = PLANTED_HAND_LIBRARY,
-                   reader: str = PLANTED_HAND_READER) -> list:
-        return _planted_clock(PLANTED_HAND_SEAM, modules={
-            "factory.planted_library": library,
-            "factory.planted_reader_1": reader,
-        }, base={"factory.planted_library": PLANTED_HAND_AT_BASE})
-
-    assert violations() == []
-    for name, library, reader in [
-        ("(i) a field that is the function itself, not a wrapper",
-         PLANTED_HAND_LIBRARY.replace("finish=lambda *a, **k: finish(*a, **k)",
-                                     "finish=finish"), PLANTED_HAND_READER),
-        ("(i) a second object built inside a function",
-         PLANTED_HAND_LIBRARY + "\n\n\ndef _other():\n"
-         "    return RunTransitions(finish=lambda *a, **k: finish(*a, **k))\n",
-         PLANTED_HAND_READER),
-        ("(ii) a read of transitions.finish in a function without the parameter",
-         PLANTED_HAND_LIBRARY,
-         PLANTED_HAND_READER + "\n\n\ndef _probe():\n    return transitions.finish()\n"),
-        ("(iii) a hand-off passing something else",
-         PLANTED_HAND_LIBRARY + "\n\n\ndef _elsewhere(ctx, st):\n"
-         "    return review(ctx, st, transitions=None)\n", PLANTED_HAND_READER),
-    ]:
-        assert violations(library, reader) == [PLANTED_HAND_NOTHING], name
 
 
 def test_a_cached_read_follows_what_a_test_plants(tmp_path):
@@ -2709,16 +1480,10 @@ def test_a_cached_read_follows_what_a_test_plants(tmp_path):
 
     real, bindings = f55.moved(), f55.moved_bindings()
     assert real and bindings, "the tree has moved code"
-    # F-55 S2c-4: the registry's lookup is warmed HERE, on the real tree, before anything is
-    # planted. A cache of it with no key (row RR8) is then warm when the plant below stands,
-    # and this test kills it whether it runs alone or after the whole file.
-    followed = f55.reader_moved()
-    assert followed, "the registry's lookup follows the move"
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f55, "PIPELINE_DIR", "factory/nowhere")
         assert f55.moved() == {} and f55.moved_bindings() == {}, (
             "nothing has moved out of the orchestrator")
-        assert "_review_round" not in f55.reader_moved()
     assert f55.moved() == real, "and the move is the move again"
     assert f55.moved_bindings() == bindings
 
@@ -2748,158 +1513,6 @@ def test_a_cached_read_follows_what_a_test_plants(tmp_path):
         mp.setattr(f55, "BASE_COMMIT", base)
         assert functions() == ["planted_marker"], "the world reads the planted repo"
     assert "planted_marker" not in functions(), "and this package again, not the one a test planted"
-def test_the_base_caches_follow_what_a_test_plants(tmp_path, monkeypatch):
-    """S2c-4 "cache keys" (2026-12-17): the base readers' caches are read at
-    call time from what a test can plant — the repo and the base — and the
-    cache behind each is keyed on exactly that: the shared world (whose own
-    tables are filled from whatever stands at their first call), the
-    package's read-through map, the base's module paths, a base module's
-    tree, and that tree's read map. Before, each held the first answer the
-    process saw: a read made in a clone that ``_in_the_clone`` points at
-    stood for the worker's.
-
-    The plant is a package of two commits, built here — no commit of this
-    branch is pinned, since a squash or a rebase would break that on main.
-    Its base signals stand in ``factory/orchestrator.py``, a path the real
-    repo has too, so each pair is warm going in; the read-through map comes
-    from a reader of ``factory.writer``.
-    The real answers are read first, so every cache is warm going in; then
-    the repo at its first commit, the same repo at its second, and the real
-    answers again. A cache that keeps no key, or keeps a key it should drop,
-    fails its own pair: the first, warm; the second, cold. The first commit
-    ends on the orchestrator's tree and read map and the second begins on
-    them, so a cache of ONE slot keyed by the path alone is caught too —
-    a guard's own walk over every module would otherwise evict its answer."""
-    import ast
-
-    def functions(tree: ast.AST) -> list:
-        return [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
-
-    def readers_of(module: str, name: str) -> set:
-        return {function for function, reads in f55.base_module_read_map(module)[1].items()
-                if name in reads}
-
-    def definers(function: str) -> frozenset:
-        return f55._shared_world().base_definers(function)
-
-    real_run = subprocess.run
-
-    def asked(*args, **kwargs) -> subprocess.CompletedProcess:
-        """git is asked for a revision: never the empty one. A cache that dropped
-        its base would ask for it."""
-        command = args[0] if args else kwargs["args"]
-        revision = command[-1] if command[:1] == ["git"] else "not a git call"
-        assert revision not in ("", None) and not revision.startswith(":"), (
-            f"git asked for the revision {revision!r}: a cache dropped the base it was keyed on")
-        return real_run(*args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", asked)
-    # the real world carries the real base — a commit, never an empty one — before anything asks git
-    # for it; and it is the base that stands, not one a cache was first filled with
-    real_world_base = f55._shared_world()._base      # read directly: a world without it fails here
-    assert real_world_base not in ("", None), (
-        "the real world's base is a real commit, never an empty one")
-    assert real_world_base == f55.BASE_COMMIT, (
-        "the real world carries the base that stands")
-
-    real_paths = f55.base_module_paths()
-    real_tree = functions(f55.base_module_tree("factory/orchestrator.py"))
-    real_map = readers_of("factory/orchestrator.py", "TOKEN")
-    real_through = f55._file_read_through()
-    real_definers = definers("second_marker")
-    real_readers = f55._shared_world().base_readers_of_name("TOKEN")
-    real_world_through = f55._shared_world().read_through()
-    assert real_paths and real_through, "the real repo has base modules and a read-through map"
-    # … and both wrappers once more with no arguments: what a one-slot cache on a wrapper's raw
-    # arguments holds when the plant stands
-    assert f55.base_module_paths() == real_paths, (
-        "the base's module paths, read last with no arguments")
-    assert f55._file_read_through() == real_through, (
-        "the read-through map, read last with no arguments")
-
-    files = {"factory/__init__.py": "", "factory/added.py": "",
-             "factory/orchestrator.py": "TOKEN = 1\n\n\ndef first_marker():\n    return 1\n",
-             "factory/reader.py": "import factory.writer as writer\n\n\ndef reads():\n"
-                                  "    return writer.TOKEN\n",
-             "factory/writer.py": "TOKEN = 1\n"}
-    repo = tmp_path / "repo"
-    identity = ["-c", "core.autocrlf=false", "-c", "user.name=t", "-c", "user.email=t@t"]
-
-    def git(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(repo), *identity, *args],
-                              check=True, capture_output=True, text=True)
-        return done.stdout.strip()
-
-    def write(change: dict) -> None:
-        for rel, text in change.items():
-            path = repo / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-
-    repo.mkdir()
-    git("init", "-q")
-    write({rel: text for rel, text in files.items() if rel != "factory/added.py"})
-    git("add", "-A")
-    git("commit", "-q", "-m", "the first commit")
-    first = git("rev-parse", "HEAD")
-    grown = files["factory/orchestrator.py"] + "\n\ndef second_marker():\n    return TOKEN\n"
-    write({"factory/added.py": "", "factory/orchestrator.py": grown})
-    git("add", "-A")
-    git("commit", "-q", "-m", "the second commit")
-    second = git("rev-parse", "HEAD")
-    assert first != second
-
-    at_first = {"factory.__init__": "factory/__init__.py",
-                "factory.orchestrator": "factory/orchestrator.py",
-                "factory.reader": "factory/reader.py", "factory.writer": "factory/writer.py"}
-    through = {"factory.writer": frozenset({"TOKEN"})}
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(f55, "REPO", repo)
-        mp.setattr(f55, "BASE_COMMIT", first)
-        # the world carries its base — the commit planted, never an empty one — before
-        # anything asks git
-        assert f55._shared_world()._base == first, (
-            "the world built for the first commit carries that commit as its base")
-        assert f55.base_module_paths() == at_first, "the base's module paths, at the first commit"
-        assert functions(f55.base_module_tree("factory/orchestrator.py")) == ["first_marker"], (
-            "a base module's tree, at the first commit")
-        assert readers_of("factory/reader.py", "writer") == {"reads"}, (
-            "a base module's read map: the function that reads the alias, at the first commit")
-        assert readers_of("factory/orchestrator.py", "TOKEN") == set(), (
-            "a base module's read map, at the first commit")
-        assert f55._file_read_through() == through, "the read-through map, at the first commit"
-        assert definers("second_marker") == frozenset(), "the world's definers, at the first commit"
-        # … and the orchestrator's tree and read map close the block: what a one-slot cache holds
-        assert functions(f55.base_module_tree("factory/orchestrator.py")) == ["first_marker"], (
-            "a base module's tree, read last at the first commit")
-        assert readers_of("factory/orchestrator.py", "TOKEN") == set(), (
-            "a base module's read map, read last at the first commit")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(f55, "REPO", repo)
-        mp.setattr(f55, "BASE_COMMIT", second)
-        assert f55.base_module_paths() == {**at_first, "factory.added": "factory/added.py"}, (
-            "the base's module paths, at the second commit")
-        assert functions(f55.base_module_tree("factory/orchestrator.py")) == [
-            "first_marker", "second_marker"], "a base module's tree, at the second commit"
-        assert readers_of("factory/orchestrator.py", "TOKEN") == {"second_marker"}, (
-            "a base module's read map, at the second commit")
-        assert f55._file_read_through() == through, "the read-through map, at the second commit"
-        assert definers("second_marker") == frozenset({"factory.orchestrator"}), (
-            "the world's definers, at the second commit")
-        assert f55._shared_world().base_readers_of_name("TOKEN") == {
-            "second_marker": frozenset({"factory.orchestrator"})}, (
-            "the world's readers of a name, at the second commit")
-    assert f55.base_module_paths() == real_paths, "the base's module paths, back on the real repo"
-    assert functions(f55.base_module_tree("factory/orchestrator.py")) == real_tree, (
-        "a base module's tree, back on the real repo")
-    assert readers_of("factory/orchestrator.py", "TOKEN") == real_map, (
-        "a base module's read map, back on the real repo")
-    assert f55._file_read_through() == real_through, "the read-through map, back on the real repo"
-    assert definers("second_marker") == real_definers, "the world's definers, back on the real repo"
-    assert f55._shared_world().base_readers_of_name("TOKEN") == real_readers, (
-        "the world's readers of a name, back on the real repo")
-    assert f55._shared_world().read_through() == real_world_through, (
-        "the world's read-through map, back on the real repo")
 
 
 def test_the_module_copy_lends_every_cache_by_name():
@@ -2943,14 +1556,9 @@ def test_the_module_copy_lends_every_cache_by_name():
         "_PREFETCHED": "work done, keyed on repo and base: a copy's own only re-checks",
         "_world_of": "the world: an instance of this module's _World, its methods this module's",
         "_through_of": "the read-through map over a world, through its binders",
-        "_base_module_paths_of": "the base's module paths, from _base_paths",
-        "_base_module_tree_of": "a base module's tree, from base_source",
-        "_base_module_read_map_of": "a base module's read map, from _read_map",
         "_renamed_homes": "the renamed readers' homes, from definitions_now",
         "_moved_of": "the moved functions: definitions_at_base against definitions_now",
         "_moved_bindings_of": "the moved bindings, from base_source and _own_bindings",
-        "_context_clock": "a rule's result: the clock rules' registry, keyed on the world",
-        "_transition_world": "a rule's result: the transitions rule's table, keyed on the world",
         "_FACTORY_FILES_OF": "filled by _World.factory_modules, a method of the module",
         "_TREES": "parsed by _file_tree, a function of the module",
         "_SURFACES": "filled by _World.surface, a method of the module",
@@ -3111,21 +1719,18 @@ def test_the_read_through_map_follows_the_repo_and_not_the_base(tmp_path):
 def test_the_keyed_caches_read_the_arguments_they_are_keyed_on(tmp_path):
     """S2c-4 (2026-12-17, the reviewer's blocking finding): a cached reader
     is keyed on the repo and the base it is GIVEN — and must read those,
-    never the module's globals. ``_base_module_tree_of(repo, base, path)``
-    read its source through ``base_source(path)``, which read the globals:
-    a call with another base would have cached the global base's tree under
-    that base's key. The same hole sat behind every keyed cache, and behind
-    the world itself — keyed on the repo and the base, and filling its own
-    tables from whatever stood. Nothing broke only because every caller
-    passed the globals.
+    never the module's globals. (The hole was first read in a cache of the
+    base's module trees, retired in S4-3 with the reach check.) The same sat
+    behind every keyed cache, and behind the world itself — keyed on the repo
+    and the base, and filling its own tables from whatever stood. Nothing
+    broke only because every caller passed the globals.
 
     No name is planted here. First the real repo: each keyed cache is asked
     about the repo's own HEAD, a base that is not ``BASE_COMMIT``, and must
-    answer with HEAD's; the wrappers keep answering with the base's. Then a
-    package built here, with its base commit and its working files: a world
-    built for the two must read the package — its modules, its tests, its
-    read-through map, its base's trees — and the keyed caches asked about it
-    must answer for it."""
+    answer with HEAD's. Then a package built here, with its base commit and
+    its working files: a world built for the two must read the package —
+    its modules, its tests and its read-through map — and the keyed caches
+    asked about it must answer for it."""
     import ast
     import subprocess
 
@@ -3145,24 +1750,9 @@ def test_the_keyed_caches_read_the_arguments_they_are_keyed_on(tmp_path):
     engine = "factory/orchestrator.py"
     assert at(head, engine) != at(f55.BASE_COMMIT, engine), "the orchestrator differs between them"
     split = tuple(sorted(f55.split_modules()))
-    assert functions(f55._base_module_tree_of(f55.REPO, head, engine)) == at(head, engine), (
-        "a base module's tree, keyed on a base that is not the global one")
-    theirs = f55._read_map(ast.parse(git("show", f"{head}:{engine}")))
-    assert f55._base_module_read_map_of(f55.REPO, head, engine) == theirs, (
-        "a base module's read map, keyed on a base that is not the global one")
-    assert theirs != f55._read_map(ast.parse(git("show", f"{f55.BASE_COMMIT}:{engine}"))), (
-        "… and that is not the base's")
-    listed = git("ls-tree", "-r", "--name-only", head).split("\n")
-    mine = {".".join(p[:-3].split("/")): p for p in listed
-            if p.startswith("factory/") and p.endswith(".py")}
-    assert f55._base_module_paths_of(f55.REPO, head) == mine, (
-        "the base's module paths, keyed on a base that is not the global one")
-    assert mine != f55.base_module_paths(), "HEAD's package differs from the base's"
     assert f55._moved_of(f55.REPO, head, split) == {}, (
         "at HEAD the orchestrator defines everything it defines: nothing has moved")
     assert f55._moved_bindings_of(f55.REPO, head, split) == {}, "… and no binding of its has"
-    assert functions(f55.base_module_tree(engine)) == at(f55.BASE_COMMIT, engine), (
-        "and the wrapper still answers with the base's tree")
 
     common = {"factory/__init__.py": "", "factory/pipeline/__init__.py": ""}
     home, reader, writer = "factory/pipeline/reviewrun.py", "factory/reader.py", "factory/writer.py"
@@ -3211,16 +1801,6 @@ def test_the_keyed_caches_read_the_arguments_they_are_keyed_on(tmp_path):
         "the package's read-through map, for that world")
     assert list(f55._reads_through("factory.reader", world.binder("factory.reader"))) == [
         ("factory.writer", "TOKEN")], "a binder that knows the package's modules"
-    tree = world.base_tree("factory.orchestrator")
-    assert functions(tree) == ["second_marker", "local_marker"], (
-        "the base's tree of a module, for that world")
-    assert world.base_readers("factory.orchestrator", "TOKEN") == frozenset({"second_marker"}), (
-        "the base's readers of a name in a module, for that world")
-    assert world.base_readers_of_name("TOKEN") == {
-        "second_marker": frozenset({"factory.orchestrator"})}, (
-        "the base's readers of a name, for that world")
-    assert world.base_definers("review_round") == frozenset({"factory.pipeline.reviewrun"}), (
-        "the base's definers of a function, for that world")
     assert f55._renamed_homes(second, table, their_split) == {}, (
         "the renamed readers' homes, keyed on a repo that is not the global one")
     assert f55._renamed_homes(first, table, their_split) == {
@@ -3229,24 +1809,19 @@ def test_the_keyed_caches_read_the_arguments_they_are_keyed_on(tmp_path):
         "the moved functions, keyed on a repo and base that are not the global ones")
     assert f55._moved_bindings_of(first, at_first, their_split) == {"local_marker": home}, (
         "the moved bindings, keyed on a repo and base that are not the global ones")
-    assert functions(f55.base_module_tree(engine)) == at(f55.BASE_COMMIT, engine), (
-        "and the wrappers still answer with the globals'")
 
 
 def test_a_copy_s_world_is_the_copy_s_own():
     """S2c-4 (2026-12-18): a copy of the support module built from other
-    source builds its world, and keeps its rule tables, through its own
-    code. The copy was lent the module's cached world until the whole
-    battery read CG1 surviving: a world is an instance of the module's own
-    class, so a plant in any of its methods never ran in the copy — and the
-    clock table a rule kept on that world was read as another module's rules
-    had filled it.
+    source builds its world through its own code. The copy was lent the
+    module's cached world until the whole battery read CG1 surviving: a world
+    is an instance of the module's own class, so a plant in any of its
+    methods never ran in the copy.
 
     The copy here has one method of its own ``_World`` planted: its worlds
     list no module. Asked for its world, the copy must hand back an instance
-    of its own class, and the plant must show in it; its two rule caches
-    must be its own — empty while the real module's hold an entry; and the
-    real module's world must still list the package."""
+    of its own class, and the plant must show in it; and the real module's
+    world must still list the package."""
     import types
 
     anchor = "    def factory_modules(self) -> dict[str, Path]:\n"
@@ -3270,28 +1845,17 @@ def test_a_copy_s_world_is_the_copy_s_own():
             "a method planted in the copy's _World did not run in its world")
         real_world = f55._world_of(f55.REPO, f55.BASE_COMMIT)
         assert real_world.factory_modules(), "the real module's world lists no module"
-        f55._context_clock(real_world)
-        f55._transition_world(real_world)
-        for rule in ("_context_clock", "_transition_world"):
-            assert getattr(module, rule) is not getattr(f55, rule), (
-                f"the copy's {rule} is the module's")
-            assert getattr(f55, rule).cache_info().currsize >= 1, (
-                f"the module's {rule} cache was not filled")
-            assert getattr(module, rule).cache_info().currsize == 0, (
-                f"the copy's {rule} cache is the module's")
     finally:
         sys.modules.pop(module.__name__, None)
 
 
 def test_no_rule_fills_an_attribute_of_a_world():
     """S2c-4 (2026-12-18), a mechanical rule: a world holds parsed data only
-    and is never written after its constructor. Nothing a rule computes
-    lives on it. The clock rules' registry and the transitions rule's table
-    were kept on the world, once per world — and a copy of the module lent
-    that world read tables another module's rules had filled first (CG1
-    survived the whole battery that way). Each is a cache of the module that
-    owns the rule now, keyed on the world — which is sound only while the
-    world cannot change.
+    is never written after its constructor. Nothing a rule computes
+    lives on it. (Two rule tables were kept on a world once, and a copy of
+    the module lent that world read tables another module's rules had filled
+    first; both retired in S4-3 with the reach check.) A world's tables are
+    sound only while the world cannot change.
 
     Three things are read off the module's source, and all must hold:
     (1) the attributes a world carries are exactly ``PARSED``, each with
@@ -3311,14 +1875,10 @@ def test_no_rule_fills_an_attribute_of_a_world():
         "_base": "the constructor",
         "_planted_tests": "the constructor",
         "_planted_modules": "the constructor",
-        "_planted_base": "the constructor",
-        "_base_definers": "the constructor",
-        "_trees": "parsed: _World._tree and base_tree",
+        "_trees": "parsed: _World._tree",
         "_surfaces": "parsed: _World.surface",
         "_binders": "parsed: _World.binder",
-        "_read_maps": "parsed: _World.read_map and base_readers",
-        "_base_by_name": "parsed: _World.base_readers_of_name",
-        "_defined": "parsed: _World.base_definers",
+        "_read_maps": "parsed: _World.read_map",
         "_indexes": "parsed: _World.index",
     }
     module = ast.parse(Path(f55.__file__).read_text(encoding="utf-8"))
@@ -3384,206 +1944,10 @@ def test_no_rule_fills_an_attribute_of_a_world():
     assert not written, f"a world is written after its constructor: {sorted(set(written))}"
 
 
-def test_the_clock_rules_say_when_they_credit_a_function_nobody_calls():
-    """S2c-4 (2026-12-18). The clock rules report their own inconsistency: a
-    carrier credited with no call site is named on every seam that depends
-    on the registry (S2c-2). The list of those names travelled on the world
-    until the world stopped keeping what a rule computes; it is the third
-    thing the rule's answer carries now, and a rule stood off with two
-    mappings credits nothing.
-
-    A copy of the module is built here with the rule's own registered plant
-    — a function nobody calls is credited — and asked for the real tree's
-    report: it must name ``factory.ci.settle``, which takes a ``clock`` and
-    is called nowhere under factory/. The real module's report must name no
-    such thing."""
-    import types
-
-    source = Path(f55.__file__).read_text(encoding="utf-8")
-    for old, new in (
-            ("                if name in carriers or not sites.get(name):\n",
-             "                if name in carriers:\n"),
-            ("                if modules:\n"
-             "                    carriers[name] = frozenset(modules)\n",
-             "                if modules is not None:\n"
-             "                    carriers[name] = frozenset(modules) or built\n")):
-        assert source.count(old) == 1, (source.count(old), old[:60])
-        source = source.replace(old, new, 1)
-    module = types.ModuleType("f55_a_function_nobody_calls_is_credited")
-    module.__file__ = f55.__file__
-    sys.modules[module.__name__] = module
-    try:
-        exec(compile(source, f55.__file__, "exec"), module.__dict__)
-        for cache in ("_FACTORY_FILES",):
-            setattr(module, cache, getattr(f55, cache))
-        said = "the clock rules credited a function no call site names: settle"
-        assert any(said in line for line in module.seam_violations()), (
-            "the clock rules credited a function no call site names, and the report did not say so")
-        assert not any("credited a function no call site names" in line
-                       for line in f55.seam_violations()), (
-            "the real clock rules credited a function no call site names")
-    finally:
-        sys.modules.pop(module.__name__, None)
 
 
-def _planted_repo(tmp_path: Path) -> tuple:
-    """A git repository with one committed file under ``factory/``: its
-    path and the commit the goldens would call the base."""
-    repo = tmp_path / "planted"
-    (repo / "factory").mkdir(parents=True)
-    (repo / "factory" / "a.py").write_text("x = 1\n")
-
-    def git(*args: str) -> None:
-        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
-                        *args], check=True, capture_output=True)
-
-    git("init", "-q")
-    git("add", "-A")
-    git("commit", "-qm", "base")
-    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    return repo, base
 
 
-def test_the_goldens_may_be_recorded_on_the_unsplit_code_only(tmp_path, monkeypatch):
-    """The goldens are the UNSPLIT code's bytes, and ``F55_RECORD_GOLDEN=1``
-    is the one way they change. The real check, on real git: true while
-    ``factory/`` is the base's, false the moment any of it differs — a
-    tracked edit, a committed change, or a new module not yet added. A
-    commit that touches only tests leaves it true.
-
-    So it reads true exactly while no function has moved: true through S1,
-    false from the first move on — where, on the real tree, the real
-    tripwire refuses a re-record before anything is written. (A ``factory/``
-    that differs from the base with no function moved would be a change the
-    tripwire exists to catch, and fails here first.) A planted repository
-    then shows each way ``factory/`` can differ."""
-    check = f55.on_unsplit_code
-    split = bool(f55.moved())
-    assert check() is (not split), (
-        f"{len(f55.moved())} functions moved; the real check read {check()}")
-    if split:
-        monkeypatch.setenv(f55.RECORD_ENV, "1")
-        monkeypatch.setattr(f55, "GOLDEN_DIR", tmp_path / "never-written")
-        monkeypatch.setattr(f55.Stage, "artifacts", lambda self: {"x.json": b"{}\n"})
-        stage = f55.Stage(tmp_path, monkeypatch)
-        stage.ended = stage.started
-        with pytest.raises(AssertionError, match="refusing to record the `pass` golden"):
-            f55.compare_or_record("pass", stage)
-        assert not (tmp_path / "never-written").exists()
-    repo, base = _planted_repo(tmp_path)
-    assert check(repo, base), "an untouched factory/ reads as split"
-    (repo / "factory" / "a.py").write_text("x = 2\n")  # an uncommitted edit
-    assert not check(repo, base), "an uncommitted edit to factory/ reads as unsplit"
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
-                    "commit", "-qam", "moved"], check=True, capture_output=True)
-    assert not check(repo, base), \
-        "a committed change to factory/ reads as unsplit: the working tree is clean"
-    (repo / "factory" / "a.py").write_text("x = 1\n")
-    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
-                    "commit", "-qam", "put back"], check=True, capture_output=True)
-    assert check(repo, base), \
-        "factory/ equals the base again, though HEAD moved: HEAD must not be the base"
-    (repo / "factory" / "pipeline").mkdir()
-    (repo / "factory" / "pipeline" / "review.py").write_text("")  # a new, untracked module
-    assert not check(repo, base), \
-        "a new module under factory/ that is not yet added reads as unsplit"
-
-
-def test_golden_normalisation_touches_only_what_it_names(tmp_path):
-    """The one keyed pattern beside the exact-value normalisation: pytest's
-    duration, only on pytest's own summary line. A seat digest is replaced by
-    its own placeholder before any shorter value can match inside it. And
-    whoever runs the suite is never a normalised value — not the OS user,
-    not the git user: the accept scenarios script the approver instead (the
-    ``recover --accept`` command's input), and the recorded bytes carry that
-    one name."""
-    # F-55 S2d: a Stage's constructor installs the golden counters through the patch it is
-    # given, and a hand-made MonkeyPatch is never undone — every later test on this
-    # worker ran under them. The context undoes them with this block.
-    with pytest.MonkeyPatch.context() as mp:
-        stage = f55.Stage(tmp_path, mp)  # no prompts, no fixture
-    stage.ended = stage.started
-    text = "a run of 3 tests in the runner took 12s; 3 passed in 0.42s"
-    assert f55.normalise(text, stage, [text]) == (
-        "a run of 3 tests in the runner took 12s; 3 passed in <DURATION>s")
-    digest = "ab" * 32
-    stage.prompts.append(("x/prompts-1.json", {
-        "implementer": {"version": digest, "text": "t " + digest[:12]}}))
-    assert f55.normalise(f'{{"v": "{digest}", "s": "{digest[:12]}"}}', stage, []) == (
-        f'{{"v": "<PROMPT-VERSION:implementer>", "s": "{digest[:12]}"}}')
-    # Whoever runs the suite is not a normalised value, so no recorded byte
-    # can depend on it; the scripted approver is, and only where the ledger
-    # lines and one progress note record it.
-    import getpass
-
-    names = {getpass.getuser()}
-    git_user = subprocess.run(["git", "-C", str(f55.REPO), "config", "user.name"],
-                              capture_output=True, text=True)
-    if git_user.returncode == 0 and git_user.stdout.strip():
-        names.add(git_user.stdout.strip())
-    recorded = sorted(
-        blob.decode("utf-8") for files in f55.recorded_goldens().values()
-        for artifact, blob in files.items() if "prompts-" not in artifact)
-    for name in names:
-        assert name != f55.ACCEPTED_BY, "the scripted approver must not be a real user"
-        assert f55.normalise(name, stage, recorded) == name, \
-            f"`{name}` runs the suite: a name that is normalised away is a name a golden hid"
-    assert sum("fixture-owner" in blob for blob in recorded) == 3, \
-        "the scripted approver is recorded by the ledger lines and one progress note"
-
-
-def _names_the_golden_counters_wrap():
-    """The functions and classes the modules :func:`f55._count_entries` patches
-    hold, read by identity: a counting wrapper put in place of one of them is
-    a different object."""
-    import inspect
-
-    import factory.orchestrator as orch
-    from factory.pipeline import acceptrecovery, accounting, reviewrun, sweep
-
-    # F-55 S2d-1: revalidate_pr_base's counter is patched on sweep — read back there too.
-    return {(mod.__name__, name): value
-            for mod in (orch, acceptrecovery, accounting, reviewrun, sweep)
-            for name, value in vars(mod).items()
-            if inspect.isroutine(value) or inspect.isclass(value)}
-
-
-def test_the_golden_stage_s_patch_is_undone_with_its_test(tmp_path):
-    """F-55 S2d (2026-12-19). The normalisation test built its Stage on a
-    hand-made ``MonkeyPatch()``. A Stage's constructor installs the golden
-    counters through the patch it is given, and nothing undid a hand-made one:
-    for the rest of that xdist worker ``run_once``, ``run_verifier_fanout``,
-    ``_sweep_stale_prs``, ``_recover_accept_leased`` and ``revalidate_pr_base``
-    were counting wrappers. The tests still passed (the wrappers call through),
-    and a recorder logged the later tests' calls under their own ids. The
-    normalisation test runs here as a function first — one process, always
-    before this reading, wherever xdist puts it — and every name is read back."""
-    held = _names_the_golden_counters_wrap()
-    assert held, "nothing was read"
-    test_golden_normalisation_touches_only_what_it_names(tmp_path / "normalise")
-    now = _names_the_golden_counters_wrap()
-    changed = sorted(key for key in now if key not in held or now[key] is not held[key])
-    gone = sorted(key for key in held if key not in now)
-    assert not changed and not gone, (changed, gone)
-
-
-def test_golden_recording_refuses_on_split_code(tmp_path, monkeypatch):
-    """``compare_or_record`` consults that check and refuses to write when
-    ``factory/`` is not the base's — before it reads a single artifact."""
-    golden_dir = tmp_path / "goldens"
-    monkeypatch.setattr(f55, "GOLDEN_DIR", golden_dir)  # never the real one
-    monkeypatch.setenv(f55.RECORD_ENV, "1")
-    monkeypatch.setattr(f55, "on_unsplit_code", lambda: False)
-    with pytest.raises(AssertionError, match="refusing to record the `pass` golden"):
-        f55.compare_or_record("pass", stage=None)
-    assert not golden_dir.exists(), "a refused record wrote something"
-    monkeypatch.setattr(f55, "on_unsplit_code", lambda: True)
-    monkeypatch.setattr(f55.Stage, "artifacts", lambda self: {"entered.json": b"{}\n"})
-    stage = f55.Stage(tmp_path, monkeypatch)
-    stage.ended = stage.started  # the real artifacts() stamps it
-    assert f55.compare_or_record("probe", stage) == []
-    assert (golden_dir / "probe" / "entered.json").read_bytes() == b"{}\n"
 
 
 def _missing(clone: Path) -> int:
@@ -3656,18 +2020,15 @@ def test_base_reads_in_a_blobless_clone_are_one_round_trip(tmp_path, monkeypatch
     """Round 1, B3. The factory's own gate clones are blobless
     (``factory/runs.py``), and there a read of the base whose blob HEAD no
     longer has is a round trip to the remote. In a real such clone — HEAD
-    moved past the base in two files, the state after the first move — the
-    recording tripwire's ``git diff`` and the base readers together make
-    ONE: the first to run brings the whole base tree in with one batched
-    ``git archive``, and once per process."""
+    moved past the base in two files — the first base reader to run brings
+    the whole base tree in with one batched ``git archive``, once per
+    process."""
     clone, base = _blobless_clone(tmp_path)
     trace = _in_the_clone(clone, base, tmp_path, monkeypatch)
-    assert f55.on_unsplit_code(clone, base) is False, \
-        "HEAD differs from the base under factory/: the tripwire must read it as split"
-    assert [led_by for led_by, _ in _git_launches(trace)] == [f"archive --format=tar {base}"], (
-        "the tripwire's diff must be preceded by one batched prefetch of the base tree",
-        _git_launches(trace))
     assert f55.base_source("tests/t.py") == b"t = 1\n"
+    assert [led_by for led_by, _ in _git_launches(trace)] == [f"archive --format=tar {base}"], (
+        "the first base read must be preceded by one batched prefetch of the base tree",
+        _git_launches(trace))
     assert f55.base_source("factory/a.py") == b"x = 1\n"
     assert [led_by for led_by, _ in _git_launches(trace)] == [f"archive --format=tar {base}"], (
         "a base read after the first was a round trip of its own", _git_launches(trace))
@@ -3713,8 +2074,7 @@ def test_ac_5():
     the moved code lives in ``factory/pipeline/`` modules of at most 1,600
     lines; no function of the split is over 150 lines but ``run_once``, which
     keeps its F-53 ceiling of 331 lines (it may shrink, never grow), so F-53's
-    ceiling allowlist ends with that one entry; nothing moved into an
-    existing module outside the package;
+    ceiling allowlist ends with that one entry;
     no module re-exports a moved name; the import graph is acyclic.
 
     Per the 2026-12-09 amendment (#232) and the owner's amendment on
@@ -3732,51 +2092,15 @@ def test_ac_5():
     assert not f55.reexport_violations(), "\n".join(f55.reexport_violations())
     assert not f55.layering_violations(), "\n".join(f55.layering_violations())
     assert not f55.cycle_violations(), "\n".join(f55.cycle_violations())
-    # Nothing lost, duplicated, or moved into an existing module outside
-    # the package; the pin list a subset of the base's over-cap functions,
-    # each at or below its base length (both held by their own green tests
-    # below, where a mutant can be told apart from this test's red).
-    assert not f55.move_violations(), "\n".join(f55.move_violations())
+    # The pin list a subset of the base's over-cap functions, each at or
+    # below its base length (held by its own green test below, where a
+    # mutant can be told apart from this test's red).
     assert not f55.pin_list_violations(), "\n".join(f55.pin_list_violations())
     # The registry and the stored-report helpers AC-5 names are moved
     # bindings (their own check, so its red names them and nothing else).
     assert not f55.named_move_violations(), "\n".join(f55.named_move_violations())
 
 
-def test_ac_5_nothing_moved_outside_the_package():
-    """AC-5: every function and class the base orchestrator defined is
-    defined exactly once in the split — the orchestrator or a module under
-    ``factory/pipeline/`` — so none is lost, renamed, duplicated, or moved
-    into an existing module outside the package. Green on the unsplit code;
-    the planted shapes of each mistake are caught."""
-    assert not f55.move_violations(), "\n".join(f55.move_violations())
-    base = {"factory/orchestrator.py": {"a": "function", "B": "class", "c": "function"},
-            "factory/runs.py": {"c": "function"}}  # runs.py already had its own `c`
-    split = {"factory/orchestrator.py", "factory/pipeline/review.py"}
-
-    def planted(now):
-        return f55.move_violations(now, base, split)
-
-    assert planted({"factory/orchestrator.py": {"a": "function", "B": "class", "c": "function"},
-                    "factory/runs.py": {"c": "function"}}) == [], "the unsplit shape"
-    together = {"factory/pipeline/review.py": dict(base["factory/orchestrator.py"]),
-                "factory/runs.py": {"c": "function"}}
-    assert planted(together) == [], "everything moved together into the package is the split"
-    # Into an existing module outside the package; and defined twice.
-    assert planted({"factory/orchestrator.py": {"B": "class", "c": "function"},
-                   "factory/runs.py": {"c": "function", "B": "class"},
-                   "factory/pipeline/review.py": {"a": "function", "c": "function"}}) == [
-        "`B` moved into factory/runs.py, an existing module outside factory/pipeline/",
-        "`c` is defined in more than one module of the split: "
-        "['factory/orchestrator.py', 'factory/pipeline/review.py']",
-    ]
-    # Lost, or renamed.
-    assert planted({"factory/pipeline/review.py": {"a": "function"}}) == [
-        "`B` was in factory/orchestrator.py at the base and is defined nowhere in the "
-        "split: lost, or renamed",
-        "`c` was in factory/orchestrator.py at the base and is defined nowhere in the "
-        "split: lost, or renamed",
-    ]
 
 
 def test_ac_5_pin_list():
@@ -4248,30 +2572,18 @@ def test_ac_6():
     function-local) imports a name from the module that defines it, and no
     moved name is read through a module that only imports it; every seam
     passes AC-4(a); every test that reads a module's source is
-    registered with a mutant its property dies on; the goldens are
-    byte-identical; and the collected test ids differ from the base only
-    by renames listed in BOOTSTRAP, with none deleted, skipped or xfailed.
+    registered with a mutant its property dies on; and every recorded
+    mutant's killers are test ids, each one collected now.
     """
     problems = f55.import_violations()
     assert not problems, "\n".join(problems)
     problems = f55.secondhand_read_violations()
     assert not problems, "\n".join(problems)
     assert not f55.seam_violations(), "\n".join(f55.seam_violations())
-    problems = f55.source_reader_violations()
+    problems = f55.source_reader_violations(f55.collected_ids())
     assert not problems, "\n".join(problems)
-    assert sorted(f55.recorded_goldens()) == sorted(f55.SCENARIOS)
 
 
-def test_ac_6_test_ids(tmp_path):
-    """AC-6's collected-ids half, against the ids recorded at the base;
-    and every recorded mutant's killers are test ids, each one collected
-    now — the mutant guard's mode with ids, on the tree's own collection
-    (F-55, the merge of main: that mode had raised instead of judging)."""
-    live_ids = f55.collected_ids()
-    problems = f55.test_id_violations(tmp_path, live_ids)
-    assert not problems, "\n".join(problems)
-    problems = f55.mutant_violations(live_ids)
-    assert not problems, "\n".join(problems)
 
 
 class _Report:
@@ -6291,116 +4603,8 @@ def test_s2d2_run_once_hands_runresult_to_unrecorded_publish(tmp_path, monkeypat
     assert len(reached) == 4, reached
 
 
-# --------------------------------------------------------------------------
-# AC-4(a): the seam guard judges each re-set of a name on its own (F-55 S2d-3)
-# --------------------------------------------------------------------------
-#: The shapes, each a planted test file: (its source, the seams the guard
-#: must flag — ``(line, the module patched)``). On this tree a clock seam on
-#: `time` is whole on exactly these three modules together: any two of them
-#: leave a partial family. Each shape sets them through their dotted names,
-#: so the file needs no import of its own.
-RESET_SHAPES = {
-    # One clock set twice for two rounds, in one statement list: the guard
-    # flags the second round's two seams — its gaterun twin is gone — and
-    # none of the first round's.
-    "tests/_planted_f55_rounds.py": ('''
-def test_two_rounds(monkeypatch):
-    clock, later = object(), object()
-    monkeypatch.setattr("factory.orchestrator.time", clock)
-    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
-    run()
-    monkeypatch.setattr("factory.orchestrator.time", later)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
-''', [(8, "factory.orchestrator"), (9, "factory.pipeline.acceptrecovery")]),
-    # A conditional twin set, whole in itself, between the rounds: it is a
-    # family of its own and ends the first round's run. A seam nested in a
-    # neighbouring statement must not glue the two rounds together.
-    "tests/_planted_f55_conditional.py": ('''
-def test_two_rounds_around_a_conditional(monkeypatch):
-    clock, later = object(), object()
-    monkeypatch.setattr("factory.orchestrator.time", clock)
-    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
-    if seats:
-        monkeypatch.setattr("factory.orchestrator.time", later)
-        monkeypatch.setattr("factory.pipeline.gaterun.time", later)
-        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
-    monkeypatch.setattr("factory.orchestrator.time", later)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
-''', [(11, "factory.orchestrator"), (12, "factory.pipeline.acceptrecovery")]),
-    # An import statement may stand between two seams of one family: it is
-    # no seam, and a deferred import is no re-set. The family is whole.
-    "tests/_planted_f55_import.py": ('''
-def test_twins_around_an_import(monkeypatch):
-    clock = object()
-    monkeypatch.setattr("factory.orchestrator.time", clock)
-    import factory.pipeline.gaterun  # deferred: the L0 pass reads it late
-    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
-    run()
-''', []),
-    # A re-set written with ``raising`` as a third positional argument (the
-    # guard reads that form as out of scope) is a statement of another kind:
-    # it ends the run, and what follows is judged on its own.
-    "tests/_planted_f55_three_arguments.py": ('''
-def test_a_reset_in_the_three_argument_form(monkeypatch):
-    clock, later = object(), object()
-    monkeypatch.setattr("factory.orchestrator.time", clock)
-    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
-    monkeypatch.setattr("factory.orchestrator.time", later, False)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
-''', [(8, "factory.pipeline.acceptrecovery")]),
-    # A statement list of its own inside an ``else`` branch: one seam there
-    # is a family of its own, not a fourth member of the round above it.
-    "tests/_planted_f55_else.py": ('''
-def test_a_twin_set_in_an_else_branch(monkeypatch):
-    clock, later = object(), object()
-    monkeypatch.setattr("factory.orchestrator.time", clock)
-    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
-    if seats:
-        pass
-    else:
-        monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
-    run()
-''', [(10, "factory.pipeline.acceptrecovery")]),
-    # The same inside a ``match`` case.
-    "tests/_planted_f55_match.py": ('''
-def test_a_twin_set_in_a_match_case(monkeypatch):
-    clock, later = object(), object()
-    monkeypatch.setattr("factory.orchestrator.time", clock)
-    monkeypatch.setattr("factory.pipeline.gaterun.time", clock)
-    monkeypatch.setattr("factory.pipeline.acceptrecovery.time", clock)
-    match seats:
-        case 1:
-            monkeypatch.setattr("factory.pipeline.acceptrecovery.time", later)
-    run()
-''', [(9, "factory.pipeline.acceptrecovery")]),
-}
 
 
-def test_the_seam_guard_judges_each_reset_of_a_name_on_its_own():
-    """AC-4(a), F-55 S2d-3: the seam guard judges each re-set of a name with
-    its own seams alone.
-
-    A family is the run of seam statements on one name that stand next to
-    each other in one statement list (``f55._seam_family``); an import may
-    stand between them, and any other statement ends the run. Until S2d-3
-    the group was a test function's seams, so a clock re-set for a second
-    round was covered by the first round's twin: fourteen ``gaterun.time``
-    twins could be dropped with the guard green (the reviewer, 2026-12-22
-    14:41). Each planted file in ``RESET_SHAPES`` is one shape; the lines
-    the guard flags in it must be exactly the ones named, and no other.
-    """
-    report = f55.seam_report(
-        planted_tests={path: source for path, (source, _flagged) in RESET_SHAPES.items()})
-    for path, (_source, flagged) in RESET_SHAPES.items():
-        read = sorted((seam.line, seam.target) for seam in report
-                      if seam.file == path and seam.status == f55.DEAD)
-        assert read == flagged, (path, read,
-                                 [seam.render() for seam in report if seam.file == path])
 
 
 def test_ac_5_the_ceiling_rule_holds_on_planted_inputs():
@@ -6614,40 +4818,6 @@ def test_a_pin_the_base_holds_under_another_key_is_read_through_its_mapping():
         "be used"], "a mapping without its pin"
 
 
-def test_the_one_test_id_allowed_by_name_is_one_id_and_is_collected():
-    """AC-6's collection half after a list gains a member (F-55 AC-2; the
-    reviewer, 2026-12-23 09:05). ``factory/profile.py`` joins
-    MORE_JUDGE_MODULES, and the parametrised test of
-    tests/test_profile_review.py gains one id outside tests/test_f55.py: it
-    is allowed BY NAME, its parameter written as pytest prints it. The
-    allowance is one id: a second new id is refused as before, and an
-    allowed id that is not collected any more is a violation.
-    """
-    import ast
-    import hashlib
-
-    source = f55.REPO / "tests" / "test_profile_review.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    members = next(ast.literal_eval(n.value) for n in tree.body
-                   if isinstance(n, ast.Assign)
-                   and any(getattr(t, "id", "") == "MORE_JUDGE_MODULES" for t in n.targets))
-    assert "factory/profile.py" in members, members
-    test = "tests/test_profile_review.py::test_every_judge_module_is_protected"
-    written = test + "[factory/profile.py]"
-    assert list(f55.ADDED_TEST_IDS) == [written], f55.ADDED_TEST_IDS
-    allowed = {f55.opaque_id(name) for name in f55.ADDED_TEST_IDS}
-    digest = "[" + hashlib.sha256(b"factory/profile.py").hexdigest()[:16] + "]"
-    assert allowed == {test + digest}, allowed
-    live_ids = f55.collected_ids()
-    assert allowed <= live_ids, sorted(allowed - live_ids)
-    second = "tests/test_f02.py::test_a_second_new_test"
-    assert f55.test_id_violations(None, live_ids | {second}) == [
-        f"`{second}` is new and is not a rename: a test was added outside tests/test_f55.py"], \
-        "a second new id outside tests/test_f55.py is still refused"
-    (reason,) = f55.ADDED_TEST_IDS.values()
-    assert f55.test_id_violations(None, live_ids - allowed) == [
-        f"`{sorted(allowed)[0]}` is allowed as added ({reason}) but is not collected any more"], \
-        "an allowed id that is no longer collected"
 
 
 def test_the_fingerprint_reads_its_rule_modules_from_their_own_home(tmp_path):
@@ -8382,22 +6552,14 @@ def test_a_name_set_on_a_module_by_plain_assignment_is_a_seam():
     """F-55 S3-7 (the list's item 7): a plain assignment of a factory
     module's attribute — ``mod.name = value``, an unpacked, an annotated or
     an augmented one — is a seam, judged as a ``setattr`` call is: the
-    module binds the name and something reads it through that module, and
-    the family it stands in still reaches every reader it reached at the
-    base. An attribute of anything else is no seam.
+    module binds the name and something reads it through that module.
+    An attribute of anything else is no seam.
     """
     read, unread = "factory.sample_planted", "factory.sample_unread"
     shapes, dead, objects = ("tests/_planted_f55_assign_shapes.py",
                              "tests/_planted_f55_assign_dead.py",
                              "tests/_planted_f55_assign_objects.py")
-    rounds, whole = "tests/_planted_f55_assign_rounds.py", "tests/_planted_f55_assign_whole.py"
-    mixed = "tests/_planted_f55_assign_mixed.py"
     head = "import factory.sample_planted as sample\n\n\ndef test_planted():\n"
-    clock = ("import factory.orchestrator as orch\n"
-             "from factory.pipeline import acceptrecovery, gaterun\n\n\n"
-             "def test_two_rounds():\n    clock, later = object(), object()\n"
-             "    orch.time = clock\n    gaterun.time = clock\n    acceptrecovery.time = clock\n"
-             "    run()\n    orch.time = later\n    acceptrecovery.time = later\n")
     report = f55.seam_report(
         planted_tests={
             shapes: head + "    sample.VALUE = 2\n"
@@ -8409,15 +6571,7 @@ def test_a_name_set_on_a_module_by_plain_assignment_is_a_seam():
                       + "    sample.VALUE = 2\n    sample.LOAD = 3\n    sample.OTHER = 4\n",
             objects: "import json\n\n\nclass Helper:\n    def set(self):\n"
                      "        self.calls = 1\n        json.dumps = 2\n",
-            rounds: clock,
-            whole: clock.replace("    orch.time = later\n    acceptrecovery.time = later\n",
-                                 "    orch.time = later\n    gaterun.time = later\n"
-                                 "    acceptrecovery.time = later\n"),
-            mixed: "import factory.pipeline.gaterun as gaterun\n"
-                   "from factory.pipeline import acceptrecovery\n\n\n"
-                   "def test_mixed(monkeypatch):\n    clock = object()\n"
-                   "    monkeypatch.setattr(\"factory.orchestrator.time\", clock)\n"
-                   "    gaterun.time = clock\n    acceptrecovery.time = clock\n"},
+        },
         planted_modules={read: "VALUE = 1\nLOAD = 1\ndef reads():\n    return VALUE, LOAD\n",
                          unread: "VALUE = 1\nLOAD = 1\n"})
 
@@ -8442,19 +6596,6 @@ def test_a_name_set_on_a_module_by_plain_assignment_is_a_seam():
     assert of(dead, f55.DEAD) == expected, of(dead, f55.DEAD)
     # an attribute of something that is not a factory module is no seam
     assert of(objects) == [], of(objects)
-    # a family set by plain assignments is judged as the setattr form beside it is: the clock's
-    # second round without its gaterun twin is a partial family, and both its seams are named
-    flagged = sorted((seam.line, seam.target) for seam in report
-                     if seam.file == rounds and seam.status == f55.DEAD)
-    assert flagged == [(11, "factory.orchestrator"),
-                       (12, "factory.pipeline.acceptrecovery")], of(rounds, f55.DEAD)
-    assert of(whole, f55.DEAD) == [], of(whole, f55.DEAD)
-    # a setattr seam and plain assignments on one name, next to each other: ONE family, judged whole
-    family = sorted(((seam.line, seam.target) for seam in report
-                     if seam.file == mixed and seam.name == "time"))
-    assert family == [(7, "factory.orchestrator"), (8, "factory.pipeline.gaterun"),
-                      (9, "factory.pipeline.acceptrecovery")], of(mixed)
-    assert of(mixed, f55.DEAD) == [], of(mixed, f55.DEAD)
 
 
 

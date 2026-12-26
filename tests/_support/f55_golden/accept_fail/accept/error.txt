@@ -1,1 +1,0 @@
-the accepted re-run's review FAILED on the PR head <SHA> — U-1: the helper is misnamed; U-2: the magic number is unexplained; the task stays needs_human and the PR stays draft — accept round report: <TMP>/accept-fail/factory-root/reports/fixture/T-1/<RUN-ID>-a0.json
