@@ -1338,6 +1338,13 @@ Amended a third time 2026-12-11 (owner), in review: the guard that refuses a rea
 
 Acceptance: see `.factory/tasks.json` F-133 (AC-1 no real credential inside the sandbox; AC-2 the gateway is the only way out, and narrow; AC-3 fail closed before spend, Bedrock refused until F-120; AC-4 lifecycle and records; AC-5 docs and approval).
 
+### F-136 — A merged PR marks its slice merged and moves the task on
+Slices are built but never finished. The picker hands a session the first unmerged slice, and a task closes or meets a dependency only when every slice is `merged`, but nothing ever writes a slice's status: a sliced task's PR merges and the slice stays `todo`, so the task can never close, its dependents never unblock, and a multi-slice task never reaches its second slice (the `deploying -> ready` edge exists in the transition table with no writer). And a slice's status sits inside the F-63 contract hash, so marking it by hand makes the task unledgered and the next run refuses to act on it. Found on JobFinderOS (wo19c, 2026-12-28): the follow-up stayed blocked after its parent's PR merged, and moved only after a hand-run queue write and an `approve --adopt`.
+
+The fix: the merged-PR writer marks the PR's slice merged; on a profile with no deploy target a task with slices left goes back to `ready` for the next one; and a slice's status leaves the contract hash, with an epoch entry whose migration is a one-time `factory approve --adopt` per approved sliced task (owner decision 2026-12-28, over a ledger that also accepts the old hash form, which would add a compatibility path to the approval control). Slice continuation on a profile with a deploy target stays with F-14.
+
+Acceptance: see `.factory/tasks.json` F-136 (AC-1 a merged PR marks its slice merged; AC-2 the task moves on to its next slice; AC-3 a slice's status is outside the contract hash; AC-4 end to end).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
