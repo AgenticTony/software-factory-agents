@@ -453,6 +453,22 @@ def test_ac_3():
         assert task_id in section, task_id
 
 
+def test_ac_3_a_done_sliced_task_still_meets_its_dependents(tmp_path: Path):
+    """A done task's approval was recorded over the old hash (slice status
+    in), so after F-136 its ledger entry no longer matches. Done work needs
+    no entry (adopt skips it): the pick must still read it as a met
+    dependency, or every dependent idles forever (SFA's F-55 and F-129,
+    F-130, F-131)."""
+    done = _task("T-0", status="done", slices=_slices("S-1"))
+    done["slices"][0]["status"] = "merged"
+    env = Env(tmp_path, [done, _task(depends_on=["T-0"])])
+    # No ledger entry matches T-0's current hash (ledger_approve skips done).
+    assert not env.approved("T-0")
+
+    assert env.run().outcome == "pr_opened"
+    assert env.task()["attempts"][-1]["run_id"]
+
+
 # The JobFinderOS tasks with slices past draft and not done, in the live
 # queue of its working checkout on 2026-12-29 (all in_review): each holds
 # a ledger approval over the old hash and needs `factory approve --adopt`

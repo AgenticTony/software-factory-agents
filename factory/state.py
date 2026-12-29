@@ -2692,12 +2692,19 @@ class TaskQueue:
         not just the demote pass before it (a task that reached ``ready``
         between the two — a dependency met by ``sync_readiness`` — is
         still refused here, and the next run's audit demotes it).
+
+        A ``done`` task stays in the list whatever the ledger says: it is
+        never picked, it only meets its dependents, and merged work needs
+        no entry (adopt skips it). F-136: a rule change to the hash — a
+        slice's status leaving it — must not unmeet every dependent of
+        finished work.
         """
         tasks = self.doc.get("tasks", [])
         if ledger is not None:
             tasks = [
                 task for task in tasks
-                if ledger.has_contract(task.get("id", ""),
+                if task.get("status") == "done"
+                or ledger.has_contract(task.get("id", ""),
                                        contract_hash(task))
                 or task.get("status") not in CONTRACT_FROZEN_STATUSES
             ]
