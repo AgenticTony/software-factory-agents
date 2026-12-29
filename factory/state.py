@@ -779,6 +779,71 @@ def pick_next(tasks: list) -> Pick | None:
     return None
 
 
+@dataclass(frozen=True)
+class SliceMark:
+    """What :func:`mark_merged_slice` did with one merged PR (F-136).
+
+    ``outcome`` is ``unsliced`` (the task has no slices: nothing to
+    mark), ``marked`` (the slice was set ``merged`` now),
+    ``already_merged`` (it was ``merged`` before: nothing changed) or
+    ``unmatched`` (nothing marked; ``detail`` says why). ``slice_id``
+    names the slice for ``marked``/``already_merged``, else None.
+    """
+
+    outcome: str
+    slice_id: str | None = None
+    detail: str = ""
+
+
+def mark_merged_slice(task: dict) -> SliceMark:
+    """Mark merged the slice a task's merged PR was built for (F-136 AC-1).
+
+    The ONE writer of a slice's ``merged`` status. Both places that
+    record a task's PR as merged call it on the task they then save, so
+    the slice and ``links.merged`` reach disk in the same write: the
+    sweep's open-PR loop (stamping ``links.merged``) and
+    :meth:`TaskQueue.recover_pr_merged`. The no-deploy close pass calls
+    it too, for stamps written before F-136 (idempotent).
+
+    The PR's slice is the ``slice_id`` of the task's LATEST attempt —
+    the run that published the PR, or a fix round on that same PR. It is
+    never guessed: no attempts, an attempt naming no slice, a slice id
+    the task does not have, or one it has twice, marks nothing and
+    returns ``unmatched`` with the reason. Mutates ``task`` in place
+    (the caller saves); calling it again changes nothing.
+
+    Args:
+        task: The task whose PR was recorded merged.
+
+    Returns:
+        The :class:`SliceMark` describing what happened.
+    """
+    slices = task.get("slices") or []
+    if not slices:
+        return SliceMark("unsliced")
+    tid = task.get("id", "?")
+    attempts = task.get("attempts") or []
+    if not attempts:
+        return SliceMark("unmatched", detail=(
+            f"{tid} has slices but no attempts, so the merged PR names no "
+            "slice: no slice is marked merged (never guessed)"))
+    slice_id = attempts[-1].get("slice_id")
+    if not slice_id:
+        return SliceMark("unmatched", detail=(
+            f"{tid}: the latest attempt names no slice, so no slice is "
+            "marked merged (never guessed)"))
+    matches = [s for s in slices if isinstance(s, dict) and s.get("id") == slice_id]
+    if len(matches) != 1:
+        found = "is not a slice of" if not matches else "names two slices of"
+        return SliceMark("unmatched", detail=(
+            f"{tid}: the latest attempt's slice {slice_id!r} {found} the "
+            "task, so no slice is marked merged (never guessed)"))
+    if matches[0].get("status") == "merged":
+        return SliceMark("already_merged", slice_id)
+    matches[0]["status"] = "merged"
+    return SliceMark("marked", slice_id)
+
+
 def _unmerged_slices(task: dict) -> list:
     """Return the task's slices that aren't merged yet."""
     return [s for s in (task.get("slices") or []) if s.get("status") != "merged"]
@@ -1771,7 +1836,9 @@ class TaskQueue:
         for one GitHub signal.
 
         The method stamps ``links.merged`` (terminal for exactly this
-        PR URL) and moves the task to ``in_review``, where a
+        PR URL), marks the PR's slice merged in the same write (F-136,
+        :func:`mark_merged_slice`) and moves the task to ``in_review``,
+        where a
         deploy-target profile waits for the F-14 deploy gate and a
         no-deploy profile's close pass finishes it in the same run.
 
@@ -1810,6 +1877,7 @@ class TaskQueue:
         task["links"] = {**(task.get("links") or {}),
                          "merged": escape_recorded_text(merged_url)}
         _drop_wip(task)  # F-79: merged — nothing is left to resume
+        mark_merged_slice(task)  # F-136: the PR's slice, in this same write
         self.save()
         return "in_review"
 
@@ -2624,12 +2692,19 @@ class TaskQueue:
         not just the demote pass before it (a task that reached ``ready``
         between the two — a dependency met by ``sync_readiness`` — is
         still refused here, and the next run's audit demotes it).
+
+        A ``done`` task stays in the list whatever the ledger says: it is
+        never picked, it only meets its dependents, and merged work needs
+        no entry (adopt skips it). F-136: a rule change to the hash — a
+        slice's status leaving it — must not unmeet every dependent of
+        finished work.
         """
         tasks = self.doc.get("tasks", [])
         if ledger is not None:
             tasks = [
                 task for task in tasks
-                if ledger.has_contract(task.get("id", ""),
+                if task.get("status") == "done"
+                or ledger.has_contract(task.get("id", ""),
                                        contract_hash(task))
                 or task.get("status") not in CONTRACT_FROZEN_STATUSES
             ]

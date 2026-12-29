@@ -123,14 +123,23 @@ CONTRACT_HASH_EXCLUDED_FIELDS = (
 # change. The step's `text` (and anything else) stays IN the hash.
 OWNER_STEP_HASH_EXCLUDED_FIELDS = ("done", "done_at", "done_by", "evidence")
 
+# F-136 AC-3: a slice's ``status`` is factory-written after approval —
+# the merged-PR writer (:func:`factory.state.mark_merged_slice`) marks
+# the slice a merged PR was built for — so it is outside the hash, as an
+# owner step's tick fields are. The slice's ``id``, ``text`` and
+# ``acceptance_ids`` (and anything else) stay IN: editing them is a
+# contract change.
+SLICE_HASH_EXCLUDED_FIELDS = ("status",)
+
 
 def contract_hash(task: dict) -> str:
     """Hash a task's whole contract (F-63 AC-1).
 
     SHA-256 over canonical JSON (sorted keys, fixed separators,
     ``ensure_ascii=False``) of the task minus exactly
-    :data:`CONTRACT_HASH_EXCLUDED_FIELDS` and each owner step's
-    :data:`OWNER_STEP_HASH_EXCLUDED_FIELDS`. Unlike
+    :data:`CONTRACT_HASH_EXCLUDED_FIELDS`, each owner step's
+    :data:`OWNER_STEP_HASH_EXCLUDED_FIELDS` and each slice's
+    :data:`SLICE_HASH_EXCLUDED_FIELDS` (F-136). Unlike
     :func:`acceptance_hash` (acceptance text only), this covers risk,
     gates, budget, out_of_scope and every other contract field, so an
     edit to ANY of them invalidates the owner's ledger approval and the
@@ -150,8 +159,9 @@ def contract_hash(task: dict) -> str:
 
 def contract_view(task: dict) -> dict:
     """The task's CONTRACT — exactly the content :func:`contract_hash`
-    covers: the task minus :data:`CONTRACT_HASH_EXCLUDED_FIELDS` and each
-    owner step's :data:`OWNER_STEP_HASH_EXCLUDED_FIELDS`.
+    covers: the task minus :data:`CONTRACT_HASH_EXCLUDED_FIELDS`, each
+    owner step's :data:`OWNER_STEP_HASH_EXCLUDED_FIELDS` and each slice's
+    :data:`SLICE_HASH_EXCLUDED_FIELDS` (F-136).
 
     The one definition of "the contract" both the hash and the F-80
     contract review read: what the reviewer is shown is what the owner's
@@ -179,6 +189,13 @@ def contract_view(task: dict) -> dict:
             steps.append(step)
     if steps or "owner_steps" in trimmed:
         trimmed["owner_steps"] = steps
+    if "slices" in trimmed and isinstance(trimmed["slices"], list):
+        trimmed["slices"] = [
+            {key: value for key, value in slice_.items()
+             if key not in SLICE_HASH_EXCLUDED_FIELDS}
+            if isinstance(slice_, dict) else slice_
+            for slice_ in trimmed["slices"]
+        ]
     return trimmed
 
 
