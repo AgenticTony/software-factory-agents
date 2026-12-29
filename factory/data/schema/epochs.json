@@ -229,6 +229,21 @@
       "migration": {
         "kind": "none",
         "note": "a move and four renames: no queue or profile needs to change"
+      }
+    },
+    {
+      "epoch": 5,
+      "date": "2026-12-29",
+      "wo": "F-136",
+      "surfaces": [
+        "queue"
+      ],
+      "change": "F-136 (AC-3): a slice's status leaves the contract hash — contract_hash and contract_view drop each slice's SLICE_HASH_EXCLUDED_FIELDS (\"status\"), as they drop an owner step's tick fields, because the merged-PR writer now marks a slice merged after approval. A slice's id, text and acceptance_ids stay in. The fingerprint's name pattern gains SLICE_HASH so the new constant is a rule surface like CONTRACT_HASH_EXCLUDED_FIELDS and OWNER_STEP_HASH_EXCLUDED_FIELDS. Nothing that loaded before refuses; what changes is the hash of every task that has slices, so an approval recorded over the old hash no longer matches.",
+      "tightens": false,
+      "migration": {
+        "kind": "owner_action",
+        "command": "factory approve --adopt",
+        "note": "every task with slices past draft (not done) holds a ledger approval over the old hash: run `factory approve --adopt` and confirm each one. Until then a run reports it unledgered and does not act on it (no close, no slice continuation, no pick); a ready one is demoted to draft and is approved again with `factory approve <task>`"
       },
       "fingerprint": {
         "schemas": {
@@ -241,6 +256,7 @@
           "POST_APPROVAL_STATUSES": "71f899e13161676b32f3b40644515286b4071945ea8fbb2331173fbeef278de1",
           "CONTRACT_HASH_EXCLUDED_FIELDS": "ee6c5026b6d826ab7139780af523242acc5512aa69a7369801587900ff24ec84",
           "OWNER_STEP_HASH_EXCLUDED_FIELDS": "32be14173f7dbe2e93174cbf1f0ac0f4847bee7513c6631616230c722376f06e",
+          "SLICE_HASH_EXCLUDED_FIELDS": "fa3716456654f8409cb58ebe1e894b2960f47eeb58378a8d9ee7be1ab4fe218e",
           "_SCOPE_FORBIDDEN_CHARS": "3d21098b3b0186e87871755683febe34f45288956cafa19c6d047e736715b362",
           "_WILDONLY_RE": "c7867982011eec4cc28b9da225f8ba13444d41d3ed72843398648821cea2d309",
           "scope_pattern_error": "c4b73912f217a92e1d6857d6a4fc92d9bd4386ab6e874636f7fe4f3831f0d75d",

@@ -69,7 +69,7 @@ _RULE_NAME_RE = re.compile(
     r"^(?:_check|_validate|validate_|load_|scope_|budget_|iter_schema|"
     r"_provider|_allowlist|provider_|allowlist_|apply_profile|"
     r"NON_EXECUTABLE|POST_APPROVAL|"
-    r"CONTRACT_HASH|OWNER_STEP|_SCOPE|_WILDONLY|_DISALLOWED|_ALLOWLIST|"
+    r"CONTRACT_HASH|OWNER_STEP|SLICE_HASH|_SCOPE|_WILDONLY|_DISALLOWED|_ALLOWLIST|"
     r"_PROVIDER|_REGION|_BASE_URL|_TASK_FREE_TEXT)"
 )
 

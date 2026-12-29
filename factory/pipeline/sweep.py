@@ -66,6 +66,7 @@ from factory.state import (
     TaskQueue,
     _is_merged,
     attempt_budget_used,
+    mark_merged_slice,
     open_owner_steps,
     park_class,
     recovery_task_eligible,
@@ -258,9 +259,15 @@ def _close_merged_tasks(
     (F-11/#58, F-12/#61) unstuck — and again from the sweep after a
     fresh merge stamp (recovery loop or open-PR loop), so the run that
     observes the merge also closes it. Every call is the same
-    idempotent scan. A task with unmerged slices is left alone: slice
-    continuation is the slice loop's edge (``deploying -> ready``),
-    not this close.
+    idempotent scan.
+
+    F-136: a sliced task's merged PR marks its slice merged
+    (:func:`mark_merged_slice`, idempotent — it also marks a stamp
+    written before F-136). With slices left, the task goes back to
+    ``ready`` for the next one through the ``deploying -> ready`` edge
+    (:func:`_continue_to_next_slice`); with an unmatched slice it stays
+    ``in_review``, the stamp's progress entry saying why. After any move
+    the readiness sync runs.
 
     Args:
         queue: The loaded queue (its only writer).
@@ -268,9 +275,9 @@ def _close_merged_tasks(
         factory_root: Progress logs live under it.
 
     Returns:
-        ``[(task_id, final_status)]`` for every task closed, in queue
-        order; empty when the profile has a deploy target or nothing
-        was stuck.
+        ``[(task_id, final_status)]`` for every task closed or continued
+        (``ready``), in queue order; empty when the profile has a deploy
+        target or nothing was stuck.
     """
     if not _no_deploy_target(profile):
         return []
@@ -283,8 +290,15 @@ def _close_merged_tasks(
             task.get("id", ""), contract_hash(task)
         ):
             continue  # F-63: closing a task is acting on it; no approval, no close
-        if any(s.get("status") != "merged" for s in (task.get("slices") or [])):
-            continue
+        # F-136: marks a stamp written before F-136 too (idempotent).
+        mark = mark_merged_slice(task)
+        left = [s for s in (task.get("slices") or []) if s.get("status") != "merged"]
+        if left:
+            if mark.outcome in ("marked", "already_merged"):
+                _continue_to_next_slice(queue, profile, factory_root, task,
+                                        mark.slice_id, left[0].get("id"))
+                closed.append((task["id"], "ready"))
+            continue  # unmatched: the stamp's own entry says why
         target = "awaiting_owner" if open_owner_steps(task) else "done"
         queue.transition_path(task["id"], ["deploying", target])
         _progress_best_effort(
@@ -300,7 +314,42 @@ def _close_merged_tasks(
             task["id"],
         )
         closed.append((task["id"], target))
+    if closed:
+        # F-136: re-route ready/blocked against what these moves changed —
+        # a continued task lands blocked when a dependency is open, and a
+        # closed task's dependents become ready. From the sweep this
+        # run's own pre-pick sync has already run, so it is done here.
+        queue.sync_readiness()
     return closed
+
+
+def _slice_note(mark) -> str:
+    """The recovery note's slice clause (F-136): empty for an unsliced
+    task, else what :func:`mark_merged_slice` did."""
+    if mark.outcome in ("marked", "already_merged"):
+        return f"; slice {mark.slice_id} is merged"
+    if mark.outcome == "unmatched":
+        return f"; {mark.detail}"
+    return ""
+
+
+def _continue_to_next_slice(queue: TaskQueue, profile: dict, factory_root: Path,
+                            task: dict, merged: str | None, nxt: str | None) -> None:
+    """F-136 AC-2: a merged slice with slices left takes the task
+    ``in_review -> deploying -> ready`` (the existing slice-continuation
+    edge) and the progress log names the merged slice and the next one."""
+    queue.transition_path(task["id"], ["deploying", "ready"])
+    _progress_best_effort(
+        ProgressLog.for_task(factory_root, profile["name"], task["id"]),
+        {"run_id": new_run_id(),
+         "outcome": "continued",
+         "note": (
+             f"{task['links']['merged']} is merged: slice {merged} is merged "
+             f"and the profile has no deploy target — {task['id']} in_review "
+             f"→ deploying → ready for slice {nxt}"
+         )},
+        task["id"],
+    )
 
 
 @dataclass(frozen=True)
@@ -919,13 +968,17 @@ def _sweep_recovery(r: _Sweep) -> None:
             _count_stamp(task["id"], task["links"])  # F-106: before the write
             queue.recover_pr_merged(task["id"], merged_url=task["links"]["pr"])
             wipstore.discard(factory_root, project, task["id"])
+            # F-136: the writer marked the PR's slice; read what it did
+            # (a second call changes nothing) so the note says it.
+            mark = mark_merged_slice(queue.get(task["id"]))
             _progress_best_effort(
                 ProgressLog.for_task(factory_root, project, task["id"]),
                 {"run_id": new_run_id(), "outcome": "recovered",
                  "note": (f"GitHub shows {task['links']['pr']} merged: "
                           f"{escalation} recovery — back to in_review"
                           + ("" if _no_deploy_target(profile)
-                             else " for the F-14 deploy gate"))},
+                             else " for the F-14 deploy gate")
+                          + _slice_note(mark))},
                 task["id"],
             )
             continue
@@ -988,8 +1041,16 @@ def _sweep_pr_dispatch(r: _Sweep, task):
         _count_stamp(task_id, links)  # F-106: before the write
         links["merged"] = links["pr"]
         links.pop("wip", None)  # F-79: merged — nothing to resume
+        mark = mark_merged_slice(task)  # F-136: the PR's slice, same write
         queue.save()
         wipstore.discard(factory_root, project, task_id)
+        if mark.outcome == "unmatched":
+            _progress_best_effort(
+                ProgressLog.for_task(factory_root, project, task_id),
+                {"run_id": new_run_id(), "outcome": "merged",
+                 "note": f"GitHub shows {links['pr']} merged; {mark.detail}"},
+                task_id,
+            )
         _close_merged_tasks(queue, profile, factory_root, ledger=ledger)
         return None
     if state == "closed":

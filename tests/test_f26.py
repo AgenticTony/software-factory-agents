@@ -2289,8 +2289,9 @@ def test_a_merged_recovery_with_an_unmerged_slice_is_not_claimed_closed(
         tmp_path: Path):
     """Review finding 3: the recovery note may only say what happened.
     A no-deploy profile whose recovered task still has an unmerged
-    slice: the close pass skips it (slice continuation), so the task
-    stays in_review and no log entry claims a close."""
+    slice: the close pass does not close it. F-136: the merged PR's
+    slice (S-1) is marked merged and the task moves on to ready for S-2
+    — still no log entry claims a close."""
     env = Env(tmp_path, tasks=[_task("T-1", status="ready", slices=[
         {"id": "S-1", "text": "first slice", "status": "todo"},
         {"id": "S-2", "text": "second slice", "status": "todo"},
@@ -2314,7 +2315,9 @@ def test_a_merged_recovery_with_an_unmerged_slice_is_not_claimed_closed(
 
     assert result.outcome == "idle"
     task = env.task("T-1")
-    assert task["status"] == "in_review"        # close skipped: S-2 unmerged
+    assert task["status"] == "ready"            # not closed: S-2 unmerged
+    assert {s["id"]: s["status"] for s in task["slices"]} == {
+        "S-1": "merged", "S-2": "todo"}         # F-136: moved on, not closed
     assert task["links"]["merged"] == task["links"]["pr"]  # stamp happened
     recovered = [e.get("note") or "" for e in env.log().entries()
                  if e.get("outcome") == "recovered"]

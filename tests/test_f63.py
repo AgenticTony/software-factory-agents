@@ -370,9 +370,11 @@ def test_contract_hash_exclusion_list(tmp_path: Path):
     from factory.contract import (
         CONTRACT_HASH_EXCLUDED_FIELDS,
         OWNER_STEP_HASH_EXCLUDED_FIELDS,
+        SLICE_HASH_EXCLUDED_FIELDS,
         contract_hash,
     )
 
+    assert SLICE_HASH_EXCLUDED_FIELDS == ("status",)  # F-136
     assert CONTRACT_HASH_EXCLUDED_FIELDS == (
         "status", "acceptance_hash", "approved_by", "approved_at",
         "attempts", "attempt_resets", "links",
