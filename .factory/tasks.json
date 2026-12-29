@@ -9590,6 +9590,84 @@
       "acceptance_hash": "19740ec248d58e0b1590ac5d24983caba8c78fdbbde6cd3626d1da646e9a1aee",
       "approved_at": "2026-12-11T07:47:34Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-136",
+      "title": "A merged PR marks its slice merged and moves the task on",
+      "source": "BUILD-ORDER.md#f-136--a-merged-pr-marks-its-slice-merged-and-moves-the-task-on",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-26",
+        "F-63",
+        "F-93"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A merged PR marks its slice merged. When the factory records a task's PR as merged (the sweep's open-PR loop stamping `links.merged`, and `TaskQueue.recover_pr_merged`), the slice that PR was built for, the `slice_id` of the task's latest attempt, gets status `merged` in the same queue write, by one writer both paths call. An unsliced task is unchanged. A sliced task whose latest attempt names no slice of the task, or which has no attempts, marks nothing, is never guessed at, and the progress log records why. Running it again on an already-merged slice changes nothing.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f136.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The task moves on to its next slice. On a profile with no deploy target, a task whose merged PR leaves unmerged slices goes `in_review` -> `deploying` -> `ready` in the same run, through the existing `deploying -> ready` edge, and the run's readiness sync then moves it to `blocked` if a dependency is unmet; the progress log names the merged slice and the next one. The next run picks the next unmerged slice. The last slice's merge closes the task exactly as today (`done`, or `awaiting_owner` with open owner steps). A dependent stays blocked until every slice is merged (F-93, unchanged). Profiles with a deploy target are unchanged: their slice continuation stays with F-14.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f136.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "A slice's status is outside the contract hash. `contract_hash` and `contract_view` leave out each slice's `status` (a new pinned constant, `SLICE_HASH_EXCLUDED_FIELDS = (\"status\",)`); a slice's `id`, `text` and `acceptance_ids` stay in, so editing them is still a contract change. Marking a slice merged after approval never makes a task unledgered. The change gets an epochs.json entry whose migration is the owner's `factory approve --adopt <task>` for each approved task that has slices, and the BOOTSTRAP entry lists the JobFinderOS tasks it affects.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f136.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "End to end. On a fixture project with no deploy target, a two-slice task and a task that depends on it go through two scripted merges with no hand edits: after the first, slice 1 is merged, the task is `ready` for slice 2, its approval still matches and the dependent is still blocked; after the second, both slices are merged, the task is `done` and the dependent is `ready`.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f136.py::test_ac_4"
+          }
+        }
+      ],
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/state.py",
+          "factory/pipeline/sweep.py",
+          "factory/contract.py",
+          "factory/status.py",
+          "factory/data/schema/epochs.json",
+          "tests/test_f136.py",
+          "tests/test_f63.py",
+          "tests/test_f66.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "TASK-CONTRACT.md"
+        ]
+      },
+      "attempts": []
     }
   ]
 }
