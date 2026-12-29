@@ -9658,6 +9658,7 @@
           "factory/contract.py",
           "factory/status.py",
           "factory/data/schema/epochs.json",
+          "factory/epochs.py",
           "tests/test_f136.py",
           "tests/test_f63.py",
           "tests/test_f66.py",

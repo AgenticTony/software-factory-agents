@@ -1343,6 +1343,8 @@ Slices are built but never finished. The picker hands a session the first unmerg
 
 The fix: the merged-PR writer marks the PR's slice merged; on a profile with no deploy target a task with slices left goes back to `ready` for the next one; and a slice's status leaves the contract hash, with an epoch entry whose migration is a one-time `factory approve --adopt` per approved sliced task (owner decision 2026-12-28, over a ledger that also accepts the old hash form, which would add a compatibility path to the approval control). Slice continuation on a profile with a deploy target stays with F-14.
 
+Amended 2026-12-29 (owner), before the build: CI fingerprints a hash-exclusion constant only when its name matches the rule-name pattern in `factory/epochs.py`, and `SLICE_HASH_EXCLUDED_FIELDS` does not. `factory/epochs.py` joins the scope so the pattern can take the new constant and the epoch entry's fingerprint covers it, like `CONTRACT_HASH_EXCLUDED_FIELDS` and `OWNER_STEP_HASH_EXCLUDED_FIELDS`.
+
 Acceptance: see `.factory/tasks.json` F-136 (AC-1 a merged PR marks its slice merged; AC-2 the task moves on to its next slice; AC-3 a slice's status is outside the contract hash; AC-4 end to end).
 
 ### F-13 — Onboard JobFinderOS (pilot)
