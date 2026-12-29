@@ -1345,6 +1345,8 @@ The fix: the merged-PR writer marks the PR's slice merged; on a profile with no 
 
 Amended 2026-12-29 (owner), before the build: CI fingerprints a hash-exclusion constant only when its name matches the rule-name pattern in `factory/epochs.py`, and `SLICE_HASH_EXCLUDED_FIELDS` does not. `factory/epochs.py` joins the scope so the pattern can take the new constant and the epoch entry's fingerprint covers it, like `CONTRACT_HASH_EXCLUDED_FIELDS` and `OWNER_STEP_HASH_EXCLUDED_FIELDS`.
 
+Amended again 2026-12-29 (owner), after the build: `tests/test_f26.py::test_a_merged_recovery_with_an_unmerged_slice_is_not_claimed_closed` pinned the behaviour AC-2 changes (a recovered sliced task with a slice left stayed `in_review`; it now moves on to `ready`), so the file joins the scope. The test's own point, that no log entry claims a close, stands.
+
 Acceptance: see `.factory/tasks.json` F-136 (AC-1 a merged PR marks its slice merged; AC-2 the task moves on to its next slice; AC-3 a slice's status is outside the contract hash; AC-4 end to end).
 
 ### F-13 — Onboard JobFinderOS (pilot)
