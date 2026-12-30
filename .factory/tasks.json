@@ -9673,6 +9673,70 @@
       "acceptance_hash": "cdf4816078cab6f2f8b4ea74a6f69cb0dc8c7e17fd951ecc9724367ede0cbb93",
       "approved_at": "2026-12-29T15:15:37Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-137",
+      "title": "A merge stamped before F-136 marks its slice on every profile",
+      "source": "BUILD-ORDER.md#f-137--a-merge-stamped-before-f-136-marks-its-slice-on-every-profile",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-136"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "The close pass marks on every profile. On a profile with a deploy target, the pre-pick close pass (`_close_merged_tasks`) calls `mark_merged_slice` for every sliced `in_review` task whose PR is merged (`links.merged` equals `links.pr`) and whose contract matches the approval ledger. When it marks a slice it saves the queue in that run, even with no status change, and writes one progress entry naming the merged PR and the slice. The task's status does not change: it is not closed and not moved on, and those steps stay with F-14 on such a profile. A slice that is already merged changes nothing, and the run writes no save and no progress entry for it. An unmatched slice is never guessed and gets no new entry. A task whose approval does not match is not marked. Profiles with no deploy target behave exactly as under F-136.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f137.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A dependent meets the marked task. In the same run, after the close pass marks the last unmerged slice of a merged task on a profile with a deploy target, the F-93 rule (`unmet_dependencies`) no longer lists that task for its dependents, and the run's readiness sync moves a `blocked` dependent whose dependencies are now all met to `ready`. A task with an unmerged slice left still does not meet its dependents.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f137.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "End to end, the JobFinderOS shape. On a fixture project whose profile has a deploy target, take a one-slice `in_review` task whose `links.merged` was stamped before F-136 (slice `todo`, latest attempt naming that slice), plus an approved task that depends on it and sits `blocked`. With no hand edits, one `factory run` marks the slice, leaves the task `in_review`, and makes the dependent `ready`. A second run changes nothing in the queue and writes no new progress entry.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f137.py::test_ac_3"
+          }
+        }
+      ],
+      "budget": {
+        "size": "S",
+        "max_attempts": 3,
+        "max_turns": 60,
+        "wall_clock_min": 90
+      },
+      "scope": {
+        "paths": [
+          "factory/pipeline/sweep.py",
+          "factory/orchestrator.py",
+          "tests/test_f137.py",
+          "tests/test_f136.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "TASK-CONTRACT.md"
+        ]
+      },
+      "attempts": []
     }
   ]
 }

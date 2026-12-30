@@ -1349,6 +1349,13 @@ Amended again 2026-12-29 (owner), after the build: `tests/test_f26.py::test_a_me
 
 Acceptance: see `.factory/tasks.json` F-136 (AC-1 a merged PR marks its slice merged; AC-2 the task moves on to its next slice; AC-3 a slice's status is outside the contract hash; AC-4 end to end).
 
+### F-137 — A merge stamped before F-136 marks its slice on every profile
+F-136 left a hole on the project it was opened for. The pre-pick close pass, `_close_merged_tasks` in `factory/pipeline/sweep.py`, is the only code that marks the slice of a merge stamped before F-136, and it returns at once on a profile with a deploy target. JobFinderOS has one. Run read-only on a copy of its queue and profile at `84370f6`, the pass marks nothing: wo21-pdf-text-layer-verification, wo22-apply-link-recovery and wo19c-language-requirement-flag-followup keep a merged PR and a `todo` slice, and wo19c-language-requirement-flag-followup-followup still counts the last of them as unmet. `factory approve --adopt` does not help, because it records approvals and marks no slice. Found by the Factory2 operator, 2026-12-30. F-136's tests and its review both used no-deploy profiles only.
+
+The fix: the close pass marks the slice of a merged, approved, sliced `in_review` task on every profile, and saves the queue when it marks one. Closing the task and moving it on to its next slice stay behind the deploy check, so on a profile with a deploy target the task stays `in_review` and its slice continuation stays with F-14. Once every slice is merged, F-93 meets its dependents. A slice's status is outside the contract hash since F-136, so no epoch entry and no second adopt are needed. The ledger rule stays: a task whose approval does not match is not marked until the owner adopts it.
+
+Acceptance: see `.factory/tasks.json` F-137 (AC-1 the close pass marks on every profile; AC-2 a dependent meets the marked task; AC-3 end to end on a profile with a deploy target).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
