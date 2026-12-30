@@ -9765,7 +9765,7 @@
       "acceptance": [
         {
           "id": "AC-1",
-          "text": "A fenced verdict that quotes triple backticks is read. A reply whose JSON object sits in a `json`-tagged or untagged fence, and whose string values contain a triple backtick, is read as that object, with the same result as the same object unfenced. This holds at every parser that reads a seat's reply: the reviewer verdict (`_extract_json`), the verifier vote (`parse_verifier_vote`), the arbiter ruling with its differing-ruling check, and the contract review (`parse_contract_review`). Each has its own test, including a test that a single-line object and a multi-line object are both read. The F-44 refusals are unchanged: two objects with differing verdicts, a malformed verdict-shaped object beside one that parses, prose that contradicts the object, and a fence tagged with another language never being a candidate. Their existing tests pass unchanged, and an object cut off before its closing brace is still refused.",
+          "text": "A fenced verdict that quotes triple backticks is read. A reply whose JSON object sits in a `json`-tagged or untagged fence, and whose string values contain a triple backtick, is read as that object, with the same result as the same object unfenced. This holds at the four parsers in `factory/l2.py` that read a review seat's reply, which are this criterion's whole extent: the reviewer verdict (`_extract_json`, through `_FENCE`), the arbiter ruling with its differing-ruling check (`parse_arbiter_rulings`, through `_FENCE`), the contract review (`parse_contract_review`, through `_WHOLE_FENCE`) and the verifier vote (`parse_verifier_vote`). The fence parsing in `factory/escapes.py`, `factory/importer.py` and `factory/publish.py` is outside this task. Each has its own test, including a test that a single-line object and a multi-line object are both read. The F-44 refusals are unchanged: two objects with differing verdicts, a malformed verdict-shaped object beside one that parses, prose that contradicts the object, and a fence tagged with another language never being a candidate. Their existing tests pass unchanged, and an object cut off before its closing brace is still refused.",
           "check": {
             "type": "test",
             "ref": "tests/test_f138.py::test_ac_1"
@@ -9773,7 +9773,7 @@
         },
         {
           "id": "AC-2",
-          "text": "An unreadable reply and the readable seats' findings are kept. When a seat's reply is still unreadable after its repair turn (F-85), the union stays the invalid fail it is today: its verdict, its `parse_error` naming the seat, and its sole `invalid_verdict_json` finding are unchanged. Beside the union, the round's stored L2 report keeps (a) each unreadable seat's raw reply text, at most 32,000 characters with any cut marked, and (b) the findings of every seat whose verdict parsed, each naming its seat. Both are scrubbed of the run's egress secrets, as the fix list already is. A round in which every seat parsed stores neither.",
+          "text": "An unreadable reply and the readable seats' findings are kept, on both review paths. When a seat's reply is still unreadable after its repair turn (F-85), in a round's review or in the accept-recovery review (`factory recover --accept`), the union stays the invalid fail it is today: its verdict, its `parse_error` naming the seat, and its sole `invalid_verdict_json` finding are unchanged. Beside the union, that review's stored L2 report keeps (a) each unreadable seat's kept reply, and (b) the findings of every seat whose verdict parsed, per seat and unmerged, each with its own severity and naming its seat. The kept reply is the raw reply scrubbed of the run's egress secrets, then bounded once: a scrubbed text of at most 32,000 characters is kept whole; a longer one keeps its first 16,000 and its last 16,000 characters with this line between them, word for word: `[... N characters cut ...]`, where N is the number of characters removed. That one bounded text is what the report stores and what AC-3 forwards. The findings in (b) are scrubbed the same way, as the fix list already is. Both review paths keep these through one shared function, and the test covers each path. A review in which every seat parsed stores neither.",
           "check": {
             "type": "test",
             "ref": "tests/test_f138.py::test_ac_2"
@@ -9781,7 +9781,7 @@
         },
         {
           "id": "AC-3",
-          "text": "The next round hears both. After a round whose review produced no verdict because a seat's reply was unreadable, the next round's implementer fix list keeps the `[L2 unreviewed]` note and gains, with no other change: (a) the readable seats' findings from that round, as findings, and (b) each unreadable reply, bounded as in AC-2 and headed: `unverified: reviewer N's verdict could not be read; its text below is a lead to check, not a finding`. Each reviewer seat's prompt in that next round carries the same two items beside its carried findings. After a round in which every seat parsed, the prompts are byte-for-byte what they are today.",
+          "text": "The next round hears both. After a round whose review produced no verdict because a seat's reply was unreadable, the next round's implementer fix list keeps the `[L2 unreviewed]` note and gains, with no other change: (a) the readable seats' findings from that round, as findings, per seat and unmerged as AC-2 stores them, and (b) each unreadable reply as AC-2 keeps it, headed: `unverified: reviewer N's verdict could not be read; its text below is a lead to check, not a finding`. Each reviewer seat's prompt in that next round carries the same two items beside its carried findings. After a round in which every seat parsed, the prompts are byte-for-byte what they are today.",
           "check": {
             "type": "test",
             "ref": "tests/test_f138.py::test_ac_3"
@@ -9809,6 +9809,7 @@
           "factory/pipeline/reviewrun.py",
           "factory/pipeline/seatprompts.py",
           "factory/pipeline/report.py",
+          "factory/pipeline/acceptrecovery.py",
           "tests/test_f138.py",
           ".factory/tasks.json",
           ".factory/BOOTSTRAP.md",

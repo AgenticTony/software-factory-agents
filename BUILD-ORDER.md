@@ -1365,7 +1365,9 @@ Two causes. First, `_FENCE` in `factory/l2.py` stops at the first triple backtic
 
 The fix: the parsers read a fenced object whose strings hold triple backticks, with every F-44 refusal kept. The round keeps an unreadable reply and the readable seats' findings beside the invalid union, which stays the fail it is today. The next round's implementer and reviewers are handed both, the unreadable reply marked unverified. Proposal items H and I (owner's private L2 notes, 2026-12-29).
 
-Acceptance: see `.factory/tasks.json` F-138 (AC-1 a fenced verdict that quotes triple backticks is read; AC-2 an unreadable reply and the readable seats' findings are kept; AC-3 the next round hears both; AC-4 end to end, the wo19f shape).
+Contract review (2026-12-30, amended): AC-1 covers the four parsers in `factory/l2.py` only. `factory/escapes.py`, `factory/importer.py` and `factory/publish.py` parse fences the same lazy way; they are left to a follow-up. AC-2 also covers the accept-recovery review, through one shared keep, and pins the cut: head and tail, with the marker named in the contract.
+
+Acceptance: see `.factory/tasks.json` F-138 (AC-1 a fenced verdict that quotes triple backticks is read; AC-2 an unreadable reply and the readable seats' findings are kept, on both review paths; AC-3 the next round hears both; AC-4 end to end, the wo19f shape).
 
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
