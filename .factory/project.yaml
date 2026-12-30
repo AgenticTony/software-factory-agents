@@ -681,6 +681,10 @@ paths:
     # next slice, and that a done sliced task still meets its dependents.
     # Protected at reconcile, when F-136 became done.
     - "tests/test_f136.py"
+    # F-137: its contract tests judge that the close pass marks a pre-F-136
+    # stamp on every profile, never guesses a slice and keeps the ledger
+    # rule. Protected at reconcile, when F-137 became done.
+    - "tests/test_f137.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

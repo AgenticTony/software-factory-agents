@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-29T15:15:37Z",
+  "updated_at": "2026-12-30T12:20:19Z",
   "tasks": [
     {
       "id": "F-00",
@@ -9680,7 +9680,7 @@
       "source": "BUILD-ORDER.md#f-137--a-merge-stamped-before-f-136-marks-its-slice-on-every-profile",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-136"
       ],
@@ -9737,7 +9737,10 @@
           "TASK-CONTRACT.md"
         ]
       },
-      "attempts": []
+      "attempts": [],
+      "acceptance_hash": "4ce2566b75bb3b4df283b0844ee96276a84c8387d01da0858f527f8cfc5f1d0d",
+      "approved_at": "2026-12-30T12:20:19Z",
+      "approved_by": "Anthony"
     }
   ]
 }
