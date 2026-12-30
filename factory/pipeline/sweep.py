@@ -242,7 +242,8 @@ def _close_merged_tasks(
     queue: TaskQueue, profile: dict, factory_root: Path,
     ledger: "ApprovalLedger | None" = None,
 ) -> list[tuple[str, str]]:
-    """Close merged ``in_review`` tasks on a no-deploy profile (the fix).
+    """Close merged ``in_review`` tasks on a no-deploy profile (the fix);
+    on every profile, mark the slice of a merge stamped before F-136.
 
     A merged PR on a profile with no deploy target has nothing left to
     wait for: nothing will ever deploy, and no L4 live check exists to
@@ -269,6 +270,21 @@ def _close_merged_tasks(
     ``in_review``, the stamp's progress entry saying why. After any move
     the readiness sync runs.
 
+    F-137: the mark is not behind the deploy check. On a profile with a
+    deploy target this pass used to return before marking anything, so a
+    merge stamped before F-136 kept its slice ``todo`` and its dependents
+    stayed blocked (JobFinderOS). It now marks that slice, saves the
+    queue — a mark moves no status, so nothing else would write it — and
+    writes one progress entry. The task stays ``in_review``: closing it
+    and moving it on to its next slice wait for F-14. A slice already
+    merged, an unmatched slice and an unsliced task are neither written
+    nor logged again. A mark runs the readiness sync like a move does,
+    because every slice merged is what meets a dependency (F-93). Each
+    task is read as its turn comes: a save replaces the queue's document,
+    and with two pre-F-136 stamps in one queue a no-deploy pass used to
+    end in a TransitionError on the second, whose mark had landed on the
+    stale copy.
+
     Args:
         queue: The loaded queue (its only writer).
         profile: The loaded ``project.yaml`` mapping.
@@ -276,22 +292,45 @@ def _close_merged_tasks(
 
     Returns:
         ``[(task_id, final_status)]`` for every task closed or continued
-        (``ready``), in queue order; empty when the profile has a deploy
-        target or nothing was stuck.
+        (``ready``), in queue order; empty when nothing was stuck. On a
+        profile with a deploy target nothing is closed or continued, so a
+        pass that only marked slices returns an empty list.
     """
-    if not _no_deploy_target(profile):
-        return []
+    no_deploy = _no_deploy_target(profile)
     closed: list = []
-    for task in queue.doc.get("tasks", []):
+    marked = False
+    for task_id in [t["id"] for t in queue.doc.get("tasks", [])]:
+        # A save replaces the queue's document with a fresh copy, so a task
+        # read before one is stale: read each as its turn comes (F-137).
+        task = queue.get(task_id)
         links = task.get("links") or {}
         if task.get("status") != "in_review" or not _is_merged(links):
             continue
         if ledger is not None and not ledger.has_contract(
             task.get("id", ""), contract_hash(task)
         ):
-            continue  # F-63: closing a task is acting on it; no approval, no close
+            continue  # F-63: acting on a task needs approval: no close, no mark
         # F-136: marks a stamp written before F-136 too (idempotent).
         mark = mark_merged_slice(task)
+        if not no_deploy:
+            # F-137: a deploy target. Only a slice marked NOW is written:
+            # already merged, unmatched and unsliced change nothing here.
+            if mark.outcome != "marked":
+                continue
+            queue.save()
+            marked = True
+            _progress_best_effort(
+                ProgressLog.for_task(factory_root, profile["name"], task["id"]),
+                {"run_id": new_run_id(),
+                 "outcome": "slice_merged",
+                 "note": (
+                     f"{links['merged']} is merged: slice {mark.slice_id} is "
+                     f"marked merged; the profile has a deploy target, so "
+                     f"{task['id']} stays in_review for the F-14 deploy gate"
+                 )},
+                task["id"],
+            )
+            continue
         left = [s for s in (task.get("slices") or []) if s.get("status") != "merged"]
         if left:
             if mark.outcome in ("marked", "already_merged"):
@@ -314,11 +353,13 @@ def _close_merged_tasks(
             task["id"],
         )
         closed.append((task["id"], target))
-    if closed:
+    if closed or marked:
         # F-136: re-route ready/blocked against what these moves changed —
         # a continued task lands blocked when a dependency is open, and a
         # closed task's dependents become ready. From the sweep this
         # run's own pre-pick sync has already run, so it is done here.
+        # F-137: a marked slice meets a dependency the same way, though
+        # its own task moved no status.
         queue.sync_readiness()
     return closed
 

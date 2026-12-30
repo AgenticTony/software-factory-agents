@@ -802,8 +802,10 @@ def mark_merged_slice(task: dict) -> SliceMark:
     record a task's PR as merged call it on the task they then save, so
     the slice and ``links.merged`` reach disk in the same write: the
     sweep's open-PR loop (stamping ``links.merged``) and
-    :meth:`TaskQueue.recover_pr_merged`. The no-deploy close pass calls
-    it too, for stamps written before F-136 (idempotent).
+    :meth:`TaskQueue.recover_pr_merged`. The close pass calls it too, on
+    every profile, for stamps written before F-136 (idempotent); where a
+    deploy target keeps the task ``in_review``, that pass saves the mark
+    itself, since no status moves to carry it (F-137).
 
     The PR's slice is the ``slice_id`` of the task's LATEST attempt —
     the run that published the PR, or a fix round on that same PR. It is

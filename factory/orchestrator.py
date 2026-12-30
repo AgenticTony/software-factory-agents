@@ -666,10 +666,10 @@ def run_once(
     unledgered = list(audit.unledgered)
     # Before the pick, and needing no gh round-trip: close merged tasks
     # on a no-deploy profile (links.merged is stamped terminal, so this
-    # also unstucks tasks merged before the fix), then re-route
-    # ready/blocked against the dependencies those closes just met —
-    # sync_readiness is F-03's own reconciliation, wired here so a run
-    # sees the post-merge queue instead of idling on it.
+    # also unstucks tasks merged before the fix), and on every profile
+    # mark a pre-F-136 stamp's slice (F-137), then re-route ready/blocked
+    # against the dependencies just met: sync_readiness is F-03's own
+    # reconciliation, wired so a run sees the post-merge queue, not idles.
     _close_merged_tasks(queue, profile, factory_root, ledger=ledger)
     queue.sync_readiness()
     pick = queue.pick(ledger)
