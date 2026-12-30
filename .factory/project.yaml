@@ -676,6 +676,11 @@ paths:
     # on. Same precedent, protected from the day they exist.
     - "tests/test_f133.py"
     - "tests/_support/f133.py"
+    # F-136: the slice-merge contract tests judge that a merged PR marks
+    # its own slice and never guesses one, that the task moves on to the
+    # next slice, and that a done sliced task still meets its dependents.
+    # Protected at reconcile, when F-136 became done.
+    - "tests/test_f136.py"
     # Per-task: the orchestrator adds each task's acceptance-test files once the
     # contract is approved, so workers cannot weaken the tests that define "done".
 

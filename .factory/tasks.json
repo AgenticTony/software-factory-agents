@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-26T08:13:25Z",
+  "updated_at": "2026-12-29T15:15:37Z",
   "tasks": [
     {
       "id": "F-00",
@@ -9597,7 +9597,7 @@
       "source": "BUILD-ORDER.md#f-136--a-merged-pr-marks-its-slice-merged-and-moves-the-task-on",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-26",
         "F-63",
@@ -9669,7 +9669,10 @@
           "TASK-CONTRACT.md"
         ]
       },
-      "attempts": []
+      "attempts": [],
+      "acceptance_hash": "cdf4816078cab6f2f8b4ea74a6f69cb0dc8c7e17fd951ecc9724367ede0cbb93",
+      "approved_at": "2026-12-29T15:15:37Z",
+      "approved_by": "Anthony"
     }
   ]
 }
