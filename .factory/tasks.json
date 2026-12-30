@@ -9741,6 +9741,82 @@
       "acceptance_hash": "4ce2566b75bb3b4df283b0844ee96276a84c8387d01da0858f527f8cfc5f1d0d",
       "approved_at": "2026-12-30T12:20:19Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-138",
+      "title": "A reviewer's finding survives a reply the parser cannot read",
+      "source": "BUILD-ORDER.md#f-138--a-reviewers-finding-survives-a-reply-the-parser-cannot-read",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-44",
+        "F-85",
+        "F-124"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A fenced verdict that quotes triple backticks is read. A reply whose JSON object sits in a `json`-tagged or untagged fence, and whose string values contain a triple backtick, is read as that object, with the same result as the same object unfenced. This holds at every parser that reads a seat's reply: the reviewer verdict (`_extract_json`), the verifier vote (`parse_verifier_vote`), the arbiter ruling with its differing-ruling check, and the contract review (`parse_contract_review`). Each has its own test, including a test that a single-line object and a multi-line object are both read. The F-44 refusals are unchanged: two objects with differing verdicts, a malformed verdict-shaped object beside one that parses, prose that contradicts the object, and a fence tagged with another language never being a candidate. Their existing tests pass unchanged, and an object cut off before its closing brace is still refused.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f138.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "An unreadable reply and the readable seats' findings are kept. When a seat's reply is still unreadable after its repair turn (F-85), the union stays the invalid fail it is today: its verdict, its `parse_error` naming the seat, and its sole `invalid_verdict_json` finding are unchanged. Beside the union, the round's stored L2 report keeps (a) each unreadable seat's raw reply text, at most 32,000 characters with any cut marked, and (b) the findings of every seat whose verdict parsed, each naming its seat. Both are scrubbed of the run's egress secrets, as the fix list already is. A round in which every seat parsed stores neither.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f138.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "The next round hears both. After a round whose review produced no verdict because a seat's reply was unreadable, the next round's implementer fix list keeps the `[L2 unreviewed]` note and gains, with no other change: (a) the readable seats' findings from that round, as findings, and (b) each unreadable reply, bounded as in AC-2 and headed: `unverified: reviewer N's verdict could not be read; its text below is a lead to check, not a finding`. Each reviewer seat's prompt in that next round carries the same two items beside its carried findings. After a round in which every seat parsed, the prompts are byte-for-byte what they are today.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f138.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "End to end, the wo19f shape. In a scripted two-seat round, seat 1's verdict parses as `pass`, and seat 2's reply is unreadable after its repair turn. Its text holds a probe line `REGRESSION` and a `major` finding naming a file and line. The round fails. Its stored report holds seat 2's raw reply and seat 1's findings. The second round's implementer prompt and both reviewer prompts contain seat 2's text under the unverified heading. Run again with seat 2's verdict in a `json` fence whose finding quotes triple backticks: the reply is read, the round fails on seat 2's `major` finding, and that finding reaches the second round's fix list as a finding, not as unverified text.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f138.py::test_ac_4"
+          }
+        }
+      ],
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/l2.py",
+          "factory/orchestrator.py",
+          "factory/pipeline/reviewrun.py",
+          "factory/pipeline/seatprompts.py",
+          "factory/pipeline/report.py",
+          "tests/test_f138.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      },
+      "attempts": []
     }
   ]
 }
