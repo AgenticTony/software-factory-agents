@@ -9703,7 +9703,7 @@
         },
         {
           "id": "AC-2",
-          "text": "A dependent meets the marked task. In the same run, after the close pass marks the last unmerged slice of a merged task on a profile with a deploy target, the F-93 rule (`unmet_dependencies`) no longer lists that task for its dependents, and the run's readiness sync moves a `blocked` dependent whose dependencies are now all met to `ready`. A task with an unmerged slice left still does not meet its dependents.",
+          "text": "A dependent meets the marked task. Whenever the close pass marks a slice or closes or continues a task, it runs the readiness sync itself before it returns, on every profile and from each of its call sites (before the pick in `run_once`, and from the sweep). So in that same pass the F-93 rule (`unmet_dependencies`) no longer lists a merged task whose slices are all merged for its dependents, and a `blocked` dependent whose dependencies are now all met moves to `ready`. A task with an unmerged slice left still does not meet its dependents.",
           "check": {
             "type": "test",
             "ref": "tests/test_f137.py::test_ac_2"
@@ -9711,7 +9711,7 @@
         },
         {
           "id": "AC-3",
-          "text": "End to end, the JobFinderOS shape. On a fixture project whose profile has a deploy target, take a one-slice `in_review` task whose `links.merged` was stamped before F-136 (slice `todo`, latest attempt naming that slice), plus an approved task that depends on it and sits `blocked`. With no hand edits, one `factory run` marks the slice, leaves the task `in_review`, and makes the dependent `ready`. A second run changes nothing in the queue and writes no new progress entry.",
+          "text": "End to end, the JobFinderOS shape. On a fixture project whose profile has a deploy target and no peak window, take a one-slice `in_review` task whose `links.merged` was stamped before F-136 (slice `todo`, latest attempt naming that slice), plus an approved build task that depends on it and sits `blocked`. With no hand edits, one `factory run` marks the slice, leaves the task `in_review` with its links unchanged, and picks the dependent in that same run (the dependent gets its first attempt). A second `factory run` does not mark the task again: its slice stays `merged`, its status stays `in_review`, and no new progress entry is written for it.",
           "check": {
             "type": "test",
             "ref": "tests/test_f137.py::test_ac_3"
@@ -9727,6 +9727,7 @@
       "scope": {
         "paths": [
           "factory/pipeline/sweep.py",
+          "factory/state.py",
           "factory/orchestrator.py",
           "tests/test_f137.py",
           "tests/test_f136.py",
