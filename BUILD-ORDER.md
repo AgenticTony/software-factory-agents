@@ -1354,6 +1354,8 @@ F-136 left a hole on the project it was opened for. The pre-pick close pass, `_c
 
 The fix: the close pass marks the slice of a merged, approved, sliced `in_review` task on every profile, and saves the queue when it marks one. Closing the task and moving it on to its next slice stay behind the deploy check, so on a profile with a deploy target the task stays `in_review` and its slice continuation stays with F-14. Once every slice is merged, F-93 meets its dependents. A slice's status is outside the contract hash since F-136, so no epoch entry and no second adopt are needed. The ledger rule stays: a task whose approval does not match is not marked until the owner adopts it.
 
+Amended 2026-12-30 (owner), before the build, after the F-80 contract review (three findings, all taken). AC-3 said the dependent ends `ready` and a second run changes nothing, which holds only inside a peak window: with no window, the same run picks the dependent. AC-3 now asserts the pick, and the second run's no-op is stated for the marked task only. AC-2 named no particular readiness sync, and the close pass is also called from the sweep after the run's own sync, so the close pass now runs the sync itself whenever it marks, closes or continues. `factory/state.py` joins the scope, for `mark_merged_slice`'s docstring only: it says the close pass calls it on no-deploy profiles, which this work order makes false.
+
 Acceptance: see `.factory/tasks.json` F-137 (AC-1 the close pass marks on every profile; AC-2 a dependent meets the marked task; AC-3 end to end on a profile with a deploy target).
 
 ### F-13 — Onboard JobFinderOS (pilot)
