@@ -1358,6 +1358,15 @@ Amended 2026-12-30 (owner), before the build, after the F-80 contract review (th
 
 Acceptance: see `.factory/tasks.json` F-137 (AC-1 the close pass marks on every profile; AC-2 a dependent meets the marked task; AC-3 end to end on a profile with a deploy target).
 
+### F-138 — A reviewer's finding survives a reply the parser cannot read
+L2 lost a proven regression on JobFinderOS (wo19f, run 20261229T163611Z-4ab1ab). A reviewer seat ran base against head, its probe printed `REGRESSION`, and it wrote a `major` finding. Its verdict was rejected as `invalid_verdict_json`, so the round failed. The next round was told only that the review produced no verdict. The finding was in neither the round's report nor the progress log. One round later a reviewer rated the same behaviour `minor`, and the PR was published with the regression in it (JobFinderOS #203).
+
+Two causes. First, `_FENCE` in `factory/l2.py` stops at the first triple backtick after a fence opens. A verdict in a `json` fence whose finding quotes triple backticks is cut inside that text, and the cut piece is a malformed verdict-shaped candidate. `_extract_json` then refuses the whole reply. That happens on any diff about markdown, fences or prompts. It was reproduced on `edb9533`: the same verdict is read bare, and read fenced without backticks, but refused fenced with them. Second, when any reply is unreadable, nothing in it reaches the next round, and `merge_reviews` also leaves the other seats' parsed findings out of the fix list. Fixing the parser closes one route. Any other unreadable reply loses its content the same way.
+
+The fix: the parsers read a fenced object whose strings hold triple backticks, with every F-44 refusal kept. The round keeps an unreadable reply and the readable seats' findings beside the invalid union, which stays the fail it is today. The next round's implementer and reviewers are handed both, the unreadable reply marked unverified. Proposal items H and I (owner's private L2 notes, 2026-12-29).
+
+Acceptance: see `.factory/tasks.json` F-138 (AC-1 a fenced verdict that quotes triple backticks is read; AC-2 an unreadable reply and the readable seats' findings are kept; AC-3 the next round hears both; AC-4 end to end, the wo19f shape).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
