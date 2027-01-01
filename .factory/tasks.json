@@ -1,7 +1,7 @@
 {
   "version": 5,
   "project": "software-factory",
-  "updated_at": "2026-12-30T12:20:19Z",
+  "updated_at": "2026-12-31T15:00:18Z",
   "tasks": [
     {
       "id": "F-00",
@@ -9748,7 +9748,7 @@
       "source": "BUILD-ORDER.md#f-138--a-reviewers-finding-survives-a-reply-the-parser-cannot-read",
       "kind": "build",
       "priority": "P1",
-      "status": "draft",
+      "status": "done",
       "depends_on": [
         "F-44",
         "F-85",
@@ -9817,7 +9817,10 @@
           "VALIDATOR-SPEC.md"
         ]
       },
-      "attempts": []
+      "attempts": [],
+      "acceptance_hash": "1f2cdf64790764087d56861e40095bf2f8904894cb73ee821101e6855f5c625f",
+      "approved_at": "2026-12-31T15:00:18Z",
+      "approved_by": "Anthony"
     }
   ]
 }
