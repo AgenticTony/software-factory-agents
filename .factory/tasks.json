@@ -9951,6 +9951,149 @@
         ]
       },
       "attempts": []
+    },
+    {
+      "id": "F-141",
+      "title": "A repaired finding is proven by a test that was red before the fix",
+      "source": "BUILD-ORDER.md#f-141--a-repaired-finding-is-proven-by-a-test-that-was-red-before-the-fix",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-08",
+        "F-23",
+        "F-124",
+        "F-138"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A fix round asks for a proof. In a fix round whose list holds L2 findings that failed the round before it (severity `blocking` or `major`, not a sibling, not dropped by scope or by the arbiter), the implementer's prompt marks each such finding `must prove` and asks for a test that fails on the code the round was given and passes after the fix, and for one line per finding at the end of its final message, word for word in one of two forms: `proof <finding id>: <path>::<test name>`, or `proof <finding id>: none, <reason>`. The instruction rides in the round's own prompt (`factory/pipeline/seatprompts.py`); no seat prompt file under `factory/data/prompts/` changes. CI-fix rounds and lint-repair rounds are outside this task.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f141.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The proof is run, red then green. For each `proof <id>: <test>` line, the round checks out the head the failing review judged, applies only this round's test-file changes, and runs the named test through the profile's `commands.test_ref`: it must fail there. It then runs it at the round's new head: it must pass. This is L1's red-first rule (VALIDATOR-SPEC L1) with the judged head in place of the merge-base, including its `contract_not_collected` and `contract_ambiguous` refusals. A test that passes at the judged head, fails at the new head, is not collected, or names nothing, and a `must prove` finding with no proof line at all, each fail the round with a finding `fix_not_proven` naming the finding id, the test and the outcome. A proven fix is recorded in the stored report with its test and both outcomes, and listed in the PR body.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f141.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "An unproven fix is checked by reading, visibly. For each `proof <id>: none, <reason>` line, the next review's seats are shown the finding, the implementer's reason and the words `this fix has no test; open its file before you judge it, and list it in reviewed_files`. A seat's `pass` counts only when its `reviewed_files` names that finding's file; a seat that passes without it is read as a `fail` with a finding `unproven_fix_not_read` naming the finding id, and the round cannot pass on it. An unproven fix whose finding names no file is shown the same way and judged as today. A review with no unproven fix is judged exactly as today.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f141.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "End to end, an ineffective fix. In a scripted run, round 2's review fails on a `major` finding. Round 3's implementer changes the code and names a test that passes both at round 2's judged head and at round 3's head, as a re-check does that never sees the new value: round 3 fails with `fix_not_proven`, and no PR opens. Run again with a test that fails at round 2's head and passes at round 3's: the proof is recorded, the round is judged by its review as today, and when it passes, the PR body lists the proof.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f141.py::test_ac_4"
+          }
+        }
+      ],
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/l1.py",
+          "factory/l2.py",
+          "factory/orchestrator.py",
+          "factory/pipeline/gaterun.py",
+          "factory/pipeline/reviewrun.py",
+          "factory/pipeline/seatprompts.py",
+          "factory/prbody.py",
+          "tests/test_f141.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      },
+      "attempts": []
+    },
+    {
+      "id": "F-142",
+      "title": "A finding's severity follows its harm, not who can trigger it",
+      "source": "BUILD-ORDER.md#f-142--a-findings-severity-follows-its-harm-not-who-can-trigger-it",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-103",
+        "F-132"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "The rubric names who-can-trigger as no reason to rate down. The shared severity rubric (`SEVERITY_RUBRIC` in `factory/prompts.py`, F-103), which every reviewer seat and the verifier read, gains: (a) personal data kept, exposed or changed against an obligation the code or the contract states (erasure, retention, consent), and a way past an access, quota or rate limit, in the A bucket's list of broken boundaries; and (b) one sentence, word for word: `Who can trigger a cost never lowers its rating: a cost reachable only by some callers, or only by the affected person's own request, is still reachable, and is major.` The rest of the table and its four severities are unchanged. The test asserts the new rubric is in the assembled prompt of every reviewer seat, the final review's included, and of the verifier, byte for byte, and that the implementer's prompt still does not carry it.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f142.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "The re-rate reads the same rubric. The verifier's two-vote re-rate (F-103) still works as today, and the rubric's new sentence is in the text the re-rate reason is judged against. The literal pin of the rubric in `tests/test_f103.py` moves to the new text in the same change, and F-103's other tests pass unchanged.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f142.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "The edit is measured before it merges. The rubric is part of the seat text `factory.prompts.seat_prompt_hashes` certifies, so every seat prompt it changes carries its F-132 record in `.factory/prompt-evals.json`: its baseline at the hash it shipped with, then its compare at the new hash, both from the owner's runs on the project's stack, with the stale pins removed in the same change. The owner checks that the compare shows no loss on the eval's seeded cases and names the records in the PR. Without them the change does not merge.",
+          "check": {
+            "type": "manual",
+            "ref": "the owner reads the F-132 records for every seat prompt the rubric change moves, in .factory/prompt-evals.json"
+          }
+        }
+      ],
+      "budget": {
+        "size": "S",
+        "max_attempts": 3,
+        "max_turns": 80,
+        "wall_clock_min": 60
+      },
+      "scope": {
+        "paths": [
+          "factory/prompts.py",
+          "tests/test_f142.py",
+          "tests/test_f103.py",
+          ".factory/prompt-evals.json",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md"
+        ]
+      },
+      "attempts": []
     }
   ]
 }

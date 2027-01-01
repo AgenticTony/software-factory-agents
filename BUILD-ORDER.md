@@ -1383,6 +1383,18 @@ The fix: every object in a reply that carries a verdict counts, wherever it sits
 
 Acceptance: see `.factory/tasks.json` F-140 (AC-1 every verdict in a reply counts; AC-2 honest replies read the same; AC-3 a refused reply is still heard).
 
+### F-141 — A repaired finding is proven by a test that was red before the fix
+Found by the Factory2 operator on a real JobFinderOS build (three attempts, published with every check green). Round 2's review found a race and failed the round. Round 3's fix re-checked a value that, as written, cannot see the change it guards against, so the fault still reproduces with two real requests. The comment and the commit message said it was closed, and both the delta review (one turn, no file opened) and the cold final review passed it. Nothing asked the repair for a test that was red before it and green after it.
+
+The fix: a fix round marks each finding that failed the round before it `must prove`. The implementer names a test per finding, or says why none can exist. The round runs each named test red-first against the head the review judged, with L1's rules, and fails on a proof that is not red then green. A fix with no test is shown to the next review, and a seat passes it only after opening its file. No seat prompt file changes. Operator gap 14 (owner's private notes, 2027-01-01).
+
+Acceptance: see `.factory/tasks.json` F-141 (AC-1 a fix round asks for a proof; AC-2 the proof is run, red then green; AC-3 an unproven fix is checked by reading, visibly; AC-4 end to end, an ineffective fix).
+
+### F-142 — A finding's severity follows its harm, not who can trigger it
+On the same build, round 2's finding said personal data survives a completed GDPR erasure. It was rated `minor` because only the person's own racing request triggers it, so it could not fail the round. The shared severity rubric (F-103) already calls a reachable A cost `major`, but its list of broken boundaries does not name personal data, and nothing in it says that who can trigger a cost never lowers it. The fix adds both to the rubric, which every reviewer seat and the verifier read. The rubric is part of the certified seat text (F-132), so the change needs a baseline at the shipped hash and a compare at the new one, from the owner's runs, before it merges. Operator gap 15 (owner's private notes, 2027-01-01).
+
+Acceptance: see `.factory/tasks.json` F-142 (AC-1 the rubric names who-can-trigger as no reason to rate down; AC-2 the re-rate reads the same rubric; AC-3 the edit is measured before it merges).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
