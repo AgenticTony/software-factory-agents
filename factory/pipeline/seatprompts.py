@@ -269,15 +269,100 @@ def _lint_repair_prompt(task: dict, attempt: int, commands: "list[str]",
     return "\n".join(parts)
 
 
+# F-138: the one heading an unreadable seat's kept reply rides under, in
+# every prompt that forwards it — word for word, a contract pin.
+UNVERIFIED_HEADING = ("unverified: reviewer {seat}'s verdict could not be read; "
+                      "its text below is a lead to check, not a finding")
+
+
+def unreviewed_fix_lines(keep: "dict | None", first: int = 1) -> list[str]:
+    """What a fix list gains after a round whose review produced no verdict
+    because a seat's reply was unreadable (F-138 AC-3).
+
+    Two items, in this order and nothing else: (a) the readable seats'
+    findings from that round, as findings — per seat and unmerged, as the
+    stored L2 report keeps them; and (b) each unreadable reply exactly as
+    the report keeps it (scrubbed and bounded once there, never again
+    here), under :data:`UNVERIFIED_HEADING`. The reply and its heading are
+    ONE line of the list: a list that counts lines (the kept-work store)
+    must not cut a long reply.
+
+    Args:
+        keep: The stored L2 report's ``unreviewed`` block — ``None`` or
+            empty when there is nothing to carry, and the list is ``[]``.
+        first: The number the first gained line takes (the fix list's
+            lines before these, plus one).
+
+    Returns:
+        The gained lines, numbered from ``first``.
+    """
+    keep = keep or {}
+    lines: list[str] = []
+    number = first
+    for finding in keep.get("findings") or []:
+        where = (f" ({finding['file']}:{finding.get('line') or ''})"
+                 if finding.get("file") else "")
+        lines.append(f"{number}. [L2 reviewer {finding['seat']} {finding['id']}] "
+                     f"{finding['text']}{where}")
+        number += 1
+    for reply in keep.get("replies") or []:
+        lines.append(f"{number}. {UNVERIFIED_HEADING.format(seat=reply['seat'])}\n"
+                     f"{reply['text']}")
+        number += 1
+    return lines
+
+
+def _unreviewed_parts(keep: "dict | None") -> list[str]:
+    """:func:`review_prompt`'s section for the same two items (F-138 AC-3):
+    what the round before produced when its review could not be read. An
+    empty list when there is no keep, so a reviewed round's prompt is
+    exactly what it was."""
+    if not keep:
+        return []
+    findings = [
+        f"- reviewer {f['seat']} [{f.get('severity')}] "
+        f"{f.get('file') or '(no file)'}:{f.get('line') or ''}: {f['text']}"
+        for f in keep.get("findings") or []
+    ]
+    parts = [
+        "",
+        "## The review before this one produced no verdict",
+        "",
+        "In the round before this one a reviewer seat's reply could not be read, "
+        "so that round's review produced no verdict and nothing any seat reported "
+        "in it was voted on. Each item below was handed to the implementer.",
+    ]
+    if findings:
+        parts += [
+            "",
+            "Findings the seats whose verdicts did parse reported in that round. "
+            "Check them like the findings from earlier rounds: do not re-raise them "
+            "as new findings; if they still stand, raise them again and say what "
+            "changed.",
+            "",
+            *findings,
+        ]
+    for reply in keep.get("replies") or []:
+        parts += ["", UNVERIFIED_HEADING.format(seat=reply["seat"]), reply["text"]]
+    return parts
+
+
 def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None = None,
                    carried: list[dict] | None = None,
                    files: "ReviewFiles | None" = None,
-                   checklist: Sequence[dict] | None = None) -> str:
+                   checklist: Sequence[dict] | None = None,
+                   unreviewed: "dict | None" = None) -> str:
     """The reviewer seat's user prompt. F-124: ``files`` — the review's
     :class:`~factory.l2.ReviewFiles` — adds the changed-file list and,
     when the diff (or a fix round's delta) was cut, the files the cut
     hid with the command that reads each one. ``None`` is the pre-F-124
-    prompt; every review site passes its files."""
+    prompt; every review site passes its files.
+
+    F-138: ``unreviewed`` — the keep of a round whose review produced no
+    verdict because a seat's reply was unreadable — adds one section beside
+    the carried findings: the readable seats' findings from that round and
+    each unreadable reply under the unverified heading. ``None`` (every
+    other round) adds nothing: the prompt is what it was, byte for byte."""
     contract = {
         "id": task["id"],
         "title": task.get("title"),
@@ -312,6 +397,7 @@ def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None =
     parts += _unshown_section(files)
     parts += _checklist_section(checklist)
     if delta is None and not carried:
+        parts += _unreviewed_parts(unreviewed)  # F-138
         parts += ["", "## Diff (base...head)", "", "```diff", diff, "```", ""]
         return "\n".join(parts)
     # A fix round (F-23): findings from earlier rounds are listed so the
@@ -339,6 +425,7 @@ def review_prompt(task: dict, diff: str, l0: dict, l1: dict, delta: str | None =
         "",
         *carried_lines,
     ]
+    parts += _unreviewed_parts(unreviewed)  # F-138: beside the carried findings
     if delta is None:
         parts += ["", "## Diff (base...head)", "", "```diff", diff, "```", ""]
         return "\n".join(parts)

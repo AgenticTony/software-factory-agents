@@ -183,6 +183,7 @@ from factory.pipeline.runsupport import (
 from factory.pipeline.seatprompts import (
     _arbiter_prompt,
     _implementer_prompt,
+    unreviewed_fix_lines,
 )
 from factory.pipeline.sweep import _close_merged_tasks, _sweep_stale_prs
 from factory.prbody import PRBodyError
@@ -455,6 +456,13 @@ def _fix_findings(reports: dict, extra: list[str], l2, reviewed: bool,
     review session ran but produced no verdict also prepends an explicit
     note: the implementer must hear that the change went unreviewed, not
     silently replay the older findings as if they had been accepted.
+
+    F-138: when the round's review produced no verdict because a seat's
+    reply stayed unreadable, the list also gains — after everything else,
+    with no other change — what the stored L2 report kept beside its
+    invalid union: the readable seats' findings from that round, as
+    findings, and each unreadable reply under the unverified heading
+    (:func:`factory.pipeline.seatprompts.unreviewed_fix_lines`).
     """
     if reviewed:
         return _numbered_findings(reports, extra, include_dropped=False,
@@ -466,8 +474,21 @@ def _fix_findings(reports: dict, extra: list[str], l2, reviewed: bool,
             *extra,
         ]
     fix_reports = {**reports, "L2": last_valid_l2}
-    return _numbered_findings(fix_reports, extra, include_dropped=False,
-                              secrets=secrets, builtin_runs=BUILTIN_LAYER_RUNS)
+    lines = _numbered_findings(fix_reports, extra, include_dropped=False,
+                               secrets=secrets, builtin_runs=BUILTIN_LAYER_RUNS)
+    return lines + unreviewed_fix_lines(
+        (reports.get("L2") or {}).get("unreviewed"), first=len(lines) + 1)
+
+
+def _carry_unreviewed(st: _RunState) -> None:
+    """F-138: set what the next round's reviewer prompts carry — the keep
+    of THIS round's stored L2, which exists only where a seat's reply
+    stayed unreadable. ``None`` after a round whose seats all parsed and
+    after a round that ran no review, so the prompts never carry an older
+    round's items than the implementer's fix list does. Called where the
+    round's report is stored, a phase every round reaches that ends in
+    a next round — one whose L0 or L1 failed included."""
+    st.unreviewed = (st.reports.get("L2") or {}).get("unreviewed")
 
 
 # The stop's note comes from the classifier's reason, never re-derived
@@ -1107,6 +1128,11 @@ class _RunState:
     last_valid_l2: "dict | None" = None
     sibling_pool: dict = field(default_factory=dict)
     prev_findings: "list[str] | None" = None
+    # F-138: the keep of the round whose fix list is ``prev_findings`` —
+    # the readable seats' findings and the unreadable seat's reply that a
+    # review stored beside its invalid union. The next round's reviewer
+    # prompts carry it; None after any other round (:func:`_carry_unreviewed`).
+    unreviewed: "dict | None" = None
     final_repeats_left: int = 0
     final_pending: bool = False
     scope_repeats: dict = field(default_factory=dict)
@@ -2206,6 +2232,7 @@ def _phase_verdict(ctx: _Ctx, st: _RunState) -> None:
                      stopped=round_stopped)
     st.findings = _numbered_findings(st.reports, st.extra_findings, builtin_runs=BUILTIN_LAYER_RUNS,
                                      secrets=(*st.egress_secrets,))
+    _carry_unreviewed(st)  # F-138: a reviewed round's own keep, or none
     # F-54: the verdict reads the registered sequence's reports — every
     # layer, in registration order. A registered layer's ``fail`` fails
     # the round; a registered layer that wrote no report blocks a pass

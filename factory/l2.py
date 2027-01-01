@@ -193,7 +193,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Collection, Mapping, NamedTuple, Sequence, cast
 
-from factory.egress import strip_control_sequences
+from factory.egress import scrub_session_text, scrub_session_value, strip_control_sequences
 
 # The two underscored names are the diff's own path decoding, reused
 # rather than re-spelled: git's C-style quoting of exotic paths and the
@@ -240,7 +240,295 @@ def _fails_round(finding) -> bool:
 # F-44 round 3: a fence tagged with any OTHER language (```python …) is
 # NOT a candidate — the tag used to land inside group 1 and the
 # malformed-verdict rule voided honest reviews that quote code.
-_FENCE = re.compile(r"```(?:json)?(?![\w-])[^\S\n]*(.*?)[^\S\n]*```", re.DOTALL)
+# F-138: the fence's OPENER alone. The body used to be read with a lazy
+# `.*?` up to the next triple backtick, which a finding quoting one cut
+# inside its own text: the cut piece was a malformed verdict-shaped
+# candidate and the whole reply was refused (JobFinderOS wo19f — a proved
+# regression was lost). :func:`_fences` reads the body instead.
+_FENCE_OPEN = re.compile(r"```(?:json)?(?![\w-])[^\S\n]*")
+# The whitespace a fence body sheds before its closing fence.
+_TRAILING_HSPACE = re.compile(r"[^\S\n]+\Z")
+# F-138: what one reply tells the fence reader, each line read once. A run
+# of backticks counts at every position where three of them start, as the
+# character reader of the first cut saw it.
+_RUNS = re.compile(r"`{3,}")
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
+_OPEN_STRING = re.compile(r'(?:[^"\\]|\\.)*"', re.DOTALL)
+_JSON_SPACE = re.compile(r"[ \t\r\n]*")
+_JSON_TAIL = re.compile(r"[ \t\r\n]*\Z")
+# The characters one reply's object check may decode in all: three review
+# diffs' worth. Past it every later fence closes at its first backtick,
+# where the lazy regex closed it.
+_DECODE_CAP = 1_200_000
+
+
+def _is_json_object(text: str) -> bool:
+    """Whether ``text`` is one JSON object (F-138). A body that nests
+    deeper than the decoder goes is not one either."""
+    try:
+        return isinstance(json.loads(text), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
+def _string_state(text: str, start: int, end: int, in_string: bool) -> bool:
+    """The string state at ``end`` once ``text[start:end]`` has been read
+    from ``in_string``, by the fence reader's rule: inside a string a
+    backslash escapes the next character, outside one it is plain text."""
+    if start >= end:
+        return in_string
+    if text.find("\\", start, end) < 0:
+        if text.count('"', start, end) & 1:
+            return not in_string
+        return in_string
+    if in_string:
+        closed = _OPEN_STRING.match(text, start, end)
+        if closed is None:
+            return True
+        start = closed.end()
+    while (quote := text.find('"', start, end)) >= 0:
+        whole = _STRING.match(text, quote, end)
+        if whole is None:
+            return True
+        start = whole.end()
+    return False
+
+
+class _Plan:
+    """What a reply tells the fence reader, each line read once (F-138).
+
+    The string state resets at every newline. So what follows a backtick
+    run on its own line does not depend on where the reading of that line
+    began, and what follows on later lines does not depend on the run at
+    all: each run's closer and first quoted backtick are written down as
+    its line is read, and looked up, never rescanned. The first cut of the
+    fix rescanned the rest of the reply at every fallback — quadratic on a
+    reply that reads a backtick as quoted text on every line.
+    """
+
+    __slots__ = ("index", "line", "closer", "quoted", "clean", "balanced",
+                 "line_closer", "next_closer", "first_quoted", "dirty_before")
+
+    def __init__(self, text: str) -> None:
+        self.index: "dict[int, int]" = {}        # a run's position -> its number
+        self.line: "list[int]" = []              # a run's line
+        # After a run, on its own line: the first run outside a string, and
+        # the first run read as quoted text before it.
+        self.closer: "list[int | None]" = []
+        self.quoted: "list[int | None]" = []
+        self.clean: "list[bool]" = []            # a line whose quotes balance
+        # Read on from a run outside a string, its own line ends outside one
+        # too and no run on it closes. The line's quotes balancing as a whole
+        # stands for this only where the line reaches the run outside a
+        # string: read from inside one, a backslash escapes and the quotes
+        # count otherwise. So it is read from the run itself.
+        self.balanced: "list[bool]" = []
+        # A line read from its start: its first run outside a string.
+        self.line_closer: "list[int | None]" = []
+        # The first line, this one or after, that holds such a run, and the
+        # first quoted run met on the way to it.
+        self.next_closer: "list[int | None]" = []
+        self.first_quoted: "list[int | None]" = []
+        line_quoted: "list[int | None]" = []     # a line's own first quoted run
+        offset = 0
+        for number, raw in enumerate(text.split("\n")):
+            self._read_line(text, number, offset, offset + len(raw), line_quoted)
+            offset += len(raw) + 1
+        lines = len(self.clean)
+        # How many lines up to each point do not balance.
+        self.dirty_before = [0] * (lines + 1)
+        for number in range(lines):
+            self.dirty_before[number + 1] = self.dirty_before[number] + (not self.clean[number])
+        self.next_closer = [None] * (lines + 1)
+        self.first_quoted = [None] * (lines + 1)
+        for number in range(lines - 1, -1, -1):
+            holds = self.line_closer[number] is not None
+            self.next_closer[number] = number if holds else self.next_closer[number + 1]
+            quoted = line_quoted[number]
+            if quoted is None and not holds:
+                quoted = self.first_quoted[number + 1]
+            self.first_quoted[number] = quoted
+
+    def _read_line(self, text: str, number: int, start: int, end: int,
+                   line_quoted: "list[int | None]") -> None:
+        runs = [position for match in _RUNS.finditer(text, start, end)
+                for position in range(match.start(), match.end() - 2)]
+        first, count = len(self.line), len(runs)
+        for i, run in enumerate(runs):
+            self.index[run] = first + i
+        self.line.extend([number] * count)
+
+        def escaped(i: int) -> bool:
+            """A run that an odd number of backslashes precedes: read inside
+            a string, the reader is escaping it and does not see it."""
+            back = runs[i] - 1
+            while back >= start and text[back] == "\\":
+                back -= 1
+            return (runs[i] - 1 - back) & 1 == 1
+
+        # The line read from its start: whether its first run is reached
+        # outside a string, and whether the line's quotes balance.
+        state, previous = False, start
+        first_outside = True
+        for i, run in enumerate(runs):
+            state = _string_state(text, previous, run, state)
+            if i == 0:
+                first_outside = not state
+            previous = run + 3
+        self.clean.append(not _string_state(text, previous, end, state))
+        if not count:
+            self.line_closer.append(None)
+            line_quoted.append(None)
+            return
+        # A run reached inside a string is never a closer: it is quoted
+        # text, or escaped and unseen. What follows depends only on the
+        # rest of the line — the next run outside a string closes, and the
+        # quoted runs before it are the first to fall back to.
+        closer_in: "list[int | None]" = [None] * count
+        quoted_in: "list[int | None]" = [None] * count
+        inside = [_string_state(text, run + 3, runs[i + 1] if i + 1 < count else end, True)
+                  for i, run in enumerate(runs)]
+        quoted_in[count - 1] = None if escaped(count - 1) else runs[count - 1]
+        for i in range(count - 2, -1, -1):
+            closer_in[i] = closer_in[i + 1] if inside[i] else runs[i + 1]
+            quoted_in[i] = runs[i] if not escaped(i) else (
+                quoted_in[i + 1] if inside[i] else None)
+        # Read on inside a string from the line's last run, the line ends there.
+        tail_inside = inside[count - 1]
+        for i in range(count):
+            # A reading that starts after a run meets no position inside
+            # the run itself: the next three backticks begin its closer.
+            after = i + 1
+            while after < count and runs[after] < runs[i] + 3:
+                after += 1
+            outside = _string_state(
+                text, runs[i] + 3, runs[after] if after < count else end, False)
+            if after == count or not outside:
+                self.closer.append(runs[after] if after < count else None)
+                self.quoted.append(None)
+                # read on to the line's end, or stopped by a closer on it
+                self.balanced.append(after == count and not outside)
+            else:
+                self.closer.append(closer_in[after])
+                self.quoted.append(quoted_in[after])
+                # read on inside a string to a later run: the line ends as
+                # that reading does, unless a run on it closes first
+                self.balanced.append(closer_in[after] is None and not tail_inside)
+        if first_outside:
+            self.line_closer.append(runs[0])
+            line_quoted.append(None)
+        else:
+            self.line_closer.append(closer_in[0])
+            line_quoted.append(quoted_in[0])
+
+
+def _object_body(text: str, start: int, end: int, plan: _Plan, run: int,
+                 closer_line: "int | None", budget: "list[int]") -> bool:
+    """Whether ``text[start:end]`` is one JSON object — the reading a fence
+    keeps (F-138). Cheap facts are checked first, each from the plan, and
+    the decoder runs only on what passes them and fits ``budget``, the
+    characters left to this reply's object check. Each fence is read once,
+    so no body comes to the decoder twice.
+
+    A JSON object begins with ``{`` and ends with ``}``, and none of its
+    strings spans a line. So where the closer is on a later line, or
+    nowhere, the opener's own line must end outside a string read on from
+    the opener, and every whole line between must balance. The plan holds
+    each: the first per run, read on from the run itself — the line's
+    quotes balancing as a whole does not stand for it.
+    """
+    space = _JSON_SPACE.match(text, start, end)
+    if space is None:
+        return False
+    first = space.end()
+    if first >= end or text[first] != "{":
+        return False
+    last = end
+    while last > first:
+        shed = _JSON_TAIL.search(text, max(first, last - 256), last)
+        if shed is None or shed.start() == last:
+            break
+        last = shed.start()
+    if last <= first or text[last - 1] != "}":
+        return False
+    line = plan.line[run]
+    if closer_line != line:
+        # with no closer anywhere, every line of the reply must balance
+        stop = len(plan.clean) if closer_line is None else closer_line
+        if not plan.balanced[run]:
+            return False
+        if plan.dirty_before[stop] - plan.dirty_before[line + 1]:
+            return False
+    if end - start > budget[0]:
+        return False
+    budget[0] -= end - start
+    return _is_json_object(text[start:end])
+
+
+def _fences(text: str) -> "list[tuple[int, int, str]]":
+    """The fenced bodies of a reply: ``(start, end, body)`` for each fence,
+    in order — candidates for the verdict, arbiter and vote parsers.
+
+    F-138. A fence closes at the first triple backtick after its opener
+    that does not sit inside a JSON string. A string is judged on the
+    backtick's own line, whatever kind of line it is — JSON or prose: a
+    JSON string never spans lines, so the line's unescaped double quotes
+    before the backtick decide, and an odd number means the backtick is
+    quoted text (a finding that quotes a fence), not the closing fence. A
+    closing fence on a line of its own is therefore always taken.
+
+    That longer reading is kept only when its body is one JSON object. A
+    stray quote on a prose line can hide a backtick that was the closing
+    fence; where the body that leaves is not a JSON object, the fence
+    closes at the first triple backtick, where the lazy regex closed it,
+    and the reply reads on from there as it did. So the candidates differ
+    from the lazy regex's only through a fence whose body holds backticks
+    inside a JSON string and parses as one object. The same fall-back
+    follows once the object check has decoded more than the reply may
+    spend. The reply is read once, line by line, and each run's closer
+    looked up: a reply that reads a backtick as quoted text on every line
+    costs no more than any other.
+
+    Otherwise this is the reader the parsers had: fences are read in
+    sequence, the next opener searched for after the last fence's closer;
+    an opener with no triple backtick after it is no fence (a reply's last
+    closing fence opens nothing); and the body sheds the whitespace before
+    its closer.
+    """
+    plan = _Plan(text)
+    budget = [_DECODE_CAP]
+    fences: "list[tuple[int, int, str]]" = []
+    cursor = 0
+    while (opener := _FENCE_OPEN.search(text, cursor)) is not None:
+        run = plan.index[opener.start()]
+        start = opener.end()
+        line = plan.line[run]
+        closer, quoted = plan.closer[run], plan.quoted[run]
+        closer_line = line if closer is not None else None
+        if closer is None:
+            after = line + 1
+            found = plan.next_closer[after]
+            if found is not None:
+                closer_line = found
+                closer = plan.line_closer[found]
+            if quoted is None:
+                quoted = plan.first_quoted[after]
+        end = closer
+        if quoted is not None and not _object_body(
+                text, start, len(text) if end is None else end,
+                plan, run, closer_line, budget):
+            # The reading past quoted text is not a JSON object — a stray
+            # quote hid the closing fence. Close where the lazy regex closed.
+            end = quoted
+        elif quoted is not None and end is None:
+            end = len(text)  # an object read past quoted text, never closed
+        if end is None:
+            cursor = opener.end()
+        else:
+            body = _TRAILING_HSPACE.sub("", text[start:end])
+            fences.append((start, start + len(body), body))
+            cursor = min(end + 3, len(text))
+    return fences
 
 # F-44 rounds 2-3 (the AC-2 fail-open): the verdicts a fragment of PROSE
 # states outside the verdict object. Markdown emphasis, heading marks,
@@ -878,8 +1166,8 @@ def _extract_json(output: Any) -> Any:
     """
     text = output.strip()
     positioned: list[tuple[int, int, str]] = []
-    for match in _FENCE.finditer(text):
-        positioned.append((match.start(1), match.end(1), match.group(1)))
+    for start, end, body in _fences(text):
+        positioned.append((start, end, body))
     cursor = 0  # spans come out left-to-right; duplicate texts find their
     for span in _balanced_objects(text):  # own occurrence, not the first's
         start = text.find(span, cursor)
@@ -1846,6 +2134,99 @@ def merge_reviews(reports: Sequence[L2Report]) -> L2Report:
     )
 
 
+# F-138: how much of a reply the parser could not read is kept. A reply is
+# kept whole up to UNREADABLE_WHOLE characters; a longer one keeps its
+# first and its last UNREADABLE_HALF.
+UNREADABLE_WHOLE = 32_000
+UNREADABLE_HALF = 16_000
+
+
+def bound_reply(text: str) -> str:
+    """Bound a scrubbed reply ONCE (F-138 AC-2).
+
+    At most :data:`UNREADABLE_WHOLE` characters: kept whole. Longer: its
+    first and its last :data:`UNREADABLE_HALF` characters, with the line
+    ``[... N characters cut ...]`` between them, N the number of characters
+    removed. The scrub comes first, at the caller: the length judged is
+    the scrubbed text's, and a secret is never cut in two.
+
+    Args:
+        text: The reply, already scrubbed of the run's egress secrets.
+
+    Returns:
+        The one bounded text the report stores and the next round forwards.
+    """
+    if len(text) <= UNREADABLE_WHOLE:
+        return text
+    return (text[:UNREADABLE_HALF]
+            + f"\n[... {len(text) - 2 * UNREADABLE_HALF} characters cut ...]\n"
+            + text[-UNREADABLE_HALF:])
+
+
+def unreadable_keep(reports: Sequence[L2Report], sessions: Sequence[Any],
+                    secrets: "Sequence[str]" = ()) -> "dict | None":
+    """What a review where a seat's reply stayed unreadable keeps beside its
+    invalid union (F-138 AC-2) — the ONE function every review path calls.
+
+    The union itself is not touched: it stays the invalid fail it always
+    was. Beside it the review keeps (a) each unreadable seat's ORIGINAL
+    reply — the one the union's ``parse_error`` names, not its repair
+    turn's or its re-run's — scrubbed of the run's egress secrets and
+    bounded once (:func:`bound_reply`); and (b) the findings of every seat
+    whose verdict parsed, per seat and unmerged, each with its own severity
+    and naming its seat, scrubbed as the fix list is. A seat that produced
+    no text keeps no reply. What is kept is a LEAD for the next round,
+    never a finding: nothing here reaches the union's verdict, its
+    findings, the verifier or the PR body.
+
+    Args:
+        reports: The seats' verdicts, one per seat, in fan-out order — the
+            list :func:`parse_reviews_with_retry` returned.
+        sessions: The seats' ORIGINAL session records, in the same order.
+            A list shorter than ``reports`` (a quota stop) is read as far
+            as it goes.
+        secrets: The run's egress secrets.
+
+    Returns:
+        ``{"findings": [...], "replies": [...]}`` — each entry a dict with
+        its ``seat``; or ``None`` when there is nothing to keep: every
+        review in which all seats parsed, and one whose unreadable seats
+        left no text and no other seat a finding.
+    """
+    if all(report.parse_error is None for report in reports):
+        return None
+    findings: list[dict] = []
+    replies: list[dict] = []
+    for seat_no, report in enumerate(reports, start=1):
+        if report.parse_error is None:
+            findings.extend(scrub_session_value(
+                {"seat": seat_no, "id": finding.id, "axis": finding.axis,
+                 "severity": finding.severity, "file": finding.file,
+                 "line": finding.line, "text": finding.text},
+                secrets)
+                for finding in report.findings if isinstance(finding, L2Finding))
+            continue
+        session = sessions[seat_no - 1] if seat_no <= len(sessions) else None
+        reply = getattr(session, "result", None)
+        if isinstance(reply, str) and reply.strip():
+            replies.append({"seat": seat_no, "text": bound_reply(
+                scrub_session_text(reply, secrets))})
+    if not findings and not replies:
+        return None
+    return {"findings": findings, "replies": replies}
+
+
+def stored_l2(report: L2Report, keep: "dict | None" = None) -> dict:
+    """The stored form of a settled L2 report: :meth:`L2Report.to_dict`,
+    and beside it — F-138 — the keep of a review where a seat's reply
+    stayed unreadable, under the key ``unreviewed``. A review in which
+    every seat parsed stores no such key."""
+    stored = report.to_dict()
+    if keep:
+        stored["unreviewed"] = keep
+    return stored
+
+
 def mark_siblings(report: L2Report,
                   outside_diff: "Callable[[str | None], bool]") -> L2Report:
     """Mark the sibling sites — findings that cannot block (F-94 AC-3).
@@ -2273,7 +2654,7 @@ def parse_arbiter_rulings(output: Any, finding_ids: Sequence[str]) -> ArbiterOut
     # every balanced/fenced object in the output that carries a rulings
     # list must agree with the chosen one, canonically.
     others: list = []
-    for span in [*_FENCE.findall(output), *_balanced_objects(output)]:
+    for span in [*[body for _s, _e, body in _fences(output)], *_balanced_objects(output)]:
         try:
             candidate = json.loads(span, object_pairs_hook=_no_duplicate_keys)
         except (json.JSONDecodeError, _DuplicateKey, ValueError):
@@ -2339,6 +2720,11 @@ CONTRACT_REVIEW_MAX_TEXT = 2000
 _CONTRACT_FINDING_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 # ONE enclosing fence around the whole output is the only wrapping
 # accepted (models fence JSON by habit); anything outside it is prose.
+# F-138: unchanged on purpose. The body is GREEDY under a fullmatch, so it
+# runs to the last newline-and-fence — the real closer for any JSON object
+# (a string never spans lines), triple backticks inside a string included.
+# The lazy cut that lost wo19f's finding was in the reader the other
+# parsers use (:func:`_fences`); a fence on one line stays refused here.
 _WHOLE_FENCE = re.compile(r"```(?:json)?[^\S\n]*\n(.*)\n[^\S\n]*```", re.DOTALL)
 
 
