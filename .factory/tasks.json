@@ -9821,6 +9821,136 @@
       "acceptance_hash": "1f2cdf64790764087d56861e40095bf2f8904894cb73ee821101e6855f5c625f",
       "approved_at": "2026-12-31T15:00:18Z",
       "approved_by": "Anthony"
+    },
+    {
+      "id": "F-139",
+      "title": "A review that produced no verdict never settles as a pass",
+      "source": "BUILD-ORDER.md#f-139--a-review-that-produced-no-verdict-never-settles-as-a-pass",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-41",
+        "F-72",
+        "F-138"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "The arbiter starts only with findings to rule on. Where the arbiter would start today (F-72: a round the F-23 no-progress stop catches, or an exhausted F-41 final review), and the review's findings hold no reviewer finding the arbiter can rule on, as when the review's union is invalid and its only finding is `invalid_verdict_json`, no arbiter session runs and none is counted as spent. The run escalates `review_not_converging`, as it does today when the arbiter cannot run, with a reason that says the review produced no finding to rule on. A review with at least one reviewer finding reaches the arbiter exactly as today, and F-72's existing tests pass unchanged.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f139.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A review that produced no verdict never counts as a pass. A stored L2 report whose `parse_error` is set fails the round even when its `verdict` reads `pass`: at the round's pass (`_phase_verdict`), and at the accept round's verdict in `factory recover --accept`. No step after the review, the arbiter's included, writes `pass` into a report whose `parse_error` is set. The test forges such a report at each site and asserts the round fails and no PR opens, and asserts that a report with `parse_error` empty and `verdict` `pass` still passes.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f139.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "End to end, every final-review setting. In a scripted run whose round review passes and whose every final review has a seat reply that stays unreadable after its repair turn (F-85), run once for each `final_review_repeats` of 0, 1 and 2, and with the arbiter stubbed to answer an empty ruling list if it is ever started: the run parks as it does today when the arbiter cannot run (`review_not_converging`, or `attempts_exhausted` where the attempt budget runs out first), no PR opens (draft or not), the arbiter is started zero times, and the last stored L2 report keeps its `parse_error` and its `fail` verdict, with F-138's `unreviewed` block beside it.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f139.py::test_ac_3"
+          }
+        }
+      ],
+      "budget": {
+        "size": "S",
+        "max_attempts": 3,
+        "max_turns": 120,
+        "wall_clock_min": 90
+      },
+      "scope": {
+        "paths": [
+          "factory/orchestrator.py",
+          "factory/pipeline/runprep.py",
+          "factory/pipeline/acceptrecovery.py",
+          "tests/test_f139.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      },
+      "attempts": []
+    },
+    {
+      "id": "F-140",
+      "title": "A reply's own verdict is never lost to a quoted one",
+      "source": "BUILD-ORDER.md#f-140--a-replys-own-verdict-is-never-lost-to-a-quoted-one",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-44",
+        "F-85",
+        "F-138"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "Every verdict in a reply counts. The reviewer verdict parser (`_extract_json` in `factory/l2.py`) judges every JSON object in the reply that parses on its own, carries a `verdict` key and is not nested inside another object, wherever it sits: in a fence or outside one, and whatever the fence reading or the quotes around it make of the text. When two such objects state different verdicts, the reply is refused as two differing verdicts, the F-44 refusal, exactly as it is today when both are candidates; it is never read as either. An object that sits inside a JSON string (a finding quoting a verdict) is not such an object. The test covers a reply whose own verdict is `fail` with a `major` finding, placed where today's reading misses it, beside a quoted `pass` example that today's reading takes: it is refused, never read `pass`. It covers the mirror too (own `pass`, quoted `fail`), and a reply whose verdict objects all agree, which reads as today. The arbiter ruling and verifier vote parsers are outside this task.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f140.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "Honest replies read the same. Every existing test of the reply parsers passes unchanged, those of F-44, F-85, F-124 and F-138 included. A seeded generator in the test builds at least 10,000 replies whose own verdict is known, half clean (one verdict object, no stray fences or quotes) and half noisy (stray fences, odd quotes and a quoted example verdict in the prose). Each clean reply reads its own verdict, as clean replies do today. No noisy reply reads a verdict other than its own: it reads its own verdict or is refused. The test prints both counts and the seed.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f140.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "A refused reply is still heard. In a scripted two-seat round, seat 2's reply holds its own `fail` verdict with a `major` finding and a quoted `pass` example, as in AC-1, and stays refused after its repair turn. The round fails, its `parse_error` names the differing verdicts, and, through F-138, its stored report keeps seat 2's reply and the next round's implementer and reviewer prompts carry it under the unverified heading. The round never publishes.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f140.py::test_ac_3"
+          }
+        }
+      ],
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/l2.py",
+          "tests/test_f140.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "VALIDATOR-SPEC.md"
+        ]
+      },
+      "attempts": []
     }
   ]
 }

@@ -1369,6 +1369,20 @@ Contract review (2026-12-30, amended): AC-1 covers the four parsers in `factory/
 
 Acceptance: see `.factory/tasks.json` F-138 (AC-1 a fenced verdict that quotes triple backticks is read; AC-2 an unreadable reply and the readable seats' findings are kept, on both review paths; AC-3 the next round hears both; AC-4 end to end, the wo19f shape).
 
+### F-139 — A review that produced no verdict never settles as a pass
+Found while F-138 was built. One final-review configuration can let a review that produced no verdict settle without a fail, through the step that settles a review its seats could not agree on. The default configuration parks instead, and the factory's own config uses the default. F-138 keeps such a reply beside the union but does not change this path, and the round's pass reads only the stored report's `verdict`, not its `parse_error`.
+
+The fix: the arbiter starts only with findings to rule on, and a review that produced no verdict never counts as a pass, wherever the verdict is read. `_phase_review` is two lines under the F-53 limit of 150, so new logic there goes through a helper. Proposal item M (owner's private L2 notes, 2026-12-31).
+
+Acceptance: see `.factory/tasks.json` F-139 (AC-1 the arbiter starts only with findings to rule on; AC-2 a review with no verdict never counts as a pass; AC-3 end to end, every final-review setting).
+
+### F-140 — A reply's own verdict is never lost to a quoted one
+Found in the F-138 review, pre-existing on main. Some replies that mix prose fences with a quoted example verdict are read through the example's verdict instead of their own: the reply's own verdict object falls out of every candidate the parser reads, so the F-44 check that refuses two differing verdicts never sees it. In a generated differential, main misread 1,612 of 100,000 noisy replies and none of the clean ones. F-138 made more replies of its own shape reach this path, which is why it is ranked next.
+
+The fix: every object in a reply that carries a verdict counts, wherever it sits, so a reply with two differing verdicts is refused as F-44 refuses it today; honest replies read exactly as before. A refused reply is kept and heard through F-138. Proposal item N (owner's private L2 notes, 2026-12-31).
+
+Acceptance: see `.factory/tasks.json` F-140 (AC-1 every verdict in a reply counts; AC-2 honest replies read the same; AC-3 a refused reply is still heard).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
