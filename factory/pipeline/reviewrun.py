@@ -47,6 +47,8 @@ from factory.l2 import (
     parse_verdict,
     parse_verifier_vote,
     settle_review_verdict,
+    stored_l2,
+    unreadable_keep,
     verifier_sessions_for,
 )
 from factory.pipeline.accounting import (
@@ -530,11 +532,14 @@ def _log_vents(log: ProgressLog, record: SessionRecord, seat: str,
 
 
 def _settle_round_l2(ctx, st, union, vote,
-                     reviews) -> None:
+                     reviews, keep=None) -> None:
     """The round review's verdict: settled through the ONE shared
     chain (factory.l2.settle_review_verdict), stored, the kept
     siblings pooled, and the convergence frontier moved only by a
-    review where every seat completed and the verdict parsed."""
+    review where every seat completed and the verdict parsed.
+
+    ``keep`` (F-138): what the review kept of a seat whose reply stayed
+    unreadable; it rides beside the stored report, never into the union."""
     # F-48 (M-3): the post-review chain — union,
     # vote, convergence — is ONE shared function
     # (factory.l2.settle_review_verdict), so the
@@ -552,7 +557,7 @@ def _settle_round_l2(ctx, st, union, vote,
             st.clean.root, st.base_sha,
             cast(str, st.head_sha)),
     )
-    st.reports["L2"] = st.l2.to_dict()
+    st.reports["L2"] = stored_l2(st.l2, keep)  # F-138
     # F-96 round 4: harvest the kept siblings
     # into the attempt-wide pool.
     for _f in st.l2.findings:
@@ -591,11 +596,13 @@ def _settle_round_l2(ctx, st, union, vote,
 
 
 def _settle_final_l2(ctx, st, union, vote,
-                     final_reviews) -> None:
+                     final_reviews, keep=None) -> None:
     """The final review's verdict: full-diff mode, final=True (only a
     surviving blocking or major finding fails it), the delta report
     kept beside the authoritative one, and the bounded repeat spent
-    or exhausted."""
+    or exhausted.
+
+    ``keep`` (F-138): as in :func:`_settle_round_l2`."""
     # AC-2: the F-23 delta rules do not apply —
     # the full diff is the scope, nothing is out
     # of it and no missed_earlier is owed — so
@@ -620,7 +627,7 @@ def _settle_final_l2(ctx, st, union, vote,
         # record; the final review is the
         # authoritative L2 from here (AC-5).
         st.reports["L2-delta"] = st.reports["L2"]
-    st.reports["L2"] = st.l2.to_dict()
+    st.reports["L2"] = stored_l2(st.l2, keep)  # F-138
     # F-96 round 4: the final review's kept
     # siblings join the pool too.
     for _f in st.l2.findings:
@@ -1244,7 +1251,7 @@ def review_round(ctx, st, *, transitions: RunTransitions,
         prompt_text = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
             delta=st.delta, carried=st.raised, files=st.review_files,
-            checklist=st.review_checklist)
+            checklist=st.review_checklist, unreviewed=st.unreviewed)  # F-138
         # F-64 AC-1: every reviewer seat runs at the
         # FIXED parent-granted cap — never a
         # remainder, never a number a session record
@@ -1311,6 +1318,10 @@ def review_round(ctx, st, *, transitions: RunTransitions,
         sweep_fanout_scratch(
             run_settings_base(st.clean.root,
                               ctx.factory_root))
+        # F-138 AC-2: a seat still unreadable after its repair turn —
+        # its reply and the parsed seats' findings are kept beside the
+        # union, which stays the invalid fail it always was.
+        keep = unreadable_keep(verdicts, reviews, st.egress_secrets)
         union = merge_reviews(verdicts)
         vote = None
         if union.parse_error is None and union.findings:
@@ -1320,7 +1331,7 @@ def review_round(ctx, st, *, transitions: RunTransitions,
                 builtin_runs=builtin_runs)
             if result is not None:
                 return result
-        _settle_round_l2(ctx, st, union, vote, reviews)
+        _settle_round_l2(ctx, st, union, vote, reviews, keep)
     return None
 
 
@@ -1365,7 +1376,8 @@ def review_final(ctx, st, *, transitions: RunTransitions,
         st.review_checklist = _match_checklist(st.profile, diff, st.review_files)
         final_prompt = review_prompt(
             st.task, diff, st.reports["L0"], st.reports["L1"],
-            files=st.review_files, checklist=st.review_checklist)
+            files=st.review_files, checklist=st.review_checklist,
+            unreviewed=st.unreviewed)  # F-138
         # F-64 AC-1: the final review's seats run at
         # the SAME fixed caps as the round review's —
         # guaranteed, never remainder-funded (F-41
@@ -1419,6 +1431,7 @@ def review_final(ctx, st, *, transitions: RunTransitions,
         sweep_fanout_scratch(
             run_settings_base(st.clean.root,
                               ctx.factory_root))
+        keep = unreadable_keep(verdicts, final_reviews, st.egress_secrets)  # F-138
         union = merge_reviews(verdicts)
         vote = None
         if union.parse_error is None and union.findings:
@@ -1433,5 +1446,5 @@ def review_final(ctx, st, *, transitions: RunTransitions,
                 builtin_runs=builtin_runs)
             if result is not None:
                 return result
-        _settle_final_l2(ctx, st, union, vote, final_reviews)
+        _settle_final_l2(ctx, st, union, vote, final_reviews, keep)
     return None

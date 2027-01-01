@@ -34,6 +34,8 @@ from factory.l2 import (
     parse_verdict,
     parse_verifier_vote,
     settle_review_verdict,
+    stored_l2,
+    unreadable_keep,
 )
 from factory.models import reviewer_seat_role
 from factory.pipeline.accounting import REVIEWER_TURN_CAP, _stopped_entry, is_quota
@@ -632,7 +634,8 @@ def _accept_gates(r: _AcceptRound, clean: "RunDir", base: str) -> "tuple[L0Repor
 def _accept_review(r: _AcceptRound, clean: "RunDir", base: str,
                l0: "L0Report", l1: "L1Report") -> None:
     """The accept round's review on the clean clone: the seats, the verifier
-    fan-out, the settle; the round's L2 slot. Raises on a failing verdict.
+    fan-out, the settle; the round's L2 slot (F-138: with what a round whose
+    seat stayed unreadable keeps). Raises on a failing verdict.
     """
     profile, config, runner, factory_root = r.profile, r.config, r.runner, r.factory_root
     srt_bin_path, work, task_id, task, sha = (
@@ -738,6 +741,7 @@ def _accept_review(r: _AcceptRound, clean: "RunDir", base: str,
     ))
     verdicts, _ = parse_reviews_with_retry(
         reviews, rerun, stop=is_quota, files=files, checklist=matched_cl)
+    keep = unreadable_keep(verdicts, reviews, run_secrets(profile, config=config))  # F-138
     sweep_fanout_scratch(accept_base)  # F-85: repairs are done
     union = _attach_checklist_records(merge_reviews(verdicts), matched_cl)
     vote = None
@@ -767,7 +771,7 @@ def _accept_review(r: _AcceptRound, clean: "RunDir", base: str,
         reviewers=config.reviewers, final=True,
         outside_diff=outside_diff(clean.root, base, sha),
     )
-    r.reports["L2"] = l2.to_dict()
+    r.reports["L2"] = stored_l2(l2, keep)  # F-138
     if l2.verdict != "pass":
         shown = "; ".join(
             f"{f.id}: {f.text}" for f in l2.findings[:5]) or "no findings"
