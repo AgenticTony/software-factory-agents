@@ -9853,7 +9853,7 @@
         },
         {
           "id": "AC-2",
-          "text": "A review that produced no verdict never counts as a pass. A stored L2 report whose `parse_error` is set fails the round even when its `verdict` reads `pass`: at the round's pass (`_phase_verdict`), and at the accept round's verdict in `factory recover --accept`. No step after the review writes `pass` into a report whose `parse_error` is set: the test drives the arbiter's all-invalid settlement directly on a forged report whose `parse_error` is set, every ruling `invalid`, and asserts its verdict stays `fail`. The test forges such a report at each read site and asserts the round fails and no PR opens ready for review, and asserts that a report with `parse_error` empty and `verdict` `pass` still passes.",
+          "text": "A review that produced no verdict never counts as a pass. A stored L2 report whose `parse_error` is set fails the round even when its `verdict` reads `pass`: at the round's pass (`_phase_verdict`), and at the accept round's verdict in `factory recover --accept`. The owner's record reads it the same way: the lifecycle's L2 verdict (`_layer_verdict` in `factory/lifecycle.py`, and its fallback to the attempt's `final_review` block) is `fail` for a block whose `parse_error` is set, so the dashboard's L2 chip never shows `pass` for one, a stored record from before this change included. No step after the review writes `pass` into a report whose `parse_error` is set: the test drives the arbiter's all-invalid settlement directly on a forged report whose `parse_error` is set, every ruling `invalid`, and asserts its verdict stays `fail`. The test forges such a report at each read site and asserts the round fails and no PR opens ready for review, asserts that the lifecycle's L2 verdict for a stored report and for a `final_review` block with `parse_error` set is `fail`, and asserts that a report with `parse_error` empty and `verdict` `pass` still passes.",
           "check": {
             "type": "test",
             "ref": "tests/test_f139.py::test_ac_2"
@@ -9879,6 +9879,7 @@
           "factory/orchestrator.py",
           "factory/pipeline/runprep.py",
           "factory/pipeline/acceptrecovery.py",
+          "factory/lifecycle.py",
           "tests/test_f139.py",
           ".factory/tasks.json",
           ".factory/BOOTSTRAP.md",
