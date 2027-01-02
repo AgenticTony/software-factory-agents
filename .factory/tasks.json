@@ -10097,6 +10097,161 @@
         ]
       },
       "attempts": []
+    },
+    {
+      "id": "F-143",
+      "title": "A run's cost comes from its tokens at our own prices",
+      "source": "BUILD-ORDER.md#f-143--a-runs-cost-comes-from-its-tokens-at-our-own-prices",
+      "kind": "build",
+      "priority": "P1",
+      "status": "draft",
+      "depends_on": [
+        "F-83",
+        "F-100",
+        "F-110",
+        "F-118"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "A session is priced from its tokens. When a session's record carries a validated usage block and the price table holds its (kind, model), its cost is `price_usage` over that block, whatever `total_cost_usd` the CLI reported; this replaces F-118 AC-4's rule that a reported cost is never replaced. A session that used more than one model, has an unknown count, or runs a model with no price keeps its reported figure. The attempt records `cost_source`: `table` when every session was priced from the table, `reported` when none was, `mixed` otherwise. One session with neither a price nor a reported figure keeps the whole total unknown, as today. `cost_estimated` still marks only a session cut off before its result. Attempts recorded before this WO load unchanged and read as `reported`.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f143.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "A resumed session is counted once. Some resumed sessions report a running total that includes the earlier turns. Where a session keeps its reported figure (AC-1's fallback) and it resumed an earlier session of the same attempt (the parent records which, from the resume id it passed), only the last reported figure in that chain counts. If the last figure is lower than an earlier one, the reports are not a running total and the attempt's cost is unknown, never a guess. Sessions priced from the table are summed, because their token counts cover each run alone. The test replays a 13-turn review at $1.085 followed by a one-turn repair of it at $1.113, and a separate fresh session at $0.25, on both the priced and the unpriced path, and asserts the exact totals.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f143.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "Every page shows the same number. One function prices a session, and the attempt record, the trace's `session_end` event, the failed contract-review record, and the benchmark's totals, by-role and cheap-first figures all use it. `session_end` carries that figure as `cost_usd`, its `cost_source`, and the CLI's own figure as `reported_cost_usd`. For a scripted run with a repair turn, the trace's sum, the attempt's `cost_usd` and the benchmark's figure are equal. `factory status` and the benchmark report label table-priced cost `list price`, because a flat plan is not billed this way. A benchmark report names its cost source, and a comparison of two reports with different sources says the dollars are not comparable. `factory eval` is out of scope: its records compare reported dollars (F-132).",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f143.py::test_ac_3"
+          }
+        },
+        {
+          "id": "AC-4",
+          "text": "The shipped price table is complete or says what it lacks. In USD per million tokens (input, cache read, cache write, output), `zai` prices glm-5.3 at 1.40, 0.26, 0, 4.40; `anthropic` prices claude-sonnet-5-5 at 2, 0.10, 2.50, 10, claude-opus-5-5 at 4, 0.20, 5, 20, and claude-fable-5-2 at 8, 0.20, 10, 40. Every (kind, model) a shipped stack names, with aliases expanded, has a row or an entry in one named list of unpriced pairs with its reason. The `bedrock` pairs go in that list, and the old `bedrock` row is removed, until the owner confirms the regional prices. The test walks every shipped stack, so a new model with neither fails. An owner's own `prices` block still replaces the shipped table as today.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f143.py::test_ac_4"
+          }
+        }
+      ],
+      "budget": {
+        "size": "M",
+        "max_attempts": 3,
+        "max_turns": 200,
+        "wall_clock_min": 150
+      },
+      "scope": {
+        "paths": [
+          "factory/models.py",
+          "factory/pipeline/accounting.py",
+          "factory/trace.py",
+          "factory/pipeline/reviewrun.py",
+          "factory/pipeline/gaterun.py",
+          "factory/orchestrator.py",
+          "factory/contractreview.py",
+          "factory/bench.py",
+          "factory/status.py",
+          "factory/data/schema/tasks.schema.json",
+          "tests/test_f143.py",
+          "tests/_support/f143.py",
+          "tests/test_f30.py",
+          "tests/test_f83.py",
+          "tests/test_f110.py",
+          "tests/test_f118.py",
+          "tests/_support/f83.py",
+          "tests/_support/f110.py",
+          "tests/_support/f118.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md",
+          "TASK-CONTRACT.md",
+          "docs/run-loop.md"
+        ]
+      },
+      "attempts": []
+    },
+    {
+      "id": "F-144",
+      "title": "The implementer is told the project's lint and type-check commands",
+      "source": "BUILD-ORDER.md#f-144--the-implementer-is-told-the-projects-lint-and-type-check-commands",
+      "kind": "build",
+      "priority": "P2",
+      "status": "draft",
+      "depends_on": [
+        "F-25",
+        "F-86"
+      ],
+      "risk": [
+        "factory_control"
+      ],
+      "gates": {
+        "spec_approval": true,
+        "merge": "human",
+        "deploy": "human"
+      },
+      "acceptance": [
+        {
+          "id": "AC-1",
+          "text": "Every implementer round is told the commands. When the profile declares `commands.lint` or `commands.typecheck`, the round's prompt (`factory/pipeline/seatprompts.py`, under `How this is judged`) gives each declared command word for word, says L0 runs it and a failure fails the attempt, and asks the implementer to run it before finishing and to fix what its own change caused, leaving older errors alone. This holds for a first round, a fix round, a CI-fix round and a kept-work round. A profile that declares one command gets one; a profile that declares neither gets a prompt byte-identical to today's. No file under `factory/data/prompts/` changes, and the implementer's certified prompt hash (F-132) does not move.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f144.py::test_ac_1"
+          }
+        },
+        {
+          "id": "AC-2",
+          "text": "It is told not to silence them. Beside the commands, the prompt says to fix the cause and not to add a comment that suppresses a lint or type-check error, that L0 fails the attempt for one added in a risk-path file, and that an error which cannot be fixed without one goes in the final report. The text is present exactly when a command is.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f144.py::test_ac_2"
+          }
+        },
+        {
+          "id": "AC-3",
+          "text": "It works for any stack, and no gate changes. With Python, Node and Dart fixture profiles, each prompt carries that profile's own commands and the factory's added text names no linter, language or suppression syntax. The factory runs no fixer itself. In a scripted run whose implementer leaves a lint error, L0 still fails on it and the F-86 repair still runs once, as today.",
+          "check": {
+            "type": "test",
+            "ref": "tests/test_f144.py::test_ac_3"
+          }
+        }
+      ],
+      "budget": {
+        "size": "S",
+        "max_attempts": 3,
+        "max_turns": 80,
+        "wall_clock_min": 60
+      },
+      "scope": {
+        "paths": [
+          "factory/pipeline/seatprompts.py",
+          "factory/orchestrator.py",
+          "tests/test_f144.py",
+          "tests/_support/f144.py",
+          ".factory/tasks.json",
+          ".factory/BOOTSTRAP.md",
+          "BUILD-ORDER.md"
+        ]
+      },
+      "attempts": []
     }
   ]
 }
