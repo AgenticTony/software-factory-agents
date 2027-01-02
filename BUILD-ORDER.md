@@ -1405,6 +1405,30 @@ Contract review (2027-01-01, amended): AC-1 pins both new boundary entries word 
 
 Acceptance: see `.factory/tasks.json` F-142 (AC-1 the rubric names who-can-trigger as no reason to rate down; AC-2 the re-rate reads the same rubric; AC-3 the edit is measured before it merges, by the owner's records).
 
+### F-143 — A run's cost comes from its tokens at our own prices
+The recorded dollars cannot be used to judge a saving. Three faults, found in a cost review of 81 real sessions (2026-12-27 to 2027-01-01, all on glm-5.3):
+
+- The figure is the CLI's own `total_cost_usd`. For glm-5.3 it works out near Opus rates, not Z.ai's.
+- A resumed review reports a running total, and the attempt adds it on top of the first figure. One review at $1.085 was followed by a one-turn repair of 1,704 fresh input tokens recorded at $1.113. Across those runs this overstated cost by about 5%.
+- The shipped price table holds one model, at an old price.
+
+The fix: price each session from its own token counts and our table, and keep the CLI's figure beside it. Where no price exists, the reported figure stays and a resumed session counts once. The result is a list price, not a bill: a flat plan is not charged per token.
+
+Prices in AC-4 come from [Z.ai's pricing page](https://docs.z.ai/guides/overview/pricing) (copy of 2026-10-27; cache storage is free for a limited time) and Anthropic's list prices as of 2026-12-10, with cache writes at 1.25 times input. Re-check them at approval. Bedrock's EU prices were not confirmed.
+
+Owner step after merge: `~/factory/config.yaml` has its own `prices` block with the old Sonnet price, and that block replaces the shipped table. Update it or remove it.
+
+Acceptance: see `.factory/tasks.json` F-143 (AC-1 a session is priced from its tokens; AC-2 a resumed session is counted once; AC-3 every page shows the same number; AC-4 the price table is complete or says what it lacks).
+
+### F-144 — The implementer is told the project's lint and type-check commands
+The implementer's prompt gives the project's test commands and never its lint or type-check commands, though L0 fails the attempt on both. F-86 added a short repair for an attempt that fails on those alone. Since then, four JobFinderOS attempts had a lint error among their L0 failures, and the repair could not help because each also failed on something else. In two of the four, that included an added lint suppression, which the prompt does not warn about either.
+
+The fix: each round's prompt gives the declared commands, taken from the project's profile, and says not to silence them. It rides in the round's own prompt because `implementer.md` is frozen (F-132).
+
+Expected saving: small. Of those four attempts, one failed on lint and a suppression alone, so it is the only one this would clearly have saved. To check after merge, compare how many first L0 passes fail on lint or type-check before and after, from the stored reports and traces.
+
+Acceptance: see `.factory/tasks.json` F-144 (AC-1 every round is told the commands; AC-2 it is told not to silence them; AC-3 any stack, and no gate changes).
+
 ### F-13 — Onboard JobFinderOS (pilot)
 **Kind:** owner_only. This is the onboarding steps in TASK-CONTRACT §6, run on the real repo. It starts only after F-28 has a measured record on the factory's own queue. A readiness rehearsal already ran on 2026-10-18 (L0 passed; it found the three bugs fixed in PR #24); draft profile, baseline and contracts are in `projects/`, unapproved.
 
